@@ -9,6 +9,8 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5  # v4
         with:
           persist-credentials: false
+      # the runner default JDK 25 breaks Kotlin DSL scripts ("25.0.5.1"); use its preinstalled 21
+      - run: echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
       - run: $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platforms;android-36" "build-tools;36.0.0"
       - run: ./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
       - run: python3 server/selftest.py
