@@ -1,0 +1,242 @@
+package app.grabador
+
+import android.content.ContentResolver
+import android.content.ContentUris
+import android.content.ContentValues
+import android.content.Context
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.MediaMuxer
+import android.net.Uri
+import android.os.Bundle
+import android.provider.CallLog
+import android.provider.MediaStore
+import android.util.Log
+import java.io.File
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.util.Collections
+
+/** The permission that lets a reinstalled app see its old recordings: READ_MEDIA_AUDIO from Android 13, READ_EXTERNAL_STORAGE on 12. */
+val AUDIO_READ: String get() = if (android.os.Build.VERSION.SDK_INT >= 33) android.Manifest.permission.READ_MEDIA_AUDIO else android.Manifest.permission.READ_EXTERNAL_STORAGE
+
+/** Finished recordings live in MediaStore at Recordings/Grabador/; unfinished ADTS files in filesDir/pending/<id>.aac. */
+object Library {
+    private const val TAG = "Grabador"
+    private const val DIR = "Recordings/Grabador/"
+    private val AUDIO = MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+
+    /** [added] = DATE_ADDED in seconds, [durationMs] = 0 when MediaStore has not read it. [key]: id, or the whole name before 0.6. */
+    class Rec(val uri: Uri, val name: String, val added: Long, val durationMs: Long, val size: Long = 0) {
+        val key get() = idOf(name) ?: name
+    }
+
+    /** Ids whose raw file a recorder or a save in this process still owns: recovery leaves them alone. */
+    val busy: MutableSet<String> = Collections.synchronizedSet(mutableSetOf())
+
+    enum class Saved { Ok, Empty, Failed }
+
+    fun pendingDir(c: Context) = File(c.filesDir, "pending").apply { mkdirs() }
+
+    /**
+     * Remux the ADTS [src] into a MediaStore .m4a called [name], publish it only once it reads back with audio in it, and only
+     * then delete [src]. [id] (null for raw files older than 0.6) ties the attempt to its row, so a crash between publishing and
+     * deleting never makes a second copy. Failures keep [src] for the next recovery.
+     */
+    fun save(c: Context, src: File, name: String, id: String?): Saved {
+        val cr = c.contentResolver
+        val recs = Recs(c)
+        var uri: Uri? = null
+        try {
+            val end = adtsEnd(src)
+            val meta = id?.let { recs[it] }
+            if (end == 0L) { // nothing was captured: the raw file is worth nothing, but the attempt must show in the list
+                Marks(c).add(Marks.FAILED, "${meta?.start ?: src.lastModified()}|${meta?.kind ?: "manual"}|empty")
+                src.delete(); id?.let(recs::remove); return Saved.Empty
+            }
+            if (end < src.length()) RandomAccessFile(src, "rw").use { it.setLength(end) } // a half-written last frame
+            meta?.uri?.let(Uri::parse)?.let { old ->
+                when (pending(cr, old)) {
+                    false -> { if (src.delete()) recs.remove(id!!); return Saved.Ok } // published last time; only the delete was lost (the link stays until it works)
+                    true -> cr.delete(old, null, null)
+                    null -> {}
+                }
+            }
+            uri = cr.insert(AUDIO, ContentValues().apply {
+                put(MediaStore.Audio.Media.DISPLAY_NAME, "$name.m4a")
+                put(MediaStore.Audio.Media.MIME_TYPE, "audio/mp4")
+                put(MediaStore.Audio.Media.RELATIVE_PATH, DIR)
+                put(MediaStore.Audio.Media.IS_PENDING, 1)
+            }) ?: error("insert refused")
+            if (id != null && meta != null) recs[id] = meta.with(uri = uri.toString())
+            check(remux(c, src, uri) > 0) { "no audio frames" }
+            check(readable(c, uri)) { "result does not read back" }
+            check(cr.update(uri, ContentValues().apply { put(MediaStore.Audio.Media.IS_PENDING, 0) }, null, null) == 1) { "publish affected no row" }
+            if (src.delete()) id?.let(recs::remove) // a raw file that would not go keeps its link: the next sweep finds the published row and only deletes
+            return Saved.Ok
+        } catch (t: Throwable) {
+            Log.e(TAG, "save failed, keeping the raw file for retry", t)
+            uri?.let { u -> runCatching { if (pending(cr, u) == true) cr.delete(u, null, null) } }
+            return Saved.Failed
+        }
+    }
+
+    /** Samples written. */
+    private fun remux(c: Context, src: File, uri: Uri): Int {
+        val ex = MediaExtractor()
+        var mux: MediaMuxer? = null
+        var n = 0
+        try {
+            ex.setDataSource(src.path)
+            ex.selectTrack(0)
+            c.contentResolver.openFileDescriptor(uri, "rw")!!.use { pfd ->
+                val m = MediaMuxer(pfd.fileDescriptor, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+                mux = m
+                m.addTrack(ex.getTrackFormat(0))
+                m.start()
+                val buf = ByteBuffer.allocate(1 shl 16)
+                val info = MediaCodec.BufferInfo()
+                while (true) {
+                    val k = ex.readSampleData(buf, 0)
+                    if (k < 0) break
+                    val sampleFlags = ex.sampleFlags
+                    check(sampleFlags and MediaExtractor.SAMPLE_FLAG_ENCRYPTED == 0) { "Encrypted audio sample" }
+                    var codecFlags = 0
+                    if (sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) codecFlags = MediaCodec.BUFFER_FLAG_KEY_FRAME
+                    if (sampleFlags and MediaExtractor.SAMPLE_FLAG_PARTIAL_FRAME != 0) codecFlags = codecFlags or MediaCodec.BUFFER_FLAG_PARTIAL_FRAME
+                    info.set(0, k, ex.sampleTime, codecFlags)
+                    m.writeSampleData(0, buf, info)
+                    ex.advance()
+                    n++
+                }
+                if (n > 0) m.stop() // stop() throws on an empty track
+            }
+        } finally {
+            runCatching { mux?.release() }
+            ex.release()
+        }
+        return n
+    }
+
+    /** True when the .m4a opens with an audio track that has a duration. */
+    private fun readable(c: Context, uri: Uri): Boolean {
+        val ex = MediaExtractor()
+        return try {
+            ex.setDataSource(c, uri, null)
+            ex.trackCount > 0 && ex.getTrackFormat(0).let { !it.containsKey(MediaFormat.KEY_DURATION) || it.getLong(MediaFormat.KEY_DURATION) > 0 }
+        } catch (_: Exception) { false } finally { ex.release() }
+    }
+
+    /** IS_PENDING of a row of ours, null when it no longer exists. */
+    private fun pending(cr: ContentResolver, uri: Uri): Boolean? {
+        val q = Bundle().apply { putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE) }
+        return cr.query(uri, arrayOf(MediaStore.Audio.Media.IS_PENDING), q, null)?.use { if (it.moveToFirst()) it.getInt(0) == 1 else null }
+    }
+
+    /**
+     * Crash recovery, at service start and again a minute later: pending MediaStore rows nobody is writing are dropped (their raw
+     * file still exists, a row is published only after it reads back), then every raw file nothing in this process owns is saved.
+     */
+    @Synchronized fun recoverOrphans(c: Context) { // the service and the 15-minute watch both call it: one sweep at a time
+        val cr = c.contentResolver
+        val q = Bundle().apply {
+            putString(ContentResolver.QUERY_ARG_SQL_SELECTION, "${MediaStore.Audio.Media.RELATIVE_PATH} = ?")
+            putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, arrayOf(DIR))
+            putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_ONLY)
+        }
+        runCatching {
+            cr.query(AUDIO, arrayOf(MediaStore.Audio.Media._ID, MediaStore.Audio.Media.DISPLAY_NAME), q, null)?.use {
+                while (it.moveToNext()) if (idOf(it.getString(1).removeSuffix(".m4a")) !in busy) cr.delete(ContentUris.withAppendedId(AUDIO, it.getLong(0)), null, null)
+            }
+        }.onFailure { Log.w(TAG, "pending rows not reconciled", it) }
+        val recs = Recs(c)
+        val marks = Marks(c)
+        pendingDir(c).listFiles { f -> f.extension == "aac" }?.forEach { f ->
+            val id = idOf("_" + f.nameWithoutExtension)
+            if (id != null && id in busy) return@forEach
+            val meta = id?.let { recs[it] }
+            // 0.6+: <id>.aac named from what was known when it stopped; before: the raw file carried the display name
+            val name = when {
+                id == null -> f.nameWithoutExtension
+                meta != null -> fileName(meta.start, meta.kind, meta.number, id)
+                else -> fileName(f.lastModified(), "manual", null, id)
+            }
+            if (save(c, f, name, id) == Saved.Ok) marks.add(Marks.RECOVERED, id ?: name.take(19))
+        }
+    }
+
+    fun list(c: Context, limit: Int = 30): List<Rec> {
+        val q = Bundle().apply {
+            putString(ContentResolver.QUERY_ARG_SQL_SELECTION, "${MediaStore.Audio.Media.RELATIVE_PATH} = ?")
+            putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, arrayOf(DIR))
+            putStringArray(ContentResolver.QUERY_ARG_SORT_COLUMNS, arrayOf(MediaStore.Audio.Media.DISPLAY_NAME))
+            putInt(ContentResolver.QUERY_ARG_SORT_DIRECTION, ContentResolver.QUERY_SORT_DIRECTION_DESCENDING)
+            putInt(ContentResolver.QUERY_ARG_LIMIT, limit)
+        }
+        val out = mutableListOf<Rec>()
+        c.contentResolver.query(AUDIO, arrayOf(MediaStore.Audio.Media._ID, MediaStore.Audio.Media.DISPLAY_NAME, MediaStore.Audio.Media.DATE_ADDED, MediaStore.Audio.Media.DURATION, MediaStore.Audio.Media.SIZE), q, null)?.use {
+            while (it.moveToNext()) {
+                val name = it.getString(1)
+                if (name.endsWith(".m4a")) out += Rec(ContentUris.withAppendedId(AUDIO, it.getLong(0)), name.removeSuffix(".m4a"), it.getLong(2), it.getLong(3), it.getLong(4))
+            }
+        }
+        return out
+    }
+
+    /**
+     * Deletes a finished recording from the phone: the MediaStore row first (the app inserted it; when Android refuses, nothing
+     * else is touched), then everything kept about it. Never touches the server's copy. False = still there.
+     */
+    fun delete(c: Context, uri: Uri, name: String): Boolean {
+        if (!deletable(c, name)) return false
+        val gone = runCatching { c.contentResolver.delete(uri, null, null) > 0 }.onFailure { Log.w(TAG, "delete refused", it) }.getOrDefault(false)
+        if (gone) forget(c, name)
+        return gone
+    }
+
+    /**
+     * Deletable right now: nothing is writing, saving or transcribing it, and the receiver confirmed what the phone holds at this moment, the audio and the exact bytes of the text if
+     * there is one. Asked again at the moment of deleting (and before the system consent), not trusted from the dialog that was opened earlier.
+     */
+    fun deletable(c: Context, name: String): Boolean {
+        val key = idOf(name) ?: name
+        if (key in busy || Tx.running == key) return false
+        val up = Uploads(c)
+        val url = Prefs(c).backup?.url ?: return true
+        val text = Tx.file(c, name)
+        // the text receipt must be for the bytes on the phone now: a re-transcription replaced them and its upload may still be to come
+        return confirmed(up[key], url) != null && (!text.isFile || confirmed(up[Uploads.TEXT + key], url) == digest({ text.inputStream() }).sha)
+    }
+
+    /**
+     * Rows of an earlier install belong to another owner: deleting them takes the system's consent dialog. Launch the returned IntentSender;
+     * when it answers OK the row is gone and the caller runs [forget].
+     */
+    fun deleteRequest(c: Context, uri: Uri) = MediaStore.createDeleteRequest(c.contentResolver, listOf(uri)).intentSender
+
+    /** Text, search row, backup receipts, marks and transcription state of [name]; the audio is not touched. */
+    fun forget(c: Context, name: String) {
+        val key = idOf(name) ?: name
+        Tx.file(c, name).delete() // before Search.get: a rebuild must not bring the row back
+        File(Tx.dir(c), "old").listFiles { f -> f.name.startsWith("$name.") }?.forEach { it.delete() } // earlier versions of the text
+        Tx.pieces(c, key).deleteRecursively()
+        Search.get(c).remove(name)
+        Uploads(c).forget(key)
+        Facts(c).forget(key)
+        TxInfos(c).forget(key)
+        Marks(c).forget(idOf(name) ?: name.take(19))
+        TxStates(c)[key] = null
+        TxStates(c)[Tx.BAD + key] = null
+    }
+
+    /** Call-log rows that started in the 2 minutes around [start] (needs READ_CALL_LOG). */
+    fun callRows(c: Context, start: Long): List<CallRow> {
+        val out = mutableListOf<CallRow>()
+        c.contentResolver.query(
+            CallLog.Calls.CONTENT_URI, arrayOf(CallLog.Calls.DATE, CallLog.Calls.TYPE, CallLog.Calls.NUMBER),
+            "${CallLog.Calls.DATE} BETWEEN ? AND ?", arrayOf((start - 120_000).toString(), (start + 10_000).toString()), null,
+        )?.use { while (it.moveToNext()) out += CallRow(it.getLong(0), it.getInt(1), it.getString(2)) }
+        return out
+    }
+}

@@ -1,0 +1,350 @@
+package app.grabador
+
+import android.Manifest
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.SharedPreferences
+import android.media.MediaPlayer
+import android.os.Environment
+import android.os.StatFs
+import app.grabador.ui.DetailActions
+import app.grabador.ui.DetailScreen
+import app.grabador.ui.PlayerUi
+import app.grabador.ui.TxState
+import app.grabador.ui.previewOf
+import app.grabador.ui.txState
+import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.Uri
+import android.os.Bundle
+import android.os.PowerManager
+import android.os.SystemClock
+import android.provider.Settings
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.FileProvider
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import app.grabador.ui.AppTheme
+import app.grabador.ui.Fix
+import app.grabador.ui.HomeActions
+import app.grabador.ui.HomeScreen
+import app.grabador.ui.HomeState
+import app.grabador.ui.Item
+import app.grabador.ui.ProbeUi
+import app.grabador.ui.SettingsActions
+import app.grabador.ui.SettingsScreen
+import app.grabador.ui.SettingsState
+import app.grabador.ui.Up
+import app.grabador.ui.callsFix
+import app.grabador.ui.parseName
+import app.grabador.ui.pendingLines
+import app.grabador.ui.serverState
+import java.time.Instant
+import java.time.LocalDateTime
+import java.time.ZoneId
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent { AppTheme(isSystemInDarkTheme()) { App() } }
+    }
+}
+
+private fun Context.granted(p: String) = checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
+
+
+private fun Context.appSettings() = startActivity(
+    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+)
+
+/** The system's one-tap "let Grabador run in the background" dialog (REQUEST_IGNORE_BATTERY_OPTIMIZATIONS); the app's settings page if the ROM has no such dialog. */
+private fun Context.batteryExemption() = try {
+    startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+} catch (_: Exception) { appSettings() }
+
+/** Xiaomi/HyperOS autostart list; falls back to the app's own settings page on other ROMs. */
+private fun Context.autostart() = try {
+    startActivity(Intent().setComponent(ComponentName("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity")))
+} catch (_: Exception) { appSettings() }
+
+private fun Context.send(i: Intent) = try {
+    startActivity(i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+} catch (_: Exception) {}
+
+@Composable
+private fun App() {
+    val ctx = LocalContext.current
+    val prefs = remember { Prefs(ctx) }
+    var tick by remember { mutableIntStateOf(0) } // bumped on resume and after each change, re-reads everything
+    var settings by rememberSaveable { mutableStateOf(false) }
+    var detail by rememberSaveable { mutableStateOf<String?>(null) } // name of the recording on screen
+    var query by rememberSaveable { mutableStateOf("") }
+    val playback = remember { Playback(ctx) }
+    DisposableEffect(Unit) { onDispose { playback.release() } }
+    var auto by remember { mutableStateOf(prefs.auto) }
+    var bubble by remember { mutableStateOf(prefs.bubble) }
+    val uploads = remember { Uploads(ctx) }
+    val host = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    var deleting by remember { mutableStateOf<String?>(null) } // recording whose system delete dialog is open
+    val consent = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { res ->
+        val name = deleting.also { deleting = null }
+        if (name != null && res.resultCode == android.app.Activity.RESULT_OK) { Library.forget(ctx, name); detail = null; tick++ }
+        else scope.launch { host.showSnackbar(ctx.getString(R.string.delete_failed)) }
+    }
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { tick++; GrabadorService.instance?.refresh() }
+
+    DisposableEffect(Unit) { // workers write backup and transcription states from the background: redraw when they change
+        val l = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> tick++ }
+        val tx = TxStates(ctx).sp
+        uploads.sp.registerOnSharedPreferenceChangeListener(l)
+        tx.registerOnSharedPreferenceChangeListener(l)
+        onDispose { uploads.sp.unregisterOnSharedPreferenceChangeListener(l); tx.unregisterOnSharedPreferenceChangeListener(l) }
+    }
+
+    DisposableEffect(Unit) { // network up or down changes what the server line and the rows say
+        val cm = ctx.getSystemService(ConnectivityManager::class.java)
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) { tick++ }
+            override fun onLost(network: Network) { tick++ }
+        }
+        cm.registerDefaultNetworkCallback(cb)
+        onDispose { cm.unregisterNetworkCallback(cb) }
+    }
+
+    LifecycleResumeEffect(Unit) {
+        tick++
+        GrabadorService.instance?.refresh()
+        onPauseOrDispose {}
+    }
+
+    BackHandler(settings) { settings = false }
+    BackHandler(detail != null) { playback.release(); detail = null }
+
+    val live = GrabadorService.live // the service owns the state, so opening the app mid-call shows it at once
+    val saved = GrabadorService.saved
+    val pulse = produceState(0L to 0f, live) {
+        while (live != null) {
+            value = (SystemClock.elapsedRealtime() - live.startedAt) to (GrabadorService.instance?.level ?: 0f)
+            delay(100)
+        }
+    }
+
+    val items by produceState(emptyList<Item>(), tick, saved) { value = withContext(Dispatchers.IO) { loadItems(ctx, uploads, prefs.backup?.url.orEmpty()) } }
+    val online = remember(tick) { ctx.getSystemService(ConnectivityManager::class.java).activeNetwork != null } // what WorkManager's CONNECTED asks for
+    val accessibility = remember(tick) { accessibilityOn(ctx) }
+    val free = remember(tick, saved) { runCatching { StatFs(Environment.getExternalStorageDirectory().path).availableBytes }.getOrDefault(Long.MAX_VALUE) }
+    val results by produceState<List<Item>?>(null, query, items) {
+        value = if (query.isBlank()) null else withContext(Dispatchers.IO) {
+            val byName = items.filter { it.uri != null }.associateBy { it.name }
+            Search.get(ctx).search(query).mapNotNull { h -> byName[h.name]?.copy(snippet = h.snippet) }
+        }
+    }
+    val shown = detail?.let { n -> items.firstOrNull { it.name == n } }
+    val last = remember(tick) { uploads.last(prefs.backup?.url.orEmpty()) }
+    val mic = remember(tick) { ctx.granted(Manifest.permission.RECORD_AUDIO) }
+    val phone = remember(tick) { ctx.granted(Manifest.permission.READ_PHONE_STATE) }
+
+    Box {
+        if (shown != null) {
+            val text = remember(shown.name, tick, saved) { Tx.text(ctx, shown.name)?.let(::tidy) } // older texts have spaced stamps and tags
+            val player by produceState(PlayerUi(), shown.name, playback.version) {
+                while (true) { value = playback.ui(); delay(200) }
+            }
+            DetailScreen(
+                shown, text, place(shown.number), player,
+                DetailActions(
+                    back = { playback.release(); detail = null },
+                    toggle = { playback.toggle(shown.uri!!) },
+                    seek = { playback.seek(it) },
+                    copy = {
+                        ctx.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(shown.name, text))
+                        scope.launch { host.showSnackbar(ctx.getString(R.string.copied)) }
+                    },
+                    shareAudio = { ctx.send(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("audio/mp4").putExtra(Intent.EXTRA_STREAM, shown.uri), null)) },
+                    shareText = { ctx.send(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), null)) },
+                    retry = { Tx.now(ctx) },
+                    redo = { Tx.redo(ctx, shown.name); scope.launch { host.showSnackbar(ctx.getString(R.string.redo_started)) } },
+                    delete = {
+                        playback.release()
+                        scope.launch {
+                            if (withContext(Dispatchers.IO) { Library.delete(ctx, shown.uri!!, shown.name) }) { detail = null; tick++ }
+                            else if (Library.deletable(ctx, shown.name)) { deleting = shown.name; consent.launch(IntentSenderRequest.Builder(Library.deleteRequest(ctx, shown.uri!!)).build()) } // another install's row
+                            else host.showSnackbar(ctx.getString(R.string.delete_failed))
+                        }
+                    },
+                ),
+                backup = prefs.backup != null,
+            )
+        } else if (settings) SettingsScreen(
+            SettingsState(
+                accessibility, mic, phone,
+                callLog = remember(tick) { ctx.granted(Manifest.permission.READ_CALL_LOG) },
+                storage = remember(tick) { ctx.granted(AUDIO_READ) },
+                notifications = remember(tick) { ctx.granted(Manifest.permission.POST_NOTIFICATIONS) },
+                battery = remember(tick) { ctx.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(ctx.packageName) },
+                auto = auto, bubble = bubble,
+                server = remember(tick) { prefs.backup?.url },
+                probe = remember(tick, Probe.running) { ProbeUi(Probe.running, Probe.lines(ctx)) }, // a few KB, re-read when a run ends
+                pending = remember(items) { pendingLines(items) },
+            ),
+            SettingsActions(
+                back = { settings = false },
+                accessibility = { ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) },
+                grant = { ask.launch(arrayOf(it)) },
+                autostart = { ctx.autostart() },
+                appSettings = { ctx.appSettings() },
+                setAuto = { auto = it; prefs.auto = it; tick++ },
+                setBubble = { bubble = it; prefs.bubble = it; GrabadorService.instance?.refresh() },
+                battery = { ctx.batteryExemption() },
+                configureBackup = { target ->
+                    if (target != prefs.backup) {
+                        prefs.configureBackup(target)
+                        androidx.work.WorkManager.getInstance(ctx).cancelUniqueWork("sync")
+                        tick++
+                        if (target != null) {
+                            Sync.kick(ctx)
+                            scope.launch(Dispatchers.IO) { if (Setup.refresh(prefs)) Tx.kick(ctx) }
+                        }
+                    }
+                },
+                probe = {
+                    val msg = GrabadorService.instance?.startProbe() ?: if (GrabadorService.instance == null) R.string.need_accessibility else null
+                    if (msg != null) scope.launch { host.showSnackbar(ctx.getString(msg)) }
+                },
+                shareProbe = {
+                    val zip = FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", Probe.zip(ctx))
+                    ctx.send(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("application/zip").putExtra(Intent.EXTRA_STREAM, zip), null))
+                },
+            ),
+        ) else HomeScreen(
+            HomeState(
+                live, pulse, GrabadorService.error,
+                callsFix(accessibility, GrabadorService.connected, mic, phone, auto),
+                serverState(prefs.backup != null, online, last, items.filter { it.uri != null }.flatMap { listOfNotNull(it.up to it.since, it.textUp?.let { u -> u to it.textSince }) }),
+                online, items, query, results, free,
+            ),
+            HomeActions(
+                start = {
+                    GrabadorService.instance?.userStart()
+                        ?: scope.launch { host.showSnackbar(ctx.getString(R.string.need_accessibility)) }
+                },
+                stop = { GrabadorService.instance?.userStop(it) },
+                settings = { settings = true },
+                fix = {
+                    when (it) {
+                        Fix.Accessibility, Fix.Service -> ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        Fix.Mic -> ask.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+                        Fix.Phone -> ask.launch(arrayOf(Manifest.permission.READ_PHONE_STATE))
+                        Fix.Auto -> { auto = true; prefs.auto = true; tick++ }
+                    }
+                },
+                play = { r -> r.uri?.let { ctx.send(Intent(Intent.ACTION_VIEW).setDataAndType(it, "audio/mp4")) } },
+                share = { ctx.send(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("audio/mp4").putExtra(Intent.EXTRA_STREAM, it.uri), null)) },
+                retry = { Sync.kick(ctx) },
+                open = { detail = it.name },
+                search = { query = it },
+            ),
+        )
+        SnackbarHost(host, Modifier.align(Alignment.BottomCenter).systemBarsPadding())
+    }
+}
+
+// shortcut: only the 300 newest rows read their text for the preview (a few KB each time the list reloads); older rows show none, raise it if the list grows past that
+private const val PREVIEWS = 300
+
+/** The list, read off the main thread: published recordings with marks, backup and transcription state, plus attempts that recorded nothing. */
+private fun loadItems(ctx: Context, uploads: Uploads, url: String): List<Item> {
+    val marks = Marks(ctx)
+    val bt = marks[Marks.BT]
+    val ear = marks[Marks.EARPIECE]
+    val recovered = marks[Marks.RECOVERED]
+    val interrupted = marks[Marks.INTERRUPTED]
+    val silentAll = marks[SILENT_ALL]
+    val silentPart = marks[SILENT_PART]
+    val tx = TxStates(ctx)
+    val facts = Facts(ctx)
+    val txInfos = TxInfos(ctx)
+    fun up(st: String?) = when {
+        st == null -> Up.Pending
+        confirmed(st, url) != null -> Up.Done
+        st.startsWith("conflict:") -> Up.Conflict
+        st.startsWith("err:") -> Up.Failed(st.removePrefix("err:"))
+        else -> Up.Pending // a receipt from another receiver or from before 0.6: uploaded again to this one
+    }
+    val recs = Library.list(ctx, 100_000).mapIndexed { i, r ->
+        val p = parseName(r.name, r.added)
+        val key = idOf(r.name) ?: r.name.take(19) // marks: id since 0.6, date and time before
+        val text = Tx.file(ctx, r.name)
+        val silent = if (key in silentAll) SILENT_ALL else if (key in silentPart) SILENT_PART else null
+        Item(
+            r.uri, p.at, p.kind, p.number, r.durationMs, up(uploads[r.key]), key in bt, key in recovered, silent, key in interrupted,
+            name = r.name, tx = if (text.isFile) TxState.Done else txState(tx[r.key], Tx.running == r.key), earpiece = key in ear,
+            textUp = if (text.isFile) up(uploads[Uploads.TEXT + r.key]) else null,
+            since = r.added * 1000, textSince = if (text.isFile) text.lastModified() else 0,
+            preview = if (i < PREVIEWS && text.isFile) text.bufferedReader().use { f -> CharArray(1000).let { b -> f.read(b).takeIf { it > 0 }?.let { n -> previewOf(String(b, 0, n)) } } } else null,
+            sizeBytes = r.size, fact = facts[r.key], txInfo = txInfos[r.key],
+            upAt = confirmedAt(uploads[r.key], url), upSha = confirmed(uploads[r.key], url),
+        )
+    }
+    val failed = marks[Marks.FAILED].mapNotNull { f ->
+        val (ms, kind) = f.split('|').takeIf { it.size in 2..3 } ?: return@mapNotNull null
+        val at = LocalDateTime.ofInstant(Instant.ofEpochMilli(ms.toLongOrNull() ?: return@mapNotNull null), ZoneId.systemDefault())
+        Item(null, at, kind, null, 0, Up.Pending, failWhy = f.split('|').getOrNull(2))
+    }
+    return (recs + failed).sortedByDescending { it.at }
+}
+
+/**
+ * The detail screen's player: one platform MediaPlayer, created on first Play, released when the screen closes
+ * (https://developer.android.com/reference/android/media/MediaPlayer: "You must call release() once you have finished").
+ */
+private class Playback(private val ctx: Context) {
+    private var mp: MediaPlayer? = null
+    var version by mutableIntStateOf(0)
+        private set
+
+    fun ui() = mp?.let { PlayerUi(it.isPlaying, it.currentPosition.toLong(), it.duration.toLong()) } ?: PlayerUi()
+
+    fun toggle(uri: Uri) {
+        val p = mp ?: runCatching { MediaPlayer.create(ctx, uri) }.getOrNull()?.also { mp = it; it.setOnCompletionListener { _ -> version++ } } ?: return
+        if (p.isPlaying) p.pause() else p.start()
+        version++
+    }
+
+    fun seek(ms: Long) { mp?.seekTo(ms.toInt()); version++ }
+
+    fun release() { mp?.release(); mp = null; version++ }
+}

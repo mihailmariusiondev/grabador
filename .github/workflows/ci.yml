@@ -1,0 +1,27 @@
+name: ci
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5  # v4
+        with:
+          persist-credentials: false
+      - run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
+      - run: ./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
+      - run: python3 server/selftest.py
+      - run: python3 scripts/command-inventory.py --check
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          persist-credentials: false
+      - run: |
+          snapshot=$(mktemp -d)
+          git archive HEAD | tar -x -C "$snapshot"
+          docker run --rm -v "$snapshot:/repo:ro" ghcr.io/gitleaks/gitleaks:v8.30.1 dir --redact=100 /repo
+          docker run --rm -v "$snapshot:/repo:ro" ghcr.io/trufflesecurity/trufflehog:3.100.1 \
+            filesystem --no-verification --no-update --fail /repo >/dev/null

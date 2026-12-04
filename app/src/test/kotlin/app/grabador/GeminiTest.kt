@@ -1,0 +1,391 @@
+package app.grabador
+
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import java.net.ServerSocket
+import java.util.Base64
+import java.util.Collections
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/** One request as the fake saw it. */
+private class Seen(val path: String, val headers: Map<String, String>, val body: ByteArray, val at: Long) {
+    /** The audio of a Gemini request, as sent. */
+    val audio get() = Base64.getDecoder().decode(JSONObject(body.decodeToString()).getJSONArray("contents").getJSONObject(0).getJSONArray("parts").getJSONObject(0).getJSONObject("inlineData").getString("data"))
+    /** First payload byte of the first frame: the marker the tests put in each piece. */
+    val marker get() = audio[7].toInt()
+}
+
+/** Gemini pieces, stamps, validity, fallback and retries against a local fake of Gemini + Workers AI (never the network). */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class GeminiTest {
+    private val c = ApplicationProvider.getApplicationContext<Context>()
+    private var server: ServerSocket? = null
+    private val seen = Collections.synchronizedList(mutableListOf<Seen>())
+
+    @After fun stop() { server?.close() }
+
+    /** [answer] gets the request and returns (status, body); one request per connection. Returns the base URL. */
+    private fun fake(answer: (Seen) -> Pair<Int, String>): String {
+        val s = ServerSocket(0, 50, java.net.InetAddress.getLoopbackAddress())
+        server = s
+        Thread {
+            while (!s.isClosed) {
+                val sock = runCatching { s.accept() }.getOrNull() ?: break
+                sock.use {
+                    val inp = java.io.DataInputStream(it.getInputStream().buffered())
+                    fun line(): String? { val sb = StringBuilder(); while (true) { val b = inp.read(); if (b < 0) return null; if (b == '\n'.code) return sb.toString().trimEnd('\r'); sb.append(b.toChar()) } }
+                    val head = generateSequence { line() }.takeWhile { l -> l.isNotEmpty() }.toList()
+                    val headers = head.drop(1).associate { h -> h.substringBefore(':').lowercase() to h.substringAfter(':').trim() }
+                    val body = ByteArray(headers.getValue("content-length").toInt()).also { b -> inp.readFully(b) }
+                    val r = Seen(head[0].split(' ')[1], headers, body, System.nanoTime()).also { r -> seen += r }
+                    val (code, text) = answer(r)
+                    val bytes = text.toByteArray()
+                    it.getOutputStream().write("HTTP/1.1 $code X\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray() + bytes)
+                }
+            }
+        }.apply { isDaemon = true }.start()
+        return "http://127.0.0.1:${s.localPort}"
+    }
+
+    private fun reply(text: String, finish: String = "STOP") = 200 to JSONObject().put("candidates", org.json.JSONArray().put(JSONObject().put("finishReason", finish)
+        .put("content", JSONObject().put("parts", org.json.JSONArray().put(JSONObject().put("text", text)))))).toString()
+    private fun cfOk(text: String) = 200 to """{"success":true,"errors":[],"result":{"text":"$text","usage":{"neurons":10}}}"""
+    private val isGemini = { r: Seen -> r.path.startsWith("/v1beta/") }
+    private fun ledger(today: String = "2026-12-02") = Ledger(c.getSharedPreferences("l${System.nanoTime()}", Context.MODE_PRIVATE)) { today }
+    private val rate = 44100
+    private val frameUs = 1024L * 1_000_000 / rate
+
+    /** [minutes] of 44.1 kHz mono AAC frames of 20 bytes; every frame of piece n carries payload byte n, so the fake can tell the pieces apart. */
+    private fun frames(minutes: Int, seconds: Int = 0): Sequence<Frame> {
+        val raw = (0 until ((minutes * 60 + seconds) * 1_000_000L / frameUs).toInt()).asSequence().map { i -> Frame(ByteArray(0), i * frameUs) }
+        return framePieces(raw, rate).flatMapIndexed { n, p -> p.frames.map { Frame(ByteArray(20) { n.toByte() }, it.us) } }
+    }
+    private fun whisper(api: String, gemini: Gemini?, l: Ledger = ledger()) = Whisper(listOf(CfKey("acc1", "tok1")), l, 10_000.0, "$api/client/v4", gemini = gemini)
+    /** Three tries (two waits of 0 ms) and no waiting out of a cooldown, so a test never sleeps. */
+    private fun gem(api: String, l: Ledger, gap: Long = 0, keys: List<String> = listOf("gk")) = Gemini(keys, l, "$api/v1beta", gap, listOf(0L, 0L), 0L)
+    private fun busy() = 503 to """{"error":{"code":503,"status":"UNAVAILABLE","message":"high demand"}}"""
+    private fun recording(w: Whisper, minutes: Int, seconds: Int = 0, store: PieceStore = MemPieces(), fallback: Boolean = true, giveUpMs: Long = GIVE_UP_MS) =
+        w.transcribeRecording(frames(minutes, seconds), rate, 1, 2, store, fallback, giveUpMs)
+    private fun failure(block: () -> Unit) = try { block(); null } catch (e: TxFail) { e }
+    private fun lines(from: Int, to: Int) = (from..to step 30).joinToString("\n") { "[%02d:%02d] línea número $it del tramo con palabras distintas $it".format(it / 60, it % 60) }
+    private val full = lines(0, 598) // 0:00 ... 9:58
+
+    // --- pieces ---
+
+    @Test fun piecesAreConsecutiveWithNoOverlapAndNoFrameLost() {
+        val all = frames(25).toList()
+        val ps = framePieces(all.asSequence(), rate).toList()
+        assertEquals(listOf(600.0, 600.0, 300.0), ps.map { Math.round(it.seconds).toDouble() })
+        assertEquals(listOf(0.0, 600.0, 1200.0), ps.map { Math.round(it.startS).toDouble() })
+        assertTrue(ps.all { it.seconds <= 600.0 })
+        assertEquals(all.size, ps.sumOf { it.frames.size })
+        assertTrue(ps.flatMap { it.frames }.zip(all).all { (a, b) -> a === b }) // same frames, same order, none repeated
+        assertEquals(0, framePieces(emptySequence(), rate).count())
+    }
+
+    @Test fun aShortLastPieceJoinsThePreviousOne() {
+        fun raw(sec: Int) = (0 until (sec * 1_000_000L / frameUs).toInt()).asSequence().map { i -> Frame(ByteArray(0), i * frameUs) }
+        val one = framePieces(raw(620), rate).toList()
+        assertEquals(listOf(620.0), one.map { Math.round(it.seconds).toDouble() }) // 20 s is not worth a request of its own
+        assertEquals(raw(620).count(), one.sumOf { it.frames.size })
+        assertEquals(listOf(600.0, 40.0), framePieces(raw(640), rate).map { Math.round(it.seconds).toDouble() }.toList()) // 40 s stays apart
+        assertEquals(listOf(5.0), framePieces(raw(5), rate).map { Math.round(it.seconds).toDouble() }.toList()) // a short call is its own piece
+        assertEquals(listOf(0.0, 600.0), framePieces(raw(1250), rate).map { Math.round(it.startS).toDouble() }.toList().take(2))
+    }
+
+    // --- the request: the audio exactly as recorded ---
+
+    @Test fun requestCarriesTheRecordedAacUntouchedWithTheKeyInAHeader() {
+        val api = fake { reply(full) }
+        val fr = frames(9, 58).toList()
+        val sent = adtsChunk(fr, rate, 1).bytes // what MediaExtractor's frames become: ADTS header + the same payload
+        assertEquals(full, whisper(api, gem(api, ledger())).transcribeRecording(fr.asSequence(), rate, 1, 2))
+        val r = seen.single()
+        assertEquals("/v1beta/models/gemini-3.5-flash-lite:generateContent", r.path) // the key is not in the URL
+        assertEquals("gk", r.headers["x-goog-api-key"]); assertNull(r.headers["authorization"])
+        assertEquals("application/json", r.headers["content-type"])
+        assertArrayEquals(sent, r.audio) // no gain, filter, resample or trim: the frames as they were, in ADTS
+        val o = JSONObject(r.body.decodeToString())
+        val parts = o.getJSONArray("contents").getJSONObject(0).getJSONArray("parts")
+        assertEquals("audio/aac", parts.getJSONObject(0).getJSONObject("inlineData").getString("mimeType"))
+        assertEquals(GEMINI_PROMPT, parts.getJSONObject(1).getString("text"))
+        assertEquals(0.0, o.getJSONObject("generationConfig").getDouble("temperature"), 0.0)
+        assertEquals(65536, o.getJSONObject("generationConfig").getInt("maxOutputTokens"))
+        assertTrue(GEMINI_PROMPT.contains("[mm:ss]") && GEMINI_PROMPT.contains("Spanish, Romanian or English"))
+    }
+
+    // --- stamps ---
+
+    @Test fun spacedStampsAreNormalisedAndNonSpeechTagsDropped() {
+        assertEquals("[00:00] Aló? [00:02] Aló? [00:03] dumneavoastră", shiftStamps("[ 00:00 ] Aló? [00:02] Aló? [ 0:03 ] dumneavoastră", 0.0))
+        assertEquals("[10:00] a [10:03]", shiftStamps("[ 00:00 ] a [ 0:03 ]", 600.0))
+        assertEquals("[00:00] Aló?\n[00:08] O persoană", tidy("[ 00:00 ] [MUSIC] Aló?\n[00:04] [Music]\n[00:08] <noise> O  persoană (risas)"))
+        assertEquals("sin cambios [a] (y esto)", tidy("sin cambios [a] (y esto)")) // only listed or ALL-CAPS tags go
+        assertEquals(listOf("Aló?", "O", "persoană"), spoken("[ 00:00 ] [MUSIC] Aló? [00:08] O persoană").trim().split(Regex("\\s+"))) // callers fold the spaces
+        assertEquals("", tidy("[00:00] [MUSIC]\n[00:30] [NOISE]")) // a piece that is only music has no text, like an empty one
+    }
+
+    @Test fun stampsShiftByThePieceStartAndPiecesJoinOnOneClock() {
+        assertEquals("[10:00] a\n[10:30] b [14:12]", shiftStamps("[00:00] a\n[00:30] b [04:12]", 600.0)) // second piece of a call
+        assertEquals("[74:12]", shiftStamps("[04:12]", 4200.0)) // minutes are not capped
+        assertEquals("[19:17:76] [61:02]", shiftStamps("[19:17:76] [1:01:02]", 0.0)) // garbled stamp untouched, h:mm:ss normalised
+        assertEquals("sin marcas", shiftStamps("sin marcas", 600.0))
+        val api = fake { r -> if (r.marker == 0) reply(lines(0, 598)) else reply(lines(0, 238)) }
+        val w = whisper(api, gem(api, ledger()))
+        val ls = w.transcribeRecording(frames(14).asSequence(), rate, 1, 2).lines()
+        assertEquals(20 + 8, ls.size)
+        assertTrue(ls[0].startsWith("[00:00] ") && ls[19].startsWith("[09:30] ") && ls[20].startsWith("[10:00] ") && ls.last().startsWith("[13:30] "))
+        assertEquals(setOf("gemini:gemini-3.5-flash-lite"), w.used)
+    }
+
+    // --- validity ---
+
+    @Test fun validityChecksFinishCoverageLoopsAndEmpty() {
+        assertNull(geminiProblem(full, "STOP", 599.0))
+        assertTrue(geminiProblem(full, "MAX_TOKENS", 599.0)!!.contains("MAX_TOKENS"))
+        assertTrue(geminiProblem(full, null, 599.0)!!.contains("finishReason"))
+        assertEquals("empty", geminiProblem("  ", "STOP", 599.0))
+        assertNull(geminiProblem(lines(0, 300), "STOP", 599.0)) // stops 5 min early: a quiet tail, accepted
+        assertNull(geminiProblem(lines(0, 540), "STOP", 599.0)) // 59 s short of the end: fine
+        assertTrue(geminiProblem("sin marcas de tiempo ninguna", "STOP", 599.0)!!.contains("no stamps"))
+        assertNull(geminiProblem("hola qué tal", "STOP", 60.0)) // short piece: no coverage rule
+        assertNull(geminiProblem("[00:01] solo una frase corta", "STOP", 90.0))
+        assertTrue(geminiProblem(lines(0, 598) + "\n[12:00] x", "STOP", 599.0)!!.contains("past the end"))
+        val hold = (0..2).joinToString("\n") { "[0$it:00] no uitați să vă abonați la canal" }
+        assertNull(geminiProblem(hold + "\n" + lines(180, 598), "STOP", 599.0)) // a hold message said three times is a real call
+        val loop = (0..3).joinToString("\n") { "[0$it:00] no uitați să vă abonați la canal" }
+        assertTrue(geminiProblem(loop + "\n" + lines(240, 598), "STOP", 599.0)!!.contains("repeated")) // four in a row
+        val spread = (0..4).joinToString("\n") { "[0$it:00] no uitați să vă abonați la canal\n[0$it:15] otra frase distinta número $it" }
+        assertTrue(geminiProblem(spread + "\n" + lines(480, 598), "STOP", 599.0)!!.contains("repeated")) // 5 of the 14 lines come back, never in a row: over a third of the call
+        val few = lines(0, 598).lines().mapIndexed { i, l -> if (i % 5 == 1) l.substringBefore(' ') + " no uitați să vă abonați la canal" else l }.joinToString("\n")
+        assertNull(geminiProblem(few, "STOP", 599.0)) // 4 of 20 lines, apart: an IVR menu, not a loop
+        val short = (0..4).joinToString("\n") { "[00:0$it] sí, sí, vale" } // four words or fewer: never a loop
+        assertNull(geminiProblem(short + "\n" + lines(30, 598), "STOP", 599.0))
+        assertEquals("", parseGemini("not json").text); assertNull(parseGemini("{}").finish)
+        assertEquals("a b", parseGemini("""{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"a "},{"text":"b"},{"text":"secret","thought":true}]}}]}""").text)
+    }
+
+    // --- Gemini failing: wait, keep what is done, Whisper only after a day or when Gemini is out ---
+
+    @Test fun aBurstOf503DoesNotProduceWhisperTextAndTheDonePiecesAreNotAskedAgain() {
+        var down = true
+        val api = fake { r -> if (!isGemini(r)) cfOk("texto de cloudflare") else if (r.marker == 0 || !down) reply(if (r.marker == 2) lines(0, 238) else lines(0, 598)) else busy() }
+        val store = MemPieces()
+        val w = whisper(api, gem(api, ledger()))
+        val e = failure { recording(w, 24, store = store) } // 10 + 10 + 4 min; pieces 1 and 2 get 503 through every try
+        assertEquals(TxFail.BUSY, e!!.kind)
+        assertTrue(seen.all(isGemini)) // not one request to Workers AI: the pass ends, the recording stays pending
+        assertEquals(1, seen.count { it.marker == 0 }); assertEquals(3, seen.count { it.marker == 1 }) // piece 0 done once, piece 1 tried 3 times (0 ms waits here)
+        assertEquals("[00:00] línea número 0 del tramo con palabras distintas 0", store["0_600"]!!.lines().first()) // the done piece is kept
+        down = false; seen.clear()
+        val text = recording(w, 24, store = store)
+        assertEquals(0, seen.count { it.marker == 0 }) // the persisted piece is not requested again
+        assertEquals(setOf(1, 2), seen.map { it.marker }.toSet())
+        assertEquals(20 + 20 + 8, text.lines().size)
+        assertTrue(text.lines()[20].startsWith("[10:00] ") && text.lines()[40].startsWith("[20:00] "))
+        assertEquals(setOf("gemini:gemini-3.5-flash-lite"), w.used)
+    }
+
+    @Test fun networkErrorsAreWaitedOutLikeBusy() {
+        var n = 0
+        val api = fake { r -> if (++n == 1) { server!!.close(); 500 to "" } else reply(full) }
+        // first answer 500, then the server goes away: every try fails, and there is still no Workers AI text
+        assertFalse(failure { recording(whisper(api, gem(api, ledger())), 9, 58) }!!.bad) // unreachable, not a bad answer
+    }
+
+    @Test fun anAnswerThatFailsTheChecksIsRetriedAndNeverBecomesWhisperText() {
+        val api = fake { r -> if (isGemini(r)) reply(lines(0, 100), "MAX_TOKENS") else cfOk("cf") }
+        val e = failure { recording(whisper(api, gem(api, ledger())), 9, 58) }!!
+        assertEquals(TxFail.BUSY, e.kind); assertTrue(e.bad) // the same answer would come tomorrow: the redo loop leaves it for the day
+        assertEquals(3, seen.size); assertTrue(seen.all(isGemini))
+    }
+
+    /** Re-doing a text that has words: an empty answer for a long piece would silently drop its old text. */
+    @Test fun anEmptyLongPieceOfARedoThatHasOldTextIsAFailureNotAnAnswer() {
+        val api = fake { reply("") }
+        val w = whisper(api, gem(api, ledger()))
+        fun redo(m: Int, s: Int = 0, keep: Boolean = true) = w.transcribeRecording(frames(m, s), rate, 1, 2, MemPieces(), fallback = false, keepOld = keep)
+        val e = failure { redo(3) }!!
+        assertEquals(TxFail.BUSY, e.kind); assertTrue(e.bad)
+        assertEquals("", redo(1)) // 60 s: Gemini hearing nothing where Whisper invented words is the point of re-doing it
+        assertEquals("", redo(3, keep = false)) // the old text was empty too: a silent call
+        seen.clear(); server?.close()
+        val music = fake { reply("[00:00] [MUSIC]\n[00:30] [NOISE]") }
+        val w2 = whisper(music, gem(music, ledger()))
+        assertTrue(failure { w2.transcribeRecording(frames(3), rate, 1, 2, MemPieces(), fallback = false, keepOld = true) }!!.bad) // only tags: nothing of what was said
+    }
+
+    @Test fun afterADayOfFailuresThePieceGoesThroughWhisperAndTheRestStaysGemini() {
+        val api = fake { r -> if (isGemini(r)) { if (r.marker == 1) reply(lines(0, 100), "MAX_TOKENS") else reply(if (r.marker == 0) lines(0, 598) else lines(0, 238)) } else cfOk("texto de cloudflare") }
+        val w = whisper(api, gem(api, ledger()))
+        val ls = recording(w, 24, store = MemPieces(System.currentTimeMillis() - GIVE_UP_MS - 1000)).lines() // the first try was over 24 h ago
+        assertEquals(setOf("gemini:gemini-3.5-flash-lite", "cloudflare:@cf/openai/whisper-large-v3-turbo"), w.used)
+        assertTrue(ls[0].startsWith("[00:00] "))
+        assertEquals(20, ls.indexOfFirst { it.startsWith("[10:00] texto de cloudflare") }) // the piece that failed: one stamp, Workers AI text
+        assertTrue(ls[21].startsWith("[20:00] ")) // the next piece is Gemini again, on the right clock
+        assertEquals(3, seen.count { r -> isGemini(r) && r.marker == 1 }) // every try first
+        // 23 hours: still waiting
+        seen.clear()
+        assertEquals(TxFail.BUSY, failure { recording(w, 24, store = MemPieces(System.currentTimeMillis() - GIVE_UP_MS + 3_600_000)) }!!.kind)
+    }
+
+    @Test fun firstTryTimeIsKeptInTheFolderAcrossPasses() {
+        val dir = java.nio.file.Files.createTempDirectory("pieces").toFile()
+        var t = 1_000L
+        val a = FilePieces(dir) { t++ }
+        assertEquals(1_000L, a.firstAt); assertEquals(1_000L, FilePieces(dir) { 99_999 }.firstAt) // a later pass reads the same first try
+        assertNull(a["0_600"]); a["0_600"] = "[00:00] hola"; assertEquals("[00:00] hola", FilePieces(dir)["0_600"])
+        a["10_5"] = ""; assertEquals("", a["10_5"]) // an empty piece (silence) is an answer too
+    }
+
+    @Test fun rateLimitCoolsTheKeyAndLaterPiecesDoNotHitGemini() {
+        val l = ledger()
+        val api = fake { r -> if (isGemini(r)) 429 to """{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"34s"}]}}""" else cfOk("cf") }
+        val w = whisper(api, gem(api, l), l)
+        assertEquals(TxFail.BUSY, failure { recording(w, 9, 58) }!!.kind) // a minute's cooldown is not Whisper's cue
+        val until = l.coolUntil(CfKey("gemini", "gk"))
+        assertTrue(until in System.currentTimeMillis() + 30_000..System.currentTimeMillis() + 40_000) // retryDelay 34 s + 1 s
+        assertEquals(1, seen.count(isGemini)) // no second request while it cools
+        seen.clear()
+        assertEquals(TxFail.BUSY, failure { recording(w, 9, 58) }!!.kind)
+        assertEquals(0, seen.size)
+        // a daily quota cools until midnight Pacific and is "out for today": a NEW recording then goes through Whisper, a re-done one never does
+        val l2 = ledger(); seen.clear(); server?.close()
+        val daily = fake { r -> if (isGemini(r)) 429 to """{"error":{"details":[{"violations":[{"quotaId":"GenerateRequestsPerDayPerProjectPerModel-FreeTier"}]}]}}""" else cfOk("cf") }
+        val w2 = whisper(daily, gem(daily, l2), l2)
+        assertEquals("[00:00] cf", recording(w2, 1))
+        assertTrue(l2.coolUntil(CfKey("gemini", "gk")) > System.currentTimeMillis() + 60 * 60_000)
+        seen.clear()
+        val e = failure { recording(w2, 1, fallback = false) }!!
+        assertEquals(TxFail.QUOTA, e.kind); assertTrue(e.retryMs!! > 60 * 60_000); assertEquals(0, seen.size) // no request at all, Whisper not used
+    }
+
+    @Test fun refusedKeyIsRetiredNewCallsFallBackAndRedosStop() {
+        val l = ledger()
+        val api = fake { r -> if (isGemini(r)) 400 to """{"error":{"code":400,"message":"API key not valid","details":[{"reason":"API_KEY_INVALID"}]}}""" else cfOk("cf") }
+        assertEquals("[00:00] cf", recording(whisper(api, gem(api, l), l), 1)) // no Gemini at all for this recording: Whisper, and its text will be re-done
+        assertTrue(l.bad(CfKey("gemini", "gk")))
+        assertEquals(1, seen.count(isGemini))
+        assertEquals(TxFail.KEY, failure { recording(whisper(api, gem(api, l), l), 1, fallback = false) }!!.kind)
+        seen.clear(); server?.close()
+        val bad = fake { r -> if (isGemini(r)) 400 to """{"error":{"code":400,"message":"bad request"}}""" else cfOk("cf") }
+        val l2 = ledger()
+        assertEquals(TxFail.BUSY, failure { recording(whisper(bad, gem(bad, l2), l2), 1) }!!.kind) // a 400 that is not the key: tried again, key kept, no Whisper
+        assertFalse(l2.bad(CfKey("gemini", "gk"))); assertEquals(3, seen.count(isGemini))
+    }
+
+    @Test fun silenceIsEmptyOnlyWhenWorkersAiAgreesForNewCallsAndGeminisAnswerForRedos() {
+        val api = fake { r -> if (isGemini(r)) reply("") else cfOk("") }
+        val w = whisper(api, gem(api, ledger()))
+        assertEquals("", recording(w, 1))
+        assertEquals(1, seen.count(isGemini)) // empty is not retried
+        seen.clear()
+        assertEquals("", recording(w, 1, fallback = false)) // a re-done text: Gemini's empty is the answer, Whisper never asked
+        assertTrue(seen.all(isGemini)); assertEquals(setOf("gemini:gemini-3.5-flash-lite"), w.used)
+        seen.clear(); server?.close()
+        val api2 = fake { r -> if (isGemini(r)) reply("") else cfOk("sí se oye algo") }
+        assertEquals("[00:00] sí se oye algo", recording(whisper(api2, gem(api2, ledger())), 1))
+    }
+
+    @Test fun anInvalidAnswerGetsASecondTryThatMayWork() {
+        var n = 0
+        val api = fake { r -> if (isGemini(r)) (if (++n == 1) reply(lines(0, 100) + "\n[30:00] x") else reply(full)) else cfOk("cf") }
+        assertEquals(full, recording(whisper(api, gem(api, ledger())), 9, 58)) // the first has a stamp past the end of 9:58
+        assertEquals(2, seen.count(isGemini))
+    }
+
+    @Test fun aBriefBusyIsWaitedOutAndThePieceIsGemini() {
+        var n = 0
+        val api = fake { r -> if (isGemini(r)) (if (++n == 1) busy() else reply(full)) else cfOk("cf") }
+        assertEquals(full, recording(whisper(api, gem(api, ledger())), 9, 58))
+        assertEquals(2, seen.size)
+    }
+
+    // --- several keys ---
+
+    private val tokenOf = { r: Seen -> r.headers["x-goog-api-key"] }
+
+    @Test fun aLimitedKeyHandsTheRequestToTheNextKeyAtOnceAndStaysCooling() {
+        val l = ledger()
+        val api = fake { r -> if (tokenOf(r) == "k1") 429 to """{"error":{"details":[{"retryDelay":"50s"}]}}""" else reply(full) }
+        val w = whisper(api, gem(api, l, keys = listOf("k1", "k2")))
+        assertEquals(full, recording(w, 9, 58))
+        assertEquals(listOf("k1", "k2"), seen.map(tokenOf)) // one 429, then the other key in the same turn: no wait was needed
+        assertTrue(l.coolUntil(CfKey("gemini", "k1")) > System.currentTimeMillis() && l.coolUntil(CfKey("gemini", "k2")) == 0L)
+        seen.clear()
+        assertEquals(full, recording(w, 9, 58))
+        assertEquals(listOf("k2"), seen.map(tokenOf)) // k1 cools: not tried
+    }
+
+    @Test fun aRetiredKeyIsSkippedForGoodAndTheOthersWork() {
+        val l = ledger()
+        val api = fake { r -> if (tokenOf(r) == "k1") 403 to """{"error":{"code":403}}""" else reply(full) }
+        assertEquals(full, recording(whisper(api, gem(api, l, keys = listOf("k1", "k2"))), 9, 58))
+        assertTrue(l.bad(CfKey("gemini", "k1")) && !l.bad(CfKey("gemini", "k2")))
+        seen.clear()
+        assertEquals(full, recording(whisper(api, gem(api, l, keys = listOf("k1", "k2"))), 9, 58))
+        assertEquals(listOf("k2"), seen.map(tokenOf))
+    }
+
+    @Test fun aBusyModelIsNotSpreadOverTheKeys() {
+        val api = fake { busy() } // 503 is the model's, not a key's: a second key would hit the same wall
+        val e = failure { recording(whisper(api, gem(api, ledger(), keys = listOf("k1", "k2", "k3"))), 1) }!!
+        assertEquals(TxFail.BUSY, e.kind)
+        assertEquals(3, seen.size) // three tries (the waits), not nine
+    }
+
+    @Test fun piecesSpreadOverTheKeysAndEveryKeyOutForTheDayMeansWhisperForNewCalls() {
+        val api = fake { r -> reply(if (r.marker == 3) lines(0, 238) else full) }
+        recording(whisper(api, gem(api, ledger(), gap = 100, keys = listOf("k1", "k2"))), 34) // 4 pieces: the key whose slot comes first takes each
+        assertEquals(setOf("k1", "k2"), seen.map(tokenOf).toSet()); assertEquals(2, seen.count { tokenOf(it) == "k1" })
+        seen.clear(); server?.close()
+        val daily = fake { r -> if (isGemini(r)) 429 to """{"error":{"details":[{"violations":[{"quotaId":"GenerateRequestsPerDayPerProjectPerModel-FreeTier"}]}]}}""" else cfOk("cf") }
+        val l = ledger()
+        assertEquals("[00:00] cf", recording(whisper(daily, gem(daily, l, keys = listOf("k1", "k2")), l), 1))
+        assertEquals(2, seen.count(isGemini)) // each key answered 429 once; then both are out until tomorrow
+        assertTrue(listOf("k1", "k2").all { l.coolUntil(CfKey("gemini", it)) > System.currentTimeMillis() + 60 * 60_000 })
+    }
+
+    // --- pacing and the old path ---
+
+    @Test fun requestsStartAtLeastTheGapApart() {
+        val api = fake { r -> reply(if (r.marker == 3) lines(0, 238) else full) }
+        whisper(api, gem(api, ledger(), gap = 250)).transcribeRecording(frames(34).asSequence(), rate, 1, 2) // 4 pieces
+        val at = seen.map { it.at }.sorted()
+        assertEquals(4, at.size)
+        assertTrue(at.zipWithNext().all { (a, b) -> (b - a) / 1_000_000 >= 200 }) // 250 ms gap, measured on the receiving side
+    }
+
+    @Test fun theNextSlotIsKeptInTheLedgerSoTwoCallsShareOneClockPerKey() {
+        val api = fake { reply(full) }
+        val l = ledger()
+        val k = CfKey("gemini", "gk")
+        assertTrue(l.slot(k, 5_000) <= System.currentTimeMillis() && l.nextSlot(k) > System.currentTimeMillis() + 4_000)
+        assertTrue(l.slot(k, 5_000) >= System.currentTimeMillis() + 4_000) // a second asker (another pass, another instance) waits behind the first
+        val other = ledger()
+        assertTrue(other.slot(k, 5_000) <= System.currentTimeMillis()) // a ledger of its own: no wait
+        val shared = ledger()
+        recording(whisper(api, gem(api, shared, gap = 250)), 9, 58); recording(whisper(api, gem(api, shared, gap = 250)), 9, 58) // two instances, one ledger
+        val at = seen.map { it.at }.sorted()
+        assertTrue(at.zipWithNext().all { (a, b) -> (b - a) / 1_000_000 >= 200 })
+    }
+
+    @Test fun withoutAGeminiKeyEveryPieceGoesToWorkersAiWhole() {
+        val api = fake { cfOk("hola") }
+        val w = whisper(api, null)
+        assertEquals("[00:00] hola\n[10:00] hola", w.transcribeRecording(frames(14).asSequence(), rate, 1, 2)) // one request per 10-min piece, no chunks, no overlap
+        assertEquals(2, seen.size); assertTrue(seen.none(isGemini))
+        assertEquals(setOf("cloudflare:@cf/openai/whisper-large-v3-turbo"), w.used)
+    }
+}

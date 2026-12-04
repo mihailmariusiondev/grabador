@@ -1,0 +1,243 @@
+package app.grabador
+
+import android.telephony.TelephonyManager.CALL_STATE_IDLE
+import android.telephony.TelephonyManager.CALL_STATE_OFFHOOK
+import android.telephony.TelephonyManager.CALL_STATE_RINGING
+import java.io.File
+import java.io.RandomAccessFile
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
+
+// Pure logic of a recording session (no Android services), unit-tested in ModelTest/SessionTest.
+
+/** What the service must do next. */
+sealed interface Act {
+    data object None : Act
+    /** Open the microphone for recording [id]; [kind] (entrante | saliente | llamada | manual) and [number] are frozen here. */
+    data class Start(val id: String, val kind: String, val number: String?, val auto: Boolean) : Act
+    data class Stop(val id: String) : Act
+}
+
+/** 12 hex characters with at least one letter, so an id can never be mistaken for a phone number in an old name. */
+fun newId(): String = generateSequence { UUID.randomUUID().toString().replace("-", "").take(12) }.first { id -> id.any { it in 'a'..'f' } }
+
+private val ID_AT_END = Regex("""_((?=[0-9]*[a-f])[0-9a-f]{12})$""")
+
+/** The recording id at the end of a name written by 0.6+, null for older names. */
+fun idOf(name: String): String? = ID_AT_END.find(name)?.groupValues?.get(1)
+
+/** `date_time_manual_id` or `date_time_<number|desconocido>_<kind>_id` (kind: entrante | saliente | llamada). */
+fun fileName(startWall: Long, kind: String, number: String?, id: String): String {
+    val stamp = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.US).format(Date(startWall))
+    return if (kind == "manual") "${stamp}_manual_$id" else "${stamp}_${number ?: "desconocido"}_${kind}_$id"
+}
+
+/** Digits and a leading-style '+' only (ASCII: Unicode digits would break the upload URL), null when nothing is left. */
+fun cleanNumber(n: String?): String? = n?.filter { it in '0'..'9' || it == '+' }?.ifEmpty { null }
+
+/**
+ * Decides what to record: one recording at a time; call metadata frozen at start; an ambiguous call sequence (call waiting,
+ * conference, the service connecting mid-call) gives kind "llamada" without a number rather than a wrong one. A manual recording
+ * survives hang-up and a call never interrupts it; Grabar during a call makes a manual one; stopping a manual during a call does
+ * not start an automatic one. Stops carry the id they were meant for, so a late tap or an old notification never hits another.
+ */
+class Brain(private val makeId: () -> String = ::newId) {
+    private companion object { const val UNKNOWN = -1 }
+
+    private var call = UNKNOWN
+    private var ringNumber: String? = null
+    private var hadOffhook = false // an OFFHOOK already happened in this call episode: a later one is call waiting or a conference
+    private var pendingCall: Act.Start? = null // a call answered while the previous recording was still closing
+
+    /** Recording being started, recording or closing; null = the microphone is free. */
+    var id: String? = null
+        private set
+    var auto = false
+        private set
+    var stopping = false
+        private set
+    /** The current call recording crossed an ambiguous sequence: it is saved as "llamada" without a number. */
+    var ambiguous = false
+        private set
+
+    /** Number from the deprecated listener, kept only for the ringing episode it belongs to. */
+    fun onNumber(state: Int, number: String?) {
+        if (state == CALL_STATE_RINGING) ringNumber = number else if (state == CALL_STATE_IDLE) ringNumber = null
+    }
+
+    fun onCall(state: Int, autoOn: Boolean): Act {
+        val prev = call
+        call = state
+        when (state) {
+            CALL_STATE_RINGING -> if (prev == CALL_STATE_OFFHOOK) taint()
+            CALL_STATE_OFFHOOK -> {
+                val kind = when {
+                    hadOffhook -> null
+                    prev == CALL_STATE_RINGING -> "entrante"
+                    prev == CALL_STATE_IDLE -> "saliente"
+                    else -> null // first event seen is OFFHOOK: direction unknown
+                }
+                val first = !hadOffhook
+                hadOffhook = true
+                if (kind == null) taint()
+                if (first && autoOn) return start(Act.Start(makeId(), kind ?: "llamada", if (kind == "entrante") ringNumber else null, true))
+            }
+            CALL_STATE_IDLE -> {
+                hadOffhook = false; ringNumber = null; pendingCall = null
+                if (auto) return stop(id)
+            }
+        }
+        return Act.None
+    }
+
+    fun userStart(): Act = start(Act.Start(makeId(), "manual", null, false))
+
+    fun userStop(expected: String): Act = if (expected == id) stop(id) else Act.None
+
+    /** The capture ended on its own (read error, codec or disk failure). */
+    fun died(expected: String): Act = userStop(expected)
+
+    /** Android refused or the microphone failed before anything was recorded. */
+    fun startFailed(expected: String) = closed(expected)
+
+    /** The writer has closed and the microphone is released: the next recording may start. */
+    fun closed(expected: String): Act {
+        if (expected != id) return Act.None
+        id = null; auto = false; stopping = false; ambiguous = false
+        val next = pendingCall.also { pendingCall = null }
+        return if (next != null && call == CALL_STATE_OFFHOOK) start(next) else Act.None
+    }
+
+    private fun start(a: Act.Start): Act {
+        if (id != null) {
+            if (stopping && a.auto) pendingCall = a
+            return Act.None
+        }
+        id = a.id; auto = a.auto; ambiguous = a.kind == "llamada"
+        return a
+    }
+
+    private fun stop(current: String?): Act {
+        if (current == null || stopping) return Act.None
+        stopping = true
+        return Act.Stop(current)
+    }
+
+    private fun taint() { if (id != null && auto) ambiguous = true }
+}
+
+/** One call-log row: [date] epoch ms of the call start, [type] CallLog.Calls.*_TYPE. */
+class CallRow(val date: Long, val type: Int, val number: String?)
+
+/**
+ * The rows that can be this recording's call: right type, started at most 2 min before the recording (ringing) and no later
+ * than 10 s after it. Only a single candidate is trusted. (No end bound: Parar mid-call is allowed, the call goes on.)
+ */
+fun callCandidates(rows: List<CallRow>, kind: String, start: Long): List<CallRow> {
+    val types = when (kind) {
+        "entrante" -> setOf(android.provider.CallLog.Calls.INCOMING_TYPE, android.provider.CallLog.Calls.ANSWERED_EXTERNALLY_TYPE)
+        "saliente" -> setOf(android.provider.CallLog.Calls.OUTGOING_TYPE)
+        else -> return emptyList()
+    }
+    return rows.filter { it.type in types && it.date in (start - 120_000)..(start + 10_000) }
+}
+
+enum class Outcome { Ok, Token, Conflict, Permanent, Retry }
+
+/** What an upload answer means: 200 counts only with our own hash; 401 and 409 must not loop; 4xx other than timeouts are final. */
+fun classify(code: Int, body: String, sha: String): Outcome = when {
+    code == 200 && body == sha -> Outcome.Ok
+    code == 401 -> Outcome.Token
+    code == 409 -> Outcome.Conflict
+    code == 408 || code == 422 || code == 429 -> Outcome.Retry // 422: the body arrived short or damaged
+    code in 400..499 -> Outcome.Permanent
+    else -> Outcome.Retry
+}
+
+/** A recording key for logcat: the id as it is, a whole old-style name (it holds the phone number) as a hash; "t:" marks a text receipt. */
+fun tag(key: String): String {
+    val k = key.removePrefix("t:")
+    return (if (key.startsWith("t:")) "t:" else "") + (if (Regex("[0-9a-f]{12}").matches(k)) k else Integer.toHexString(k.hashCode()))
+}
+
+/** One line for `adb logcat -s Grabador` (tag kept by R8: no rule strips Log). Never tokens, keys or text content. runCatching: plain JVM unit tests have no Log. */
+fun diag(msg: String) { runCatching { android.util.Log.i("Grabador", msg) } }
+
+/** Upload receipt: the hash the receiver at [url] confirmed, and when ([at] epoch ms; receipts of 1.4 and before have none). */
+fun receipt(sha: String, url: String, at: Long? = null) = "ok:$sha $url" + (at?.let { " $it" } ?: "")
+
+private fun fields(state: String?, url: String) = state?.takeIf { it.startsWith("ok:") }?.removePrefix("ok:")?.split(' ')?.takeIf { it.size in 2..3 && it[1] == url }
+
+/** The confirmed hash if [state] is a receipt from the receiver at [url] (old url-less receipts and other receivers do not count). */
+fun confirmed(state: String?, url: String): String? = fields(state, url)?.get(0)
+
+/** When the receipt was written, null for a receipt without a time. */
+fun confirmedAt(state: String?, url: String): Long? = fields(state, url)?.getOrNull(2)?.toLongOrNull()
+
+/** Notify only when recording broke: the service ran once and now is off in Settings or not running. */
+fun accessibilityAlert(everConnected: Boolean, enabled: Boolean, running: Boolean) = everConnected && !(enabled && running)
+
+/** Below 1 GB free the screen warns before the next recording (a 64 kbit/s hour is ~29 MB, a full disk cuts it short). */
+const val LOW_SPACE = 1_000_000_000L
+
+/** One 2-second route sample counts towards [EARPIECE_MARK_MS]: a call (never a manual recording) on the earpiece. */
+fun earpieceSample(kind: String?, commType: Int?) = kind != null && kind != "manual" && commType == android.media.AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
+
+/** A call heard through the earpiece for at least this long: the far end is probably missing (the mic only hears the room). */
+const val EARPIECE_MARK_MS = 15_000L
+
+const val SILENT_ALL = "silent_all"
+const val SILENT_PART = "silent_part"
+
+/** Loudest 16-bit sample at or under which a recording of 3 s or more counts as silent: a microphone's own noise floor is far above it, digital zero is not. */
+const val QUIET_PEAK = 8
+
+/**
+ * Mark for a recording Android silenced for [silencedMs] of its [totalMs]: all (within a second) or part; null = never. A recording whose
+ * samples never rose above [QUIET_PEAK] is silent even when Android did not say so (a far end that never came through).
+ */
+fun silence(totalMs: Long, silencedMs: Long, peak: Int = Int.MAX_VALUE): String? = when {
+    totalMs >= 3000 && peak <= QUIET_PEAK -> SILENT_ALL
+    silencedMs <= 0 -> null
+    silencedMs >= totalMs - 1000 -> SILENT_ALL
+    else -> SILENT_PART
+}
+
+/** Where the sound goes, as the detail screen names it: speaker | earpiece | bt | wired | other; null = unknown. */
+fun routeLabel(type: Int?): String? = when (type) {
+    null -> null
+    android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER, android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER_SAFE -> "speaker"
+    android.media.AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> "earpiece"
+    android.media.AudioDeviceInfo.TYPE_BUILTIN_MIC -> "mic"
+    android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO, android.media.AudioDeviceInfo.TYPE_BLE_HEADSET, android.media.AudioDeviceInfo.TYPE_HEARING_AID -> "bt"
+    android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET, android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES, android.media.AudioDeviceInfo.TYPE_USB_HEADSET -> "wired"
+    else -> "other"
+}
+
+/**
+ * Which of the phone's [inputs] (type to address) to capture from, given the device the call's audio goes through ([comm]): the headset's own
+ * microphone when the call is on Bluetooth or a wired/USB headset, so the owner's voice is always the one recorded; null = the phone's microphone.
+ * Index into [inputs]; the same address wins when several headsets are connected.
+ */
+fun pickInput(comm: Pair<Int, String>?, inputs: List<Pair<Int, String>>): Int? {
+    val (type, address) = comm ?: return null
+    if (routeLabel(type) !in setOf("bt", "wired")) return null
+    return inputs.indexOfFirst { it.first == type && it.second == address }.takeIf { it >= 0 } ?: inputs.indexOfFirst { it.first == type }.takeIf { it >= 0 }
+}
+
+/** Byte length of the complete ADTS frames at the start of [f]: a crash can leave the last one half written. */
+fun adtsEnd(f: File): Long = RandomAccessFile(f, "r").use { raf ->
+    val h = ByteArray(7)
+    var pos = 0L
+    while (pos + 7 <= raf.length()) {
+        raf.seek(pos)
+        raf.readFully(h)
+        if (h[0] != 0xFF.toByte() || (h[1].toInt() and 0xF0) != 0xF0) break
+        val len = ((h[3].toInt() and 0x03) shl 11) or ((h[4].toInt() and 0xFF) shl 3) or ((h[5].toInt() and 0xE0) shr 5)
+        if (len < 7 || pos + len > raf.length()) break
+        pos += len
+    }
+    pos
+}
