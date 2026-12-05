@@ -226,10 +226,16 @@
     <string name="cfg_share_text">Configuración de Grabador. Ábrelo en un móvil con Grabador instalado:\n%1$s</string>
     <string name="cfg_import_title">¿Guardar esta configuración?</string>
     <string name="cfg_import_server">Servidor: %1$s</string>
-    <string name="cfg_import_replaces">Sustituye al servidor actual (%1$s). Guarda solo si el enlace es tuyo.</string>
-    <string name="cfg_import_gemini">Claves de Gemini: %1$d</string>
-    <string name="cfg_import_cf">Cuentas de Cloudflare: %1$d</string>
-    <string name="cfg_import_note">Se suma a lo que ya tienes: no se borra nada.</string>
+    <string name="cfg_import_refused">Quita el servidor actual en Ajustes primero. Este enlace trae otro servidor y no se guardará; el actual es %1$s.</string>
+    <plurals name="cfg_import_copy">
+        <item quantity="one">Se copiará tu %d grabación y su texto a este servidor.</item>
+        <item quantity="other">Se copiarán tus %d grabaciones y sus textos a este servidor.</item>
+    </plurals>
+    <string name="cfg_import_copy_new">Las grabaciones que hagas se copiarán a este servidor. Guarda solo si reconoces la dirección.</string>
+    <string name="cfg_import_password">Cambia la contraseña del servidor actual y se vuelven a pedir las claves que da.</string>
+    <string name="cfg_import_gemini">Claves de Gemini: %1$s</string>
+    <string name="cfg_import_cf">Cuentas de Cloudflare: %1$s</string>
+    <string name="cfg_import_note">Las claves que escribiste en la app se conservan.</string>
     <string name="cfg_import_bad">Enlace de configuración no válido</string>
     <string name="cfg_saved">Configuración guardada</string>
 

@@ -10,16 +10,29 @@ data class BackupConfig internal constructor(val url: String, val token: String)
 
 private val TOKEN = Regex("[A-Za-z0-9._~+/=-]{8,512}")
 
-/** Only an HTTPS origin and a plain bearer token can activate backup. */
-fun backupConfig(address: String?, secret: String?): BackupConfig? {
+/** `https://<host>[:port]` of a typed address, null when it is not a plain HTTPS origin. */
+fun httpsOrigin(address: String?): String? {
     val uri = runCatching { URI(address?.trim().orEmpty()) }.getOrNull() ?: return null
     if (!uri.scheme.equals("https", ignoreCase = true) || uri.host.isNullOrEmpty() ||
         uri.rawUserInfo != null || uri.rawQuery != null || uri.rawFragment != null ||
         uri.path !in listOf("", "/") || uri.port == 0 || uri.port > 65535
     ) return null
-    val token = secret?.trim()?.takeIf(TOKEN::matches) ?: return null
-    return BackupConfig("https://" + uri.rawAuthority, token)
+    return "https://" + uri.rawAuthority
 }
+
+/** Only an HTTPS origin and a plain bearer token can activate backup. */
+fun backupConfig(address: String?, secret: String?): BackupConfig? {
+    val origin = httpsOrigin(address) ?: return null
+    val token = secret?.trim()?.takeIf(TOKEN::matches) ?: return null
+    return BackupConfig(origin, token)
+}
+
+/** Two addresses of the same origin (host case ignored). */
+fun sameOrigin(a: String?, b: String?) = httpsOrigin(a)?.equals(httpsOrigin(b), ignoreCase = true) == true
+
+/** What "Probar conexión" tests: the typed password, or the saved one only when the address is still the saved server's origin: the token never goes to another host. */
+fun typedConfig(address: String, password: String, saved: BackupConfig?): BackupConfig? =
+    backupConfig(address, password.ifBlank { saved?.takeIf { sameOrigin(address, it.url) }?.token })
 
 /** What the receiver hands out. */
 class Keys(val cf: List<CfKey>, val gemini: List<String> = emptyList(), val retxDaily: Int? = null)
@@ -59,13 +72,13 @@ object Setup {
         data object NotReceiver : Check
     }
 
-    /** An authenticated GET <url>/config: 200 with JSON or 503 "config unavailable" = a receiver, 401 = wrong password, anything else = not a receiver, no answer = offline. */
+    /** An authenticated GET <url>/config: 200 with JSON or 503 with the body "config unavailable" (a receiver with no engine) = a receiver, 401 = wrong password, anything else = not a receiver, no answer = offline. */
     fun check(url: String, token: String): Check {
         val c = try { request("$url/config", token, 20_000) } catch (e: Exception) { diag("config failed ${e.javaClass.simpleName}"); return Check.Offline }
         return try {
             when (c.responseCode) {
                 200 -> parseKeys(c.inputStream.bufferedReader().use { it.readText() })?.let { Check.Ok(it) } ?: Check.NotReceiver
-                503 -> Check.Ok(null)
+                503 -> if ((c.errorStream?.bufferedReader()?.use { it.readText() }).orEmpty().trim() == "config unavailable") Check.Ok(null) else Check.NotReceiver
                 401 -> Check.Denied
                 else -> Check.NotReceiver
             }.also { diag("config: ${it.javaClass.simpleName} ${(it as? Check.Ok)?.keys?.let { k -> "cf=${k.cf.size} gemini=${k.gemini.size} retx=${k.retxDaily}" }.orEmpty()}") }

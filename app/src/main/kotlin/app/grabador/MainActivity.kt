@@ -84,15 +84,25 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        if (savedInstanceState == null) link = intent?.data // a recreated activity (rotation) must not ask again
+        if (savedInstanceState == null) take(intent) // a recreated activity (rotation) must not ask again
         setContent { AppTheme(isSystemInDarkTheme()) { App(link) { link = null } } }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        intent.data?.let { link = it }
+        take(intent)
+    }
+
+    /** Shows the link once; the intent keeps no data afterwards, so re-opening the task from the recents list cannot ask again. */
+    private fun take(i: Intent?) {
+        configLink(i)?.let { link = it }
+        if (i?.data != null) setIntent(Intent(i).setData(null))
     }
 }
+
+/** The grabador://config link an intent carries, none for anything else or for an activity relaunched from the recents list (its old intent still holds the link). */
+internal fun configLink(i: Intent?): Uri? = i?.takeIf { it.action == Intent.ACTION_VIEW && (it.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0 }
+    ?.data?.takeIf { it.scheme == "grabador" && it.host == "config" }
 
 private fun Context.granted(p: String) = checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
 
@@ -261,7 +271,7 @@ private fun App(link: Uri?, clearLink: () -> Unit) {
                 battery = { ctx.batteryExemption() },
                 testServer = { address, password, done ->
                     scope.launch {
-                        val target = backupConfig(address, password.ifBlank { prefs.backup?.token })
+                        val target = typedConfig(address, password, prefs.backup)
                         val res = if (target == null) ServerResult.Invalid else when (val c = withContext(Dispatchers.IO) { Setup.check(target.url, target.token) }) {
                             is Setup.Check.Ok -> { applyServer(target); c.keys?.let { prefs.refreshBackupKeys(target, it) }; Tx.kick(ctx); ServerResult.Ok }
                             Setup.Check.Offline -> ServerResult.Offline
@@ -312,9 +322,10 @@ private fun App(link: Uri?, clearLink: () -> Unit) {
             ),
         )
         incoming?.let { c ->
-            ImportDialog(c, prefs.backup?.url?.let { java.net.URI(it).host }, clearLink) {
-                c.server?.let(::applyServer)
-                prefs.merge(SharedConfig(null, c.gemini, c.cf)) // the server went through applyServer, which also starts the sync
+            ImportDialog(c, prefs.backup, items.count { it.uri != null }, clearLink) {
+                val ok = c.forCurrent(prefs.backup)
+                ok.server?.let(::applyServer)
+                prefs.merge(SharedConfig(null, ok.gemini, ok.cf)) // the server went through applyServer, which also starts the sync
                 tick++
                 Tx.kick(ctx)
                 scope.launch { host.showSnackbar(ctx.getString(R.string.cfg_saved)) }

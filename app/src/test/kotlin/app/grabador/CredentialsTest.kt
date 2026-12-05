@@ -91,8 +91,11 @@ class CredentialsTest {
         p.configureBackup(a); p.refreshBackupKeys(a, Keys(emptyList(), listOf(g3)))
         p.merge(SharedConfig(null, listOf(g1, g2), emptyList())) // keys only: the server and its keys stay, g1 not repeated
         assertEquals(a, p.backup); assertEquals(listOf(g1, g2), p.manualGemini); assertEquals(listOf(g1, g2, g3), p.geminiKeys); assertEquals(listOf(CfKey(acc, tok)), p.manualCf)
-        p.merge(SharedConfig(b, emptyList(), listOf(CfKey(acc, tok), CfKey("f".repeat(32), tok)))) // a server replaces the current one, its keys go with it, the manual stay
-        assertEquals(b, p.backup); assertEquals(listOf(g1, g2), p.geminiKeys); assertEquals(2, p.manualCf.size)
+        p.merge(SharedConfig(b, emptyList(), listOf(CfKey(acc, tok), CfKey("f".repeat(32), tok)))) // another server is refused while one is configured, its keys are still added
+        assertEquals(a, p.backup); assertEquals(listOf(g1, g2, g3), p.geminiKeys); assertEquals(2, p.manualCf.size)
+        p.configureBackup(null) // the person removed the server: its keys go, the manual stay
+        p.merge(SharedConfig(b, emptyList(), emptyList()))
+        assertEquals(b, p.backup); assertEquals(listOf(g1, g2), p.geminiKeys)
     }
 
     // --- status from the ledger ---

@@ -58,6 +58,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -65,6 +66,8 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import java.time.Instant
@@ -73,9 +76,20 @@ import java.time.format.DateTimeFormatter
 import app.grabador.AUDIO_READ
 import app.grabador.KeyStatus
 import app.grabador.R
+import app.grabador.BackupConfig
 import app.grabador.SharedConfig
+import app.grabador.changes
+import app.grabador.conflicts
+import app.grabador.forCurrent
+import app.grabador.mask
+import app.grabador.sameOrigin
 import app.grabador.validCf
 import app.grabador.validGemini
+
+/** Passwords and keys: the password keyboard (no suggestions, no learning) and no autocorrect, so a secret never reaches the keyboard's dictionary. */
+internal val SECRET_KEYBOARD = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false)
+/** The account id is not secret but is not a word either. */
+internal val ID_KEYBOARD = KeyboardOptions(autoCorrectEnabled = false)
 
 /** One transcription key on screen: [label] is masked, never the key. [fromServer] rows cannot be removed here. Manual rows come first, so a manual row's index is its index in the manual list. */
 class KeyRow(val label: String, val status: KeyStatus, val fromServer: Boolean)
@@ -234,12 +248,12 @@ private fun ServerBlock(server: String?, a: SettingsActions) {
         }
         Text(stringResource(R.string.server_help), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         OutlinedTextField(address, { address = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text(stringResource(R.string.server_address)) })
-        OutlinedTextField(password, { password = it }, Modifier.fillMaxWidth(), singleLine = true, visualTransformation = PasswordVisualTransformation(),
+        OutlinedTextField(password, { password = it }, Modifier.fillMaxWidth(), singleLine = true, visualTransformation = PasswordVisualTransformation(), keyboardOptions = SECRET_KEYBOARD,
             label = { Text(stringResource(R.string.server_password)) }, placeholder = if (server != null) ({ Text(stringResource(R.string.server_password_kept)) }) else null)
         Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm), verticalAlignment = Alignment.CenterVertically) {
             Button(
                 { testing = true; result = null; a.testServer(address, password) { r -> testing = false; result = r; if (r == ServerResult.Ok) password = "" } },
-                Modifier.heightIn(min = 48.dp), enabled = !testing && address.isNotBlank() && (password.isNotBlank() || server != null),
+                Modifier.heightIn(min = 48.dp), enabled = !testing && address.isNotBlank() && (password.isNotBlank() || sameOrigin(address, server)), // the saved password goes only to the saved server
             ) { Text(stringResource(if (testing) R.string.server_testing else R.string.server_test)) }
             if (server != null) TextButton({ result = null; a.removeServer() }, Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.server_remove)) }
         }
@@ -299,6 +313,7 @@ private fun KeyDialog(title: Int, hint: Int, labels: List<Int>, ok: (List<String
                 labels.forEachIndexed { i, label ->
                     OutlinedTextField(values[i], { v -> values = values.toMutableList().also { it[i] = v } }, Modifier.fillMaxWidth(), singleLine = true,
                         visualTransformation = if (i == 0 && plainFirst) androidx.compose.ui.text.input.VisualTransformation.None else PasswordVisualTransformation(),
+                        keyboardOptions = if (i == 0 && plainFirst) ID_KEYBOARD else SECRET_KEYBOARD,
                         label = { Text(stringResource(label)) })
                 }
                 Text(stringResource(hint), style = MaterialTheme.typography.bodySmall, color = if (trimmed.any { it.isNotEmpty() } && !ok(trimmed)) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
@@ -330,23 +345,29 @@ private fun ShareDialog(hasKeys: Boolean, hasServer: Boolean, close: () -> Unit,
     )
 }
 
-/** An opened configuration link: what it will set, never the secrets. [currentHost] = the server already configured, null if none. */
+/**
+ * An opened configuration link: what it will set, never the secrets. A server of another origin than the configured one is refused (the recordings would go to
+ * it): [current] is the saved server, [recordings] how many the phone holds, which a new server would receive.
+ */
 @Composable
-fun ImportDialog(c: SharedConfig, currentHost: String?, close: () -> Unit, save: () -> Unit) {
-    val host = c.server?.let { java.net.URI(it.url).host }
+fun ImportDialog(link: SharedConfig, current: BackupConfig?, recordings: Int, close: () -> Unit, save: () -> Unit) {
+    val c = link.forCurrent(current)
+    val refused = link.conflicts(current)
     AlertDialog(
         onDismissRequest = close,
         title = { Text(stringResource(R.string.cfg_import_title)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-                if (host != null) Text(stringResource(R.string.cfg_import_server, host.replace(".", ".\u200B")))
-                if (host != null && currentHost != null && host != currentHost) Text(stringResource(R.string.cfg_import_replaces, currentHost.replace(".", ".\u200B")), color = MaterialTheme.colorScheme.error)
-                if (c.gemini.isNotEmpty()) Text(stringResource(R.string.cfg_import_gemini, c.gemini.size))
-                if (c.cf.isNotEmpty()) Text(stringResource(R.string.cfg_import_cf, c.cf.size))
+                link.server?.let { Text(stringResource(R.string.cfg_import_server, it.url), style = MaterialTheme.typography.titleMedium) } // the whole origin, port included: it is what the person must recognise
+                if (refused) Text(stringResource(R.string.cfg_import_refused, current!!.url), color = MaterialTheme.colorScheme.error)
+                else if (c.server != null && current == null) Text(if (recordings > 0) pluralStringResource(R.plurals.cfg_import_copy, recordings, recordings) else stringResource(R.string.cfg_import_copy_new), color = MaterialTheme.colorScheme.error)
+                else if (c.server != null && c.server != current) Text(stringResource(R.string.cfg_import_password))
+                if (c.gemini.isNotEmpty()) Text(stringResource(R.string.cfg_import_gemini, c.gemini.joinToString(", ", transform = ::mask)))
+                if (c.cf.isNotEmpty()) Text(stringResource(R.string.cfg_import_cf, c.cf.joinToString(", ") { mask(it.account) }))
                 Text(stringResource(R.string.cfg_import_note), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         },
-        confirmButton = { TextButton({ save(); close() }) { Text(stringResource(R.string.key_save)) } },
+        confirmButton = { TextButton({ save(); close() }, enabled = c.changes(current)) { Text(stringResource(R.string.key_save)) } },
         dismissButton = { TextButton(close) { Text(stringResource(R.string.cancel)) } },
     )
 }

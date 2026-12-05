@@ -52,6 +52,15 @@ class SharedConfig(val server: BackupConfig?, val gemini: List<String>, val cf: 
     override fun toString() = "SharedConfig(server=${server != null}, gemini=${gemini.size}, cf=${cf.size})"
 }
 
+/** The server of a link is refused while a server with another origin is configured: it would redirect the recordings, so the person must remove the current one first. */
+fun SharedConfig.conflicts(current: BackupConfig?) = server != null && current != null && !server.url.equals(current.url, ignoreCase = true)
+
+/** The part of a link that may be applied now: without its server when [conflicts]. */
+fun SharedConfig.forCurrent(current: BackupConfig?) = if (conflicts(current)) SharedConfig(null, gemini, cf) else this
+
+/** Anything in the link that would change the phone. */
+fun SharedConfig.changes(current: BackupConfig?) = gemini.isNotEmpty() || cf.isNotEmpty() || (server != null && server != current)
+
 /** `grabador://config#<base64url of {"v":1,"server":{"url","token"},"gemini":[..],"cf":[{"account","token"}]}>`: the secrets sit in the fragment, which no server ever receives. */
 object ConfigLink {
     private const val VERSION = 1

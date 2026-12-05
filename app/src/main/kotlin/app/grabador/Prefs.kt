@@ -66,8 +66,9 @@ class Prefs(private val c: Context) {
     var retxDaily: Int
         get() = sp.getInt("retx_daily", RETX_DAILY)
         set(v) = sp.edit().putInt("retx_daily", v).apply()
-    /** What a configuration link carries, added to what the phone has: a server replaces the current one, keys are added, nothing is wiped. */
-    fun merge(c: SharedConfig) {
+    /** What a configuration link carries, added to what the phone has: a server is taken only when none is configured (or it has the same origin), keys are added, nothing is wiped. */
+    fun merge(link: SharedConfig) {
+        val c = link.forCurrent(backup) // a server of another origin is refused here too, whoever calls
         c.server?.let(::configureBackup)
         manualGemini = (manualGemini + c.gemini).distinct()
         manualCf = (manualCf + c.cf).distinct()
