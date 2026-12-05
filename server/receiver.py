@@ -22,7 +22,9 @@ Passwords: GRABADOR_TOKEN (one for everybody) and/or the file ${XDG_CONFIG_HOME:
 `python3 receiver.py add-phone <label> --url https://...` adds a line with a new strong token and prints the grabador://config link that sets the phone up.
 Transcription (optional): with GRABADOR_TRANSCRIBE_CMD (split like a shell would, but run without one) every stored audio that has no text is passed to `<cmd> <audio path>` with GRABADOR_LANGUAGES=es,ro in its environment;
 its stdout (UTF-8) is the transcript and exit 0 means success; it becomes <device>/texto/<name>.txt like an uploaded text (never replacing one). One worker, a queue, GRABADOR_TRANSCRIBE_TIMEOUT seconds a run (3600),
-retries with growing waits after a failure, a rescan at start so a restart loses nothing. Nothing is ever deleted. The phone then fetches the text with GET /texto.
+retries with growing waits after a failure, a rescan at start so a restart loses nothing. Nothing is ever deleted. The phone then fetches the text with GET /texto;
+a GET /texto that proves the audio (404: no text yet) queues it again when the worker gave up on it, at most once an hour per audio (TX_REQUEUE), so a transcription that failed for a day still arrives.
+A failed run logs the last 300 characters of the command's stderr, with the audio's path and name and every run of 6+ digits (a phone number) removed.
 Config: GRABADOR_TOKEN, GRABADOR_BIND, GRABADOR_DIR, GRABADOR_TRANSCRIBE_CMD, GRABADOR_TRANSCRIBE_TIMEOUT, all in the process environment.
 """
 import argparse, base64, errno, hashlib, hmac, json, os, queue, re, secrets, shlex, shutil, subprocess, sys, threading, time
@@ -51,7 +53,9 @@ LANGS = re.compile(r"^[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8})*$")  # one language code,
 MAX_LANGS = 5
 TOKEN_OK = re.compile(r"^[A-Za-z0-9._~+/=-]{8,512}$")  # what the app accepts as a password
 TX_TIMEOUT = int(os.environ.get("GRABADOR_TRANSCRIBE_TIMEOUT") or 3600)  # seconds one run of the transcription command may take
-TX_BACKOFF = (30, 120, 600, 3600)  # seconds waited after the 1st, 2nd... failure of one audio; then it waits for a restart or a new upload of that audio
+TX_BACKOFF = (30, 120, 600, 3600)  # seconds waited after the 1st, 2nd... failure of one audio; then it waits for a restart, a new upload of that audio or a phone asking for its text
+TX_REQUEUE = 3600  # seconds between two queueings of one audio that a phone's GET /texto asked for
+SHAS = {}  # (path, inode, size, mtime_ns) -> sha256 of a stored audio: it is never replaced, so the same stat is the same bytes; GET and HEAD stop re-reading hours of audio on every poll
 
 
 def tokens_file():
@@ -94,11 +98,19 @@ def note_languages(audio, langs):
 
 
 def sha_file(p):
-    h = hashlib.sha256()
     fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW)  # a planted symlink is not a recording
     with open(fd, "rb") as f:
+        st = os.fstat(f.fileno())
+        key = (str(p), st.st_ino, st.st_size, st.st_mtime_ns) if p.parent.name == "audio" else None  # only stored audio: texts are replaced and temp names are reused
+        if key in SHAS:
+            return SHAS[key]
+        h = hashlib.sha256()
         for b in iter(lambda: f.read(1 << 20), b""):
             h.update(b)
+    if key:
+        if len(SHAS) >= 4096:  # shortcut: forgets everything when full, one more read per file; use an LRU if it ever matters
+            SHAS.clear()
+        SHAS[key] = h.hexdigest()
     return h.hexdigest()
 
 
@@ -181,7 +193,10 @@ class H(BaseHTTPRequestHandler):
         proof = self.headers.get("X-Audio-Sha256", "").lower()
         audio = final and final.parent.parent / "audio" / (final.stem + ".m4a")
         try:
-            if not (final and HEX.match(proof) and audio.is_file() and hmac.compare_digest(sha_file(audio), proof) and final.is_file()):
+            proven = bool(final and HEX.match(proof) and audio.is_file() and hmac.compare_digest(sha_file(audio), proof))
+            if proven and not final.is_file() and self.server.transcriber:
+                self.server.transcriber.again(audio)  # the phone holds the audio and has no text: a worker that gave up gets another go
+            if not (proven and final.is_file()):
                 return self.reply(404, "not found")  # one answer for every reason: no oracle for names
             fd = os.open(final, os.O_RDONLY | os.O_NOFOLLOW)
             with open(fd, "rb") as f:
@@ -407,6 +422,7 @@ class Transcriber:
 
     def __init__(self, argv):
         self.argv, self.q, self.queued, self.lock, self.stopped = argv, queue.Queue(), set(), threading.Lock(), threading.Event()
+        self.asked = {}  # audio -> monotonic time of its last queueing by a phone's GET
         threading.Thread(target=self.run, daemon=True).start()
         for a in sorted(ROOT.glob("*/audio/*.m4a")):  # a restart loses no work: whatever has no text is queued again
             if DEVICE.fullmatch(a.parent.parent.name) and a.parent.parent.name.lower() not in RESERVED and NAME.match(a.stem) and a.is_file() and not a.is_symlink():
@@ -418,6 +434,15 @@ class Transcriber:
                 return
             self.queued.add(audio)
         self.q.put((audio, attempt))
+
+    def again(self, audio):
+        """A phone proved it holds [audio] and has no text: queue it unless it is queued already or was queued this way in the last TX_REQUEUE seconds."""
+        with self.lock:
+            now = time.monotonic()
+            if audio in self.queued or now - self.asked.get(audio, -TX_REQUEUE) < TX_REQUEUE:
+                return
+            self.asked[audio] = now
+        self.add(audio)
 
     def stop(self):
         self.stopped.set()
@@ -451,9 +476,9 @@ class Transcriber:
         except OSError:
             langs = ""
         r = subprocess.run([*self.argv, str(audio)], env={**{k: v for k, v in os.environ.items() if k != "GRABADOR_TOKEN"}, "GRABADOR_LANGUAGES": langs if languages(langs) else ""},  # the passwords are the receiver's, not the command's
-                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=TX_TIMEOUT)  # run() kills the child on a timeout
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=TX_TIMEOUT)  # run() kills the child on a timeout
         if r.returncode != 0 or len(r.stdout) > TEXT_MAX:
-            sys.stderr.write(f"transcribe failed rc={r.returncode} {rid(audio.name)}\n")
+            sys.stderr.write(f"transcribe failed rc={r.returncode} {rid(audio.name)} stderr: {stderr_tail(r.stderr, audio)}\n")
             return False
         try:
             r.stdout.decode("utf-8")
@@ -473,6 +498,12 @@ class Transcriber:
         finally:
             tmp.unlink(missing_ok=True)
         return True
+
+
+def stderr_tail(raw, audio):
+    """The last 300 characters of a command's stderr on one line, without the audio's path or name or any run of 6+ digits (phone numbers): cleaned first, then cut, so a cut never leaves half a name."""
+    text = raw[-4096:].decode("utf-8", "replace").replace(str(audio), "<audio>").replace(audio.name, "<audio>")
+    return re.sub(r"\d{6,}", "#", " ".join(text.split()))[-300:]
 
 
 def rid(name):

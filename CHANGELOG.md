@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.12.1
+
+- Server: a phone that asks for a text it does not have (`GET /texto/<name>.txt` with the proof of the audio) queues that audio again when the transcription command had given up on it, at most once an hour per audio; before, a failure that outlasted the retries left the audio without text until a restart. A silent call (empty output, exit 0) is stored as an empty text, now tested.
+- Server: a failed transcription run logs the last 300 characters of the command's standard error, with the audio's path and name and any run of six or more digits removed. `GET /texto` and `HEAD` keep the sha256 of a stored audio by (path, inode, size, modification time) instead of reading it again on every poll.
+- A phone updated from 1.11.0 (or a fresh one) has not chosen its languages: the main screen asks once, **¿En qué idiomas son tus llamadas?**, and the guide waits for the answer; until then the phone's language is sent.
+- Gemini pacing is per key and model: 12 s between requests on the four 5-a-minute models, 4 s on the two lite ones (15 a minute); before, 4 s on all of them.
+- `[beep]`, `[Beep]`, `<BEEP>` and `(pitido)` are removed from texts like the other non-speech tags; bracketed words that are not on the list stay.
+- Backup passes: at most one running and one waiting, so retries during a long outage no longer grow WorkManager's queue.
+- **Compartir configuración** with a server explains that each phone should get its own link from the server's owner (`receiver.py add-phone`) and asks for a tick before sharing the person's own password. On the phone alone it is unchanged.
+- Whisper's single-chunk `transcribe` is internal (used by tests only).
+
 ## 1.12.0
 
 - What the person decides lives on the phone, what the server's owner decides lives on the server. **Ajustes** now has no hidden parts: **Grabar llamadas automáticamente**, **Burbuja**, **Idiomas de tus llamadas**, **Dónde se guardan** (**Solo en este móvil** or **En un servidor**, with **Conectado a <host>** and **Cambiar**), **Claves de transcripción**, **Compartir configuración**, **Pegar configuración** and **Permisos** (one line, **Todo concedido**, or only the missing ones). The main screen has one status line, **Todo funciona** or the one problem with its one button. The guide gains a languages step and, on the phone alone, a key step with where to get one.

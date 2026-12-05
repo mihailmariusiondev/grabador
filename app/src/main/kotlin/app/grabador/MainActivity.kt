@@ -269,6 +269,7 @@ private fun App(link: Uri?, clearLink: () -> Unit) {
     val keyTick by produceState(0, settings) { var n = 0; while (settings) { delay(5000); value = ++n } } // the ledger changes from workers without a prefs listener: statuses re-read while Settings is open
     val engines = remember(tick) { Engines(prefs.geminiKeys.size, prefs.cfKeys.size, prefs.mode == Mode.Server, prefs.serverTx) }
     val languages = remember(tick) { prefs.languages }
+    val languagesChosen = remember(tick) { prefs.languagesChosen }
     val keys = remember(tick, keyTick) {
         prefs.geminiKeys.map { KeyRow(mask(it), "Gemini", geminiStatus(ledger, it)) } + prefs.cfKeys.map { KeyRow(mask(it.account), "Cloudflare", cloudflareStatus(ledger, it)) }
     }
@@ -308,7 +309,7 @@ private fun App(link: Uri?, clearLink: () -> Unit) {
                 backup = prefs.backup != null, engines = engines,
             )
         } else if (showSetup) SetupScreen(
-            SetupState(perms, storage, serverView, languages, keys.size),
+            SetupState(perms, storage, serverView, languages, keys.size, languagesChosen),
             SetupActions(
                 close = { setupOpen = false; skipped = true },
                 perm = askPerm,
@@ -352,7 +353,7 @@ private fun App(link: Uri?, clearLink: () -> Unit) {
             HomeState(
                 live, pulse, GrabadorService.error,
                 callsFix(accessibility, GrabadorService.connected, mic, phone, auto),
-                server, engines, online, items, query, results, free,
+                server, engines, online, items, query, results, free, languages, languagesChosen,
             ),
             HomeActions(
                 start = {
@@ -361,6 +362,7 @@ private fun App(link: Uri?, clearLink: () -> Unit) {
                 },
                 stop = { GrabadorService.instance?.userStop(it) },
                 settings = { settings = true },
+                setLanguages = { prefs.languages = it; tick++ },
                 fix = {
                     when (it) {
                         Fix.Accessibility, Fix.Service -> ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))

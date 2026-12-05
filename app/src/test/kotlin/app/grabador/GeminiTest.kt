@@ -76,7 +76,7 @@ class GeminiTest {
     private val M = GEMINI_LITE.first() // the one model of the older tests: the chain has its own tests below
     private val LANGS = listOf("es", "ro")
     private fun gem(api: String, l: Ledger, gap: Long = 0, keys: List<String> = listOf("gk"), models: List<String> = listOf(M), languages: List<String> = LANGS) =
-        Gemini(keys, l, languages, models, "$api/v1beta", gap, listOf(0L, 0L), 0L)
+        Gemini(keys, l, languages, models, "$api/v1beta", { gap }, listOf(0L, 0L), 0L)
     private fun busy() = 503 to """{"error":{"code":503,"status":"UNAVAILABLE","message":"high demand"}}"""
     private fun recording(w: Whisper, minutes: Int, seconds: Int = 0, store: PieceStore = MemPieces(), fallback: Boolean = true, giveUpMs: Long = GIVE_UP_MS) =
         w.transcribeRecording(frames(minutes, seconds), rate, 1, 2, store, fallback, giveUpMs)
@@ -137,6 +137,8 @@ class GeminiTest {
         assertEquals("[10:00] a [10:03]", shiftStamps("[ 00:00 ] a [ 0:03 ]", 600.0))
         assertEquals("[00:00] Aló?\n[00:08] O persoană", tidy("[ 00:00 ] [MUSIC] Aló?\n[00:04] [Music]\n[00:08] <noise> O  persoană (risas)"))
         assertEquals("sin cambios [a] (y esto)", tidy("sin cambios [a] (y esto)")) // only listed or ALL-CAPS tags go
+        assertEquals("[00:00] Aló? Sí", tidy("[00:00] [beep] Aló? [Beep] (pitido) <BEEP> Sí")) // a beep is not speech, whatever its case or brackets
+        assertEquals("[00:05] dije [bueno] y (pitido de la radio)", tidy("[00:05] dije [bueno] y (pitido de la radio)")) // words around or inside the brackets are speech
         assertEquals(listOf("Aló?", "O", "persoană"), spoken("[ 00:00 ] [MUSIC] Aló? [00:08] O persoană").trim().split(Regex("\\s+"))) // callers fold the spaces
         assertEquals("", tidy("[00:00] [MUSIC]\n[00:30] [NOISE]")) // a piece that is only music has no text, like an empty one
     }
@@ -436,14 +438,14 @@ class GeminiTest {
         assertEquals(listOf("gemini-3.8-flash", "gemini-3.6-flash", "gemini-3-flash", "gemini-4-hydrogen"), GEMINI_MODELS.dropLast(2)) // the four with 20
         val api = fake { r -> if (modelOf(r) == GEMINI_LITE[0]) dailyQuota else reply(full) }
         val l = ledger()
-        val lite = Gemini(listOf("gk"), l, LANGS, GEMINI_LITE, "$api/v1beta", 0, listOf(0L, 0L), 0L)
+        val lite = Gemini(listOf("gk"), l, LANGS, GEMINI_LITE, "$api/v1beta", { 0L }, listOf(0L, 0L), 0L)
         val w = whisper(api, lite, l)
         assertEquals(full, w.transcribeRecording(frames(9, 58), rate, 1, 2, fallback = false))
         assertEquals(GEMINI_LITE, seen.map(modelOf)) // never a 20-a-day model, whatever happens
         seen.clear()
         val every = fake { dailyQuota }
         val l2 = ledger()
-        assertEquals(TxFail.QUOTA, failure { whisper(every, Gemini(listOf("gk"), l2, LANGS, GEMINI_LITE, "$every/v1beta", 0, listOf(0L, 0L), 0L), l2).transcribeRecording(frames(1), rate, 1, 2, fallback = false) }!!.kind)
+        assertEquals(TxFail.QUOTA, failure { whisper(every, Gemini(listOf("gk"), l2, LANGS, GEMINI_LITE, "$every/v1beta", { 0L }, listOf(0L, 0L), 0L), l2).transcribeRecording(frames(1), rate, 1, 2, fallback = false) }!!.kind)
         assertTrue(seen.map(modelOf).toSet() == GEMINI_LITE.toSet())
     }
 
@@ -466,14 +468,34 @@ class GeminiTest {
         assertTrue(at.zipWithNext().all { (a, b) -> (b - a) / 1_000_000 >= 200 }) // 250 ms gap, measured on the receiving side
     }
 
+    @Test fun theGapFollowsTheFreeLimitOfEachModel() {
+        for (m in GEMINI_MODELS.take(4)) assertEquals(m, 12_000L, geminiGapMs(m)) // 5 requests a minute
+        for (m in GEMINI_LITE) assertEquals(m, 4_000L, geminiGapMs(m)) // 15 a minute
+        assertEquals(12_000L, geminiGapMs("gemini-9-unknown")) // a model we know nothing about is paced like the slow ones
+    }
+
+    @Test fun eachKeyAndModelHasItsOwnClockAndTheGapComesFromTheModel() {
+        val api = fake { reply(full) }
+        val l = ledger()
+        val slow = GEMINI_MODELS.first(); val fast = GEMINI_LITE.first()
+        val g = Gemini(listOf("gk"), l, LANGS, listOf(slow), "$api/v1beta", waitsMs = listOf(0L, 0L), coolWaitMs = 0L)
+        val before = System.currentTimeMillis()
+        recording(whisper(api, g), 9, 58)
+        val k = CfKey("gemini", "gk")
+        assertTrue(l.nextSlot(k, slow) >= before + 11_900) // 12 s reserved after the request on a 5-a-minute model
+        assertEquals(0L, l.nextSlot(k, fast)) // the other model's clock is untouched: its quota is separate
+        assertTrue(l.slot(k, fast, geminiGapMs(fast)) <= System.currentTimeMillis()) // and its first request does not wait
+        assertTrue(l.nextSlot(k, fast) in System.currentTimeMillis() + 3_000..System.currentTimeMillis() + 4_100) // 4 s on a 15-a-minute model
+    }
+
     @Test fun theNextSlotIsKeptInTheLedgerSoTwoCallsShareOneClockPerKey() {
         val api = fake { reply(full) }
         val l = ledger()
         val k = CfKey("gemini", "gk")
-        assertTrue(l.slot(k, 5_000) <= System.currentTimeMillis() && l.nextSlot(k) > System.currentTimeMillis() + 4_000)
-        assertTrue(l.slot(k, 5_000) >= System.currentTimeMillis() + 4_000) // a second asker (another pass, another instance) waits behind the first
+        assertTrue(l.slot(k, M, 5_000) <= System.currentTimeMillis() && l.nextSlot(k, M) > System.currentTimeMillis() + 4_000)
+        assertTrue(l.slot(k, M, 5_000) >= System.currentTimeMillis() + 4_000) // a second asker (another pass, another instance) waits behind the first
         val other = ledger()
-        assertTrue(other.slot(k, 5_000) <= System.currentTimeMillis()) // a ledger of its own: no wait
+        assertTrue(other.slot(k, M, 5_000) <= System.currentTimeMillis()) // a ledger of its own: no wait
         val shared = ledger()
         recording(whisper(api, gem(api, shared, gap = 250)), 9, 58); recording(whisper(api, gem(api, shared, gap = 250)), 9, 58) // two instances, one ledger
         val at = seen.map { it.at }.sorted()

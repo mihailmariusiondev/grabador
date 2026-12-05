@@ -13,6 +13,9 @@ import app.grabador.ui.AppTheme
 import app.grabador.ui.Engines
 import app.grabador.ui.Issue
 import app.grabador.ui.Fix
+import app.grabador.ui.HomeActions
+import app.grabador.ui.HomeScreen
+import app.grabador.ui.HomeState
 import app.grabador.ui.KeyRow
 import app.grabador.ui.Perm
 import app.grabador.ui.Perms
@@ -236,8 +239,11 @@ class SetupFlowTest {
         var shared = 0
         show(settings(storage = STORAGE_SERVER, server = server), SettingsActions(shareConfig = { shared++ }))
         rule.onNodeWithText("Compartir configuración").performClick()
-        assertEquals(1, rule.count("contraseña de tu servidor", sub = true)); assertEquals(0, rule.count("Incluir", sub = true)) // no checkbox: the server is all there is
-        rule.onNodeWithText("Compartir").performClick()
+        assertEquals(1, rule.count("contraseña de tu servidor", sub = true)); assertEquals(0, rule.count("Incluir", sub = true)) // no checkbox for keys: the server is all there is
+        assertEquals(1, rule.count("receiver.py add-phone", sub = true)) // each phone should get its own link from the server's owner
+        rule.onNodeWithText("Compartir").assertIsNotEnabled() // the person's own password is not shared by a single tap
+        rule.onNodeWithText("Quiero compartir mi contraseña igualmente").performClick()
+        rule.onNodeWithText("Compartir").assertIsEnabled().performClick()
         assertEquals(1, shared)
     }
 
@@ -245,6 +251,7 @@ class SetupFlowTest {
         show(settings(keys = keys))
         rule.onNodeWithText("Compartir configuración").performClick()
         assertEquals(1, rule.count("recibirá tus claves de transcripción", sub = true))
+        assertEquals(0, rule.count("receiver.py add-phone", sub = true)); rule.onNodeWithText("Compartir").assertIsEnabled() // the phone alone shares as before, no tick
     }
 
     @Test fun sharingIsOffWithNothingToShare() {
@@ -283,6 +290,51 @@ class SetupFlowTest {
     @Test fun theGuideShowsTheLanguagesStepBetweenPermissionsAndStorage() {
         rule.setContent { AppTheme(false) { SetupScreen(SetupState(all, null, null, listOf("es", "ro")), SetupActions()) } }
         assertEquals(1, rule.count("Español, Rumano")); assertEquals(1, rule.count("Idiomas de tus llamadas"))
+    }
+
+    // --- languages: a phone that never chose (an update from 1.11.0, a fresh install) is asked once, and sends the phone's language until it answers ---
+
+    private fun phoneFrom111() { // what 1.11.0 left in the preferences: a server and its password, a storage answer, no version marker, no languages
+        c.getSharedPreferences("grabador", Context.MODE_PRIVATE).edit().clear().putString("url", here.url).putString("token", here.token).putString("storage", STORAGE_SERVER).commit()
+    }
+
+    @Test fun aMigratedPhoneHasNoLanguageChoiceYetAndSendsThePhonesLanguage() {
+        phoneFrom111()
+        val p = Prefs(c)
+        assertEquals(STORAGE_SERVER, p.storage); assertEquals(here, p.backup) // the migration itself ran
+        assertFalse(p.languagesChosen) // and made no choice for the person
+        assertEquals(listOf(phoneLanguage()), p.languages) // until then the phone's language is what goes out
+        assertFalse(Prefs(c).languagesChosen) // opening the app again does not turn the default into a choice
+        p.languages = listOf("es", "ro")
+        assertTrue(Prefs(c).languagesChosen); assertEquals(listOf("es", "ro"), Prefs(c).languages)
+        assertEquals(2, c.getSharedPreferences("grabador", Context.MODE_PRIVATE).getInt("v", 0)) // migrated once: the next start keeps the choice
+    }
+
+    @Test fun theStatusLineAsksForTheLanguagesLastAndOnlyUntilTheyAreChosen() {
+        assertEquals(Issue.Languages, issue(null, Engines(1), ok, false, languagesChosen = false))
+        assertNull(issue(null, Engines(1), ok, false, languagesChosen = true))
+        assertEquals(Issue.NoKeys, issue(null, Engines(0, 0), ok, false, languagesChosen = false)) // a real problem comes first
+        assertEquals(Issue.Calls, issue(Fix.Mic, Engines(1), ok, false, languagesChosen = false))
+    }
+
+    @Test fun theMainScreenAsksInOneLineAndSavesTheAnswer() {
+        var saved: List<String>? = null
+        rule.setContent { AppTheme(false) { HomeScreen(HomeState(null, languages = listOf("es"), languagesChosen = false), HomeActions(setLanguages = { saved = it })) } }
+        assertEquals(1, rule.count("¿En qué idiomas son tus llamadas?")); assertEquals(0, rule.count("Todo funciona"))
+        rule.onNodeWithText("Elegir idiomas").performClick()
+        rule.onNodeWithText("Alemán").performClick()
+        rule.onNodeWithText("Guardar").performClick()
+        assertEquals(setOf("es", "de"), saved!!.toSet())
+    }
+
+    @Test fun onceChosenTheMainScreenDoesNotAsk() {
+        rule.setContent { AppTheme(false) { HomeScreen(HomeState(null, languages = listOf("es", "ro"), languagesChosen = true), HomeActions()) } }
+        assertEquals(0, rule.count("¿En qué idiomas son tus llamadas?")); assertEquals(1, rule.count("Todo funciona"))
+    }
+
+    @Test fun theGuideIsNotReadyUntilTheLanguagesAreConfirmed() {
+        rule.setContent { AppTheme(false) { SetupScreen(SetupState(all, STORAGE_LOCAL, null, listOf("es"), keys = 1, languagesChosen = false), SetupActions()) } }
+        assertEquals(0, rule.count("Empezar")); assertEquals(1, rule.count("Terminar más tarde"))
     }
 
     @Test fun theGuideWithMissingStepsOffersToFinishLater() {

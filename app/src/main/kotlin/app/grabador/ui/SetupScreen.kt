@@ -92,7 +92,7 @@ private fun Perm.why() = when (this) {
 internal fun Perm.button() = if (this == Perm.Accessibility) R.string.fix_accessibility_btn else R.string.allow
 
 /** What the guide draws: [storage] is [STORAGE_LOCAL], [STORAGE_SERVER] or null; [keys] the keys the phone holds (they matter only on the phone alone). */
-class SetupState(val perms: Perms, val storage: String?, val server: ServerView?, val languages: List<String> = listOf("es"), val keys: Int = 0)
+class SetupState(val perms: Perms, val storage: String?, val server: ServerView?, val languages: List<String> = listOf("es"), val keys: Int = 0, val languagesChosen: Boolean = true)
 
 class SetupActions(
     /** Leaves the guide: back to where it was opened from. */
@@ -133,7 +133,7 @@ fun SetupScreen(s: SetupState, a: SetupActions) {
         s.storage == STORAGE_LOCAL -> if (s.keys > 0) Step.Done else Step.Todo
         else -> Step.Todo
     }
-    val ready = s.perms.required && where == Step.Done
+    val ready = s.perms.required && where == Step.Done && s.languagesChosen
     Column(
         Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).systemBarsPadding().verticalScroll(rememberScrollState()).padding(bottom = Spacing.xl),
     ) {
@@ -163,7 +163,7 @@ fun SetupScreen(s: SetupState, a: SetupActions) {
             }
         }
 
-        StepHead(2, R.string.setup_languages, Step.Done)
+        StepHead(2, R.string.setup_languages, if (s.languagesChosen) Step.Done else Step.Todo)
         Column(Modifier.padding(horizontal = Spacing.gutter), verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
             Text(stringResource(R.string.setup_languages_why), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(verticalAlignment = Alignment.CenterVertically) {

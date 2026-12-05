@@ -205,10 +205,10 @@ val Perms.required get() = accessibility && mic && phone
 fun needsSetup(p: Perms, hasServer: Boolean, storage: String?) = !p.required || (!hasServer && storage == null)
 
 /** The one thing the main screen says besides "Todo funciona": what needs the person, most urgent first. [Calls] carries its own [Fix]. */
-enum class Issue { Calls, LowSpace, NoServer, Rejected, ServerDown, ServerNoTx, NoKeys }
+enum class Issue { Calls, LowSpace, NoServer, Rejected, ServerDown, ServerNoTx, NoKeys, Languages }
 
 /** null = everything works. In server mode the server is what must work (connected, accepting the password, answering, transcribing); on the phone alone it is the keys. */
-fun issue(fix: Fix?, e: Engines, s: Server, lowSpace: Boolean): Issue? = when {
+fun issue(fix: Fix?, e: Engines, s: Server, lowSpace: Boolean, languagesChosen: Boolean = true): Issue? = when {
     fix != null -> Issue.Calls
     lowSpace -> Issue.LowSpace
     e.server && s.kind == ServerKind.Unset -> Issue.NoServer
@@ -216,6 +216,7 @@ fun issue(fix: Fix?, e: Engines, s: Server, lowSpace: Boolean): Issue? = when {
     e.server && s.red -> Issue.ServerDown
     e.server && e.serverTranscribes == false -> Issue.ServerNoTx
     !e.server && e.gemini + e.cf == 0 -> Issue.NoKeys
+    !languagesChosen -> Issue.Languages // last: it only improves the text, and it goes away for good once answered
     else -> null
 }
 

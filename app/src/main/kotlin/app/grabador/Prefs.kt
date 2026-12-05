@@ -74,6 +74,8 @@ class Prefs(private val c: Context) {
     var geminiKeys: List<String>
         get() = lines(sp.getString("mgemini", ""))
         set(v) = sp.edit().putString("mgemini", v.joinToString("\n") { it.trim() }).apply()
+    /** The person has picked their languages (a migrated or fresh phone has not: it sends the phone's language and the main screen asks once). */
+    val languagesChosen: Boolean get() = sp.contains("languages")
     /** The languages of the person's calls ([cleanLanguages]); the phone's language until they choose. */
     var languages: List<String>
         get() = cleanLanguages(sp.getString("languages", "").orEmpty().split(','))

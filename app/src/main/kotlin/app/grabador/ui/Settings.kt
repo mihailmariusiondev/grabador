@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -36,6 +37,7 @@ import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -292,6 +294,7 @@ private fun statusText(st: KeyStatus): Pair<String, Color> = when (st) {
  */
 @Composable
 private fun ShareDialog(server: Boolean, close: () -> Unit, share: () -> Unit) {
+    var sure by remember { mutableStateOf(!server) } // with a server the link is the person's own password: each phone should get its own from the server's owner, so sharing needs a tick
     AlertDialog(
         onDismissRequest = close,
         title = { Text(stringResource(R.string.cfg_share)) },
@@ -299,9 +302,16 @@ private fun ShareDialog(server: Boolean, close: () -> Unit, share: () -> Unit) {
             Column(verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
                 Text(stringResource(if (server) R.string.cfg_gets else R.string.cfg_gets_keys), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
                 Text(stringResource(if (server) R.string.cfg_warning else R.string.cfg_warning_keys), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+                if (server) {
+                    Text(stringResource(R.string.cfg_own_link), style = MaterialTheme.typography.bodyMedium)
+                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(sure, role = Role.Checkbox) { sure = it }, verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(sure, null)
+                        Text(stringResource(R.string.cfg_own_confirm), Modifier.padding(start = Spacing.md), style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
             }
         },
-        confirmButton = { TextButton(share) { Text(stringResource(R.string.cfg_share_go)) } },
+        confirmButton = { TextButton(share, enabled = sure) { Text(stringResource(R.string.cfg_share_go)) } },
         dismissButton = { TextButton(close) { Text(stringResource(R.string.cancel)) } },
     )
 }

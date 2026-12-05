@@ -3,7 +3,7 @@
 Ephemeral port, temp dir; audio and text uploads, races, cut bodies, headers, 401, HEAD, X-Device folders, /config, chunked uploads,
 the tokens file, add-phone, X-Languages and the transcription command (success, failure, timeout, restart).
 Every request carries X-Device (the phone always sends it) unless a test passes {"X-Device": None}."""
-import base64, hashlib, http.client, json, os, re, shlex, shutil, socket, subprocess, sys, tempfile, threading, time
+import base64, hashlib, http.client, io, json, os, re, shlex, shutil, socket, subprocess, sys, tempfile, threading, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -298,6 +298,22 @@ assert c.getresponse().status == 404  # the audio itself is never served
 c.close()
 # an empty transcript comes back as empty, with its own hash
 assert req("PUT", tn + "e.m4a", audio_b)[0] == 200 and req("PUT", tn + "e.txt", b"")[0] == 200
+# a poll does not read the audio again: its sha256 is kept by (path, inode, size, mtime); other bytes under that name (never done by the receiver, but a restore could) are hashed afresh
+assert req("PUT", tn + "c.m4a", audio_b, headers={"X-Device": "phone-t"})[0] == 200 and req("PUT", tn + "c.txt", tdata, headers={"X-Device": "phone-t"})[0] == 200
+calls, real_sha = [], hashlib.sha256
+hashlib.sha256 = lambda *a, **k: (calls.append(1), real_sha(*a, **k))[1]
+try:
+    calls.clear()
+    assert get_text(tn + "c.txt", asha, "phone-t")[0] == 200; first = len(calls)
+    calls.clear()
+    assert get_text(tn + "c.txt", asha, "phone-t")[0] == 200 and get_text(tn + "c.txt", asha, "phone-t")[0] == 200
+    assert first == 2 and len(calls) == 2, (first, calls)  # first: the audio and the answer; the next two: only the answers
+finally:
+    hashlib.sha256 = real_sha
+swap = AUDIO.parent.parent / "phone-t" / "audio" / (tn + "c.m4a")
+new_audio = b"other-audio" * 1000
+Path(tmp.name, "swap.m4a").write_bytes(new_audio); os.replace(Path(tmp.name, "swap.m4a"), swap)
+assert get_text(tn + "c.txt", asha, "phone-t")[0] == 404 and get_text(tn + "c.txt", hashlib.sha256(new_audio).hexdigest(), "phone-t")[0] == 200
 assert get_text(tn + "e.txt", asha) == (200, b"", hashlib.sha256(b"").hexdigest())
 
 # --- a re-transcribed text replaces the stored one only with X-Replace: 1, and the old version is kept under its own name, never deleted ---
@@ -423,7 +439,7 @@ audio = pathlib.Path(sys.argv[-1]); mode = os.environ.get("HOOK_MODE", "ok")
 assert "GRABADOR_TOKEN" not in os.environ  # the command never sees the receiver's password
 with open(os.environ["HOOK_LOG"], "a") as f: f.write(audio.name + "\n")
 if mode == "ok": sys.stdout.buffer.write(("[00:00] hola ñ|%s|%d" % (os.environ["GRABADOR_LANGUAGES"], audio.stat().st_size)).encode())
-elif mode == "fail": sys.stdout.write("half a text"); sys.exit(3)
+elif mode == "fail": sys.stdout.write("half a text"); sys.stderr.write("x" * 400 + " boom on %s for 34600123456 TAIL\n" % audio); sys.exit(3)
 elif mode == "flaky":
     n = sum(1 for l in open(os.environ["HOOK_LOG"]) if l.strip() == audio.name)
     if n < 3: sys.exit(1)
@@ -495,9 +511,30 @@ assert up(a6, data)[0] == 200 and settle(lambda: text_of(a6).exists()) and text_
 # failure: a non-zero exit publishes nothing, however much it printed; retried with the backoff, then it waits for a restart
 os.environ["HOOK_MODE"] = "fail"
 a7 = "2026-06-01_10-00-07_manual_0123456789a8.m4a"
-assert up(a7, data)[0] == 200 and settle(lambda: len(runs(a7)) == 3)  # the first run and two retries
-time.sleep(0.8)
+log, sys.stderr = sys.stderr, io.StringIO()
+try:
+    assert up(a7, data)[0] == 200 and settle(lambda: len(runs(a7)) == 3)  # the first run and two retries
+    time.sleep(0.8)
+    logged = sys.stderr.getvalue()
+finally:
+    sys.stderr = log
 assert len(runs(a7)) == 3 and not text_of(a7).exists() and not list(receiver.INCOMING.iterdir()) and (Path(HOOK, HD, "audio") / a7).exists()
+# the command's last 300 characters of stderr reach the log, without the audio's path or name or the number
+assert "rc=3" in logged and "boom on <audio> for # TAIL" in logged and "x" * 301 not in logged, logged
+assert a7 not in logged and str(Path(HOOK, HD, "audio")) not in logged and "34600123456" not in logged, logged
+# a phone that proves the audio and has no text wakes the worker after it gave up, once per TX_REQUEUE; a poll within the window does nothing; when the command works, the text arrives
+receiver.TX_REQUEUE = 5
+tx7 = a7.replace(".m4a", ".txt")
+assert get_text(tx7, sha, HD)[0] == 404 and settle(lambda: len(runs(a7)) == 6)
+assert get_text(tx7, sha, HD)[0] == 404 and get_text(tx7, "0" * 64, HD)[0] == 404  # inside the window; a wrong proof never queues anything
+time.sleep(0.8); assert len(runs(a7)) == 6
+os.environ["HOOK_MODE"] = "flaky"  # 3 runs seen already for this audio in the log: the next run works
+for _ in range(100):
+    if get_text(tx7, sha, HD)[0] == 200:
+        break
+    time.sleep(0.1)
+assert get_text(tx7, sha, HD)[:2] == (200, b"third time") and len(runs(a7)) == 7, runs(a7)
+receiver.TX_REQUEUE = 3600
 # recovery: fails twice, works the third time, with no help from outside
 os.environ["HOOK_MODE"] = "flaky"
 a8 = "2026-06-01_10-00-08_manual_0123456789a9.m4a"
@@ -519,14 +556,14 @@ assert up(a11, data)[0] == 200 and settle(lambda: text_of(a11).exists())
 receiver.TX_TIMEOUT = 20
 # restart: audio without a text (a crash, a failure that ran out of retries) is found again at start, never deleted
 srv.shutdown(); srv.server_close()
-assert not text_of(a7).exists() and not text_of(a9).exists()
+assert not text_of(a9).exists()
 before = {p.name: p.read_bytes() for p in Path(HOOK, HD, "audio").iterdir()}
 orphan = "2026-06-01_10-00-12_manual_0123456789ad.m4a"
 (Path(HOOK, HD, "audio") / orphan).write_bytes(b"left over by a crash")
 srv = receiver.serve("127.0.0.1:0")
 port = srv.server_address[1]
 threading.Thread(target=srv.serve_forever, daemon=True).start()
-assert settle(lambda: text_of(orphan).exists() and text_of(a7).exists() and text_of(a9).exists())  # a7 and a9 come back with a working command
+assert settle(lambda: text_of(orphan).exists() and text_of(a9).exists())  # a9 comes back with a working command
 assert text_of(orphan).read_text().endswith(f"|{len(b'left over by a crash')}") and all((Path(HOOK, HD, "audio") / k).read_bytes() == v for k, v in before.items())
 assert settle(lambda: not list(receiver.INCOMING.iterdir())), list(receiver.INCOMING.iterdir())  # the temp file goes a moment after the text appears
 # a restart does not run the command again for audio that has a text

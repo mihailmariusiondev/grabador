@@ -264,6 +264,8 @@
     <string name="cfg_warning">Aviso: el enlace lleva la contraseña de tu servidor. Quien lo abra podrá usarlo. Envíalo solo a alguien de confianza y bórralo del chat después.</string>
     <string name="cfg_warning_keys">Aviso: el enlace lleva tus claves. Quien lo abra podrá usarlas. Envíalo solo a alguien de confianza y bórralo del chat después.</string>
     <string name="cfg_share_go">Compartir</string>
+    <string name="cfg_own_link">Lo ideal es que cada móvil tenga su propia contraseña: pídele a quien administra el servidor un enlace para ese móvil (se crea con «receiver.py add-phone»). Así se puede quitar el acceso a un móvil sin tocar los demás.</string>
+    <string name="cfg_own_confirm">Quiero compartir mi contraseña igualmente</string>
     <string name="cfg_share_text">Configuración de Grabador. En el otro móvil, toca el enlace, o cópialo y usa «Pegar configuración» en Grabador:\n%1$s</string>
     <string name="cfg_import_title">¿Guardar esta configuración?</string>
     <string name="cfg_import_server">Servidor: %1$s</string>
@@ -295,6 +297,8 @@
     <string name="issue_no_tx">Tu servidor no pasa las llamadas a texto</string>
     <string name="issue_no_tx_body">Pídele a quien lo gestiona que lo active, o elige «Solo en este móvil» en Ajustes.</string>
     <string name="issue_no_keys">No se pasa a texto: falta una clave</string>
+    <string name="issue_languages">¿En qué idiomas son tus llamadas?</string>
+    <string name="issue_languages_btn">Elegir idiomas</string>
     <string name="issue_no_keys_body">Añade una clave gratuita de Gemini en Ajustes.</string>
     <string name="open_settings">Abrir Ajustes</string>
 

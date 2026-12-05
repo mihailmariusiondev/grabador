@@ -24,6 +24,8 @@ const val GEMINI_API = "https://generativelanguage.googleapis.com/v1beta"
 val GEMINI_MODELS = listOf("gemini-3.8-flash", "gemini-3.6-flash", "gemini-3-flash", "gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
 /** The two with 500 requests a day: re-transcribing old texts uses only these, never the 20-a-day ones that new calls need. */
 val GEMINI_LITE = GEMINI_MODELS.takeLast(2)
+/** Gap between two requests of one (key, model): the free tier allows 5 requests a minute for the four 20-a-day models and 15 for the two lite ones (https://ai.google.dev/gemini-api/docs/rate-limits.md.txt). An unknown model is paced like the slow ones. */
+fun geminiGapMs(model: String) = 60_000L / if (model in GEMINI_LITE) 15 else 5
 /** Piece length: the longest the model followed to the end in the measurements above. */
 const val PIECE_US = 600_000_000L
 private const val MIN_PIECE_S = 30.0
@@ -56,8 +58,8 @@ fun framePieces(frames: Sequence<Frame>, sampleRate: Int, maxUs: Long = PIECE_US
 /** `[mm:ss]` or `[h:mm:ss]`, also spaced as Gemini sometimes writes it (`[ 00:00 ]`); seconds are 00-59 so a garbled `[19:17:76]` is not a stamp. */
 private val STAMP = Regex("\\[\\s*(?:(\\d{1,2}):)?(\\d{1,3}):([0-5]\\d)\\s*\\]")
 
-/** Non-speech tags the model writes: any bracketed ALL-CAPS tag ([MUSIC], [NOISE]), or [ ] < > ( ) around a listed word in any case ([Music], <noise>, (risas)). */
-private val NON_SPEECH = Regex("\\[[A-Z][A-Z _-]*\\]|(?iu:[\\[<(]\\s*(?:music|musica|música|noise|silence|laughter|laughs|applause|inaudible|crosstalk|ruido|risas|silencio|ininteligible|zgomot|muzică|muzica|râsete)\\s*[\\]>)])")
+/** Non-speech tags the model writes: any bracketed ALL-CAPS tag ([MUSIC], [NOISE]), or [ ] < > ( ) around a listed word in any case ([Music], [beep], <noise>, (pitido), (risas)). Words in brackets that are not listed stay: they may be speech. */
+private val NON_SPEECH = Regex("\\[[A-Z][A-Z _-]*\\]|(?iu:[\\[<(]\\s*(?:music|musica|música|noise|silence|laughter|laughs|applause|inaudible|crosstalk|beep|beeps|beeping|pitido|pitidos|ruido|risas|silencio|ininteligible|zgomot|muzică|muzica|râsete|bip|țiuit|tiuit)\\s*[\\]>)])")
 
 private fun MatchResult.seconds() = (groupValues[1].toIntOrNull() ?: 0) * 3600 + groupValues[2].toInt() * 60 + groupValues[3].toInt()
 
@@ -126,7 +128,7 @@ private const val MAX_COOL_WAIT_MS = 3 * 60_000L
 
 /**
  * The Gemini keys over the [models] chain. [transcribe] gives the result of one piece ([Gem]); each request goes to the first model with a usable key, and among its keys to the one whose next free slot comes first.
- * What a key knows is kept in [ledger]: requests start at least [gapMs] apart per key across every call and re-transcription (the free tier allows 15 a minute); a 429 cools that (key, model) (its retryDelay, or until
+ * What a key knows is kept in [ledger]: requests start at least [gapMs] of the model apart per (key, model) across every call and re-transcription (the free tier counts requests a minute per model, [geminiGapMs]); a 429 cools that (key, model) (its retryDelay, or until
  * midnight Pacific for a daily quota) and the same turn goes on with another key or the next model at once, and the key stays free for the other models; a model that does not exist (404) is left for the day the same way;
  * 401/403/invalid key refuses the key itself for every model (that may be account-level and temporary: tomorrow it is tried again). A 5xx, 408, other 4xx, a network error or an
  * answer that fails [geminiProblem] is model-wide (503 "high demand" is not a key's fault): it is not spread over the keys but tried again after each of [waitsMs] (plus
@@ -135,7 +137,7 @@ private const val MAX_COOL_WAIT_MS = 3 * 60_000L
  * Several keys of one Google project share its limits (https://ai.google.dev/gemini-api/docs/rate-limits.md.txt): rotation only helps with keys of different projects.
  */
 class Gemini(keys: List<String>, private val ledger: Ledger, private val languages: List<String>, private val models: List<String> = GEMINI_MODELS, private val api: String = GEMINI_API,
-             private val gapMs: Long = 4_000, private val waitsMs: List<Long> = listOf(30_000, 120_000), private val coolWaitMs: Long = MAX_COOL_WAIT_MS,
+             private val gapMs: (String) -> Long = ::geminiGapMs, private val waitsMs: List<Long> = listOf(30_000, 120_000), private val coolWaitMs: Long = MAX_COOL_WAIT_MS,
              /** Why an attempt did not give a text, for the harness. */ private val onProblem: (String) -> Unit = {}) {
 
     private val ks = keys.map { CfKey("gemini", it) }
@@ -158,7 +160,7 @@ class Gemini(keys: List<String>, private val ledger: Ledger, private val languag
                 // choosing and reserving the slot in one step: pieces run in parallel and must not all pick the same key
                 val pick = synchronized(ledger) {
                     models.firstNotNullOfOrNull { m ->
-                        ks.filter { ledger.refusedUntil(it) <= now && ledger.coolUntil(it, m) <= now }.minByOrNull { ledger.nextSlot(it) }?.let { Triple(it, m, ledger.slot(it, gapMs)) }
+                        ks.filter { ledger.refusedUntil(it) <= now && ledger.coolUntil(it, m) <= now }.minByOrNull { ledger.nextSlot(it, m) }?.let { Triple(it, m, ledger.slot(it, m, gapMs(m))) }
                     }
                 }
                 if (pick == null) { // every key is cooling or refused on every model

@@ -111,11 +111,11 @@ class Ledger(private val sp: SharedPreferences,
     /** Epoch ms until which a Gemini key is refused (401/403/invalid) for every model, 0 = not. */
     @Synchronized fun refusedUntil(k: CfKey) = sp.getLong("refused:${k.token.hashCode()}", 0)
     @Synchronized fun refuse(k: CfKey, untilMs: Long) { sp.edit().putLong("refused:${k.token.hashCode()}", untilMs).apply() }
-    /** Epoch ms at which the caller may send its next request to [k] and reserves the one [gapMs] after it: one clock for every call and re-transcription, kept on disk. */
-    @Synchronized fun nextSlot(k: CfKey) = sp.getLong("next:${k.token.hashCode()}", 0)
-    @Synchronized fun slot(k: CfKey, gapMs: Long): Long {
-        val t = maxOf(System.currentTimeMillis(), sp.getLong("next:${k.token.hashCode()}", 0))
-        sp.edit().putLong("next:${k.token.hashCode()}", t + gapMs).apply()
+    /** Epoch ms at which the caller may send its next request to [k] on [model] and reserves the one [gapMs] after it: one clock per (key, model) for every call and re-transcription, kept on disk. */
+    @Synchronized fun nextSlot(k: CfKey, model: String) = sp.getLong("next:${k.token.hashCode()}:$model", 0)
+    @Synchronized fun slot(k: CfKey, model: String, gapMs: Long): Long {
+        val t = maxOf(System.currentTimeMillis(), nextSlot(k, model))
+        sp.edit().putLong("next:${k.token.hashCode()}:$model", t + gapMs).apply()
         return t
     }
     /** Gemini requests spent today (Pacific day) on re-transcribing old texts, against [RETX_DAILY]. */
@@ -166,8 +166,8 @@ class Whisper(private val keys: List<CfKey>, private val ledger: Ledger, private
     val used: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
     val langs: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
-    /** One Workers AI request for [c]. */
-    fun transcribe(c: Chunk): String {
+    /** One Workers AI request for [c]; only the tests call it (the app goes through [transcribeRecording]). */
+    internal fun transcribe(c: Chunk): String {
         used.clear(); langs.clear()
         return cfChunk(c)
     }

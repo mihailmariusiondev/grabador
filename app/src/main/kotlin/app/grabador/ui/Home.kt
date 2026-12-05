@@ -53,6 +53,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -112,6 +114,9 @@ class HomeState(
     val results: List<Item>? = null,
     /** Free bytes where recordings are written; below LOW_SPACE the screen warns. */
     val freeBytes: Long = Long.MAX_VALUE,
+    /** The languages of the calls and whether the person has picked them: until then the status line asks once. */
+    val languages: List<String> = listOf("es"),
+    val languagesChosen: Boolean = true,
 )
 
 class HomeActions(
@@ -128,6 +133,7 @@ class HomeActions(
     val search: (String) -> Unit = {},
     /** "Conectar": opens the setup guide, at the server step. */
     val connect: () -> Unit = {},
+    val setLanguages: (List<String>) -> Unit = {},
 )
 
 private val ES = Locale.forLanguageTag("es-ES")
@@ -273,8 +279,10 @@ private fun SearchField(query: String, onChange: (String) -> Unit) {
 @Composable
 private fun StatusLine(s: HomeState, a: HomeActions) {
     val cs = MaterialTheme.colorScheme
-    val issue = issue(s.fix, s.engines, s.server, s.freeBytes < LOW_SPACE)
+    val issue = issue(s.fix, s.engines, s.server, s.freeBytes < LOW_SPACE, s.languagesChosen)
     val ok = issue == null
+    var picking by remember { mutableStateOf(false) }
+    if (picking) LanguagesDialog(s.languages, { picking = false }) { a.setLanguages(it) }
     val (title, detail, button, act) = when (issue) {
         null -> Say(R.string.status_ok)
         Issue.Calls -> Say(R.string.calls_bad, fixRes(s.fix), when (s.fix) { Fix.Accessibility, Fix.Service -> R.string.fix_accessibility_btn; Fix.Auto -> R.string.fix_auto_btn; else -> R.string.fix_grant_btn }) { s.fix?.let(a.fix) }
@@ -284,6 +292,7 @@ private fun StatusLine(s: HomeState, a: HomeActions) {
         Issue.ServerDown -> Say(if (s.server.kind == ServerKind.Stale) R.string.issue_stale else R.string.issue_down, R.string.issue_down_body, R.string.retry, a.retry)
         Issue.ServerNoTx -> Say(R.string.issue_no_tx, R.string.issue_no_tx_body, R.string.open_settings, a.settings)
         Issue.NoKeys -> Say(R.string.issue_no_keys, R.string.issue_no_keys_body, R.string.add_key, a.settings)
+        Issue.Languages -> Say(R.string.issue_languages, R.string.setup_languages_why, R.string.issue_languages_btn) { picking = true }
     }
     val ink = if (ok) cs.onSurface else cs.onErrorContainer
     Surface(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), MaterialTheme.shapes.medium, if (ok) cs.surfaceVariant else cs.errorContainer) {
