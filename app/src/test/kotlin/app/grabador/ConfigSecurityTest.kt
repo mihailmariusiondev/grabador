@@ -80,7 +80,7 @@ class ConfigSecurityTest {
 
     @Test fun theDialogRefusesAnotherServerAndKeepsTheKeys() {
         dialog(link("https://evil.example.invalid", gemini = listOf(g1)), here)
-        rule.onNodeWithText("Quita el servidor actual en Ajustes primero", substring = true).assertExists()
+        rule.onNodeWithText("Primero desconecta el servidor actual en Ajustes", substring = true).assertExists()
         rule.onNodeWithText("Servidor: https://evil.example.invalid").assertExists()
         rule.onNodeWithText("Claves de Gemini: ${mask(g1)}").assertExists()
         rule.onNodeWithText("Guardar").assertIsEnabled()

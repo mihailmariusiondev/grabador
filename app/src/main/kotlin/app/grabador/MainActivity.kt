@@ -60,15 +60,24 @@ import app.grabador.ui.Item
 import app.grabador.ui.Engines
 import app.grabador.ui.ImportDialog
 import app.grabador.ui.KeyRow
+import app.grabador.ui.Perm
+import app.grabador.ui.Perms
 import app.grabador.ui.ServerResult
+import app.grabador.ui.ServerView
+import app.grabador.ui.SetupActions
+import app.grabador.ui.SetupScreen
+import app.grabador.ui.SetupState
 import app.grabador.ui.SettingsActions
 import app.grabador.ui.SettingsScreen
 import app.grabador.ui.SettingsState
 import app.grabador.ui.Up
+import app.grabador.ui.banner
 import app.grabador.ui.callsFix
+import app.grabador.ui.needsSetup
 import app.grabador.ui.parseName
 import app.grabador.ui.pendingLines
 import app.grabador.ui.serverState
+import app.grabador.ui.verdict
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneId
@@ -131,6 +140,11 @@ private fun App(link: Uri?, clearLink: () -> Unit) {
     val prefs = remember { Prefs(ctx) }
     var tick by remember { mutableIntStateOf(0) } // bumped on resume and after each change, re-reads everything
     var settings by rememberSaveable { mutableStateOf(false) }
+    var setupOpen by rememberSaveable { mutableStateOf(false) } // the guide, opened on purpose (Ajustes, the banner)
+    var skipped by rememberSaveable { mutableStateOf(false) } // the guide was closed this time: it asks again only on the next launch
+    var check by remember { mutableStateOf<ServerResult?>(null) } // the latest server check, until the server or the app state changes
+    var checking by remember { mutableStateOf(false) }
+    var pasted by remember { mutableStateOf<SharedConfig?>(null) } // a configuration read from the clipboard, waiting for the person's answer; never saved across a restart
     var detail by rememberSaveable { mutableStateOf<String?>(null) } // name of the recording on screen
     var query by rememberSaveable { mutableStateOf("") }
     val playback = remember { Playback(ctx) }
@@ -168,6 +182,7 @@ private fun App(link: Uri?, clearLink: () -> Unit) {
 
     LifecycleResumeEffect(Unit) {
         tick++
+        check = null // what was true before leaving is not known to still be
         GrabadorService.instance?.refresh()
         onPauseOrDispose {}
     }
@@ -185,7 +200,8 @@ private fun App(link: Uri?, clearLink: () -> Unit) {
     }
 
     val items by produceState(emptyList<Item>(), tick, saved) { value = withContext(Dispatchers.IO) { loadItems(ctx, uploads, prefs.backup?.url.orEmpty()) } }
-    val online = remember(tick) { ctx.getSystemService(ConnectivityManager::class.java).activeNetwork != null } // what WorkManager's CONNECTED asks for
+    fun isOnline() = ctx.getSystemService(ConnectivityManager::class.java).activeNetwork != null // what WorkManager's CONNECTED asks for
+    val online = remember(tick) { isOnline() }
     val accessibility = remember(tick) { accessibilityOn(ctx) }
     val free = remember(tick, saved) { runCatching { StatFs(Environment.getExternalStorageDirectory().path).availableBytes }.getOrDefault(Long.MAX_VALUE) }
     val results by produceState<List<Item>?>(null, query, items) {
@@ -198,10 +214,24 @@ private fun App(link: Uri?, clearLink: () -> Unit) {
     val last = remember(tick) { uploads.last(prefs.backup?.url.orEmpty()) }
     val mic = remember(tick) { ctx.granted(Manifest.permission.RECORD_AUDIO) }
     val phone = remember(tick) { ctx.granted(Manifest.permission.READ_PHONE_STATE) }
+    val perms = remember(tick) {
+        Perms(
+            accessibility, mic, phone, ctx.granted(Manifest.permission.READ_CALL_LOG), ctx.granted(AUDIO_READ), ctx.granted(Manifest.permission.POST_NOTIFICATIONS),
+            ctx.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(ctx.packageName),
+        )
+    }
+    val backup = remember(tick) { prefs.backup }
+    val storage = remember(tick) { prefs.storage }
+    val server = serverState(backup != null, online, last, items.filter { it.uri != null }.flatMap { listOfNotNull(it.up to it.since, it.textUp?.let { u -> u to it.textSince }) })
+    val serverView = backup?.let { ServerView(it.url, verdict(check, server), checking, items.mapNotNull { i -> i.upAt }.maxOrNull()) }
+    val showSetup = setupOpen || (needsSetup(perms, backup != null, storage) && !skipped && live == null) // never over a recording: Parar lives on the main screen
+    BackHandler(showSetup) { setupOpen = false; skipped = true }
 
     fun applyServer(target: BackupConfig?) {
         if (target == prefs.backup) return
         prefs.configureBackup(target)
+        prefs.storage = if (target != null) STORAGE_SERVER else STORAGE_LOCAL // a server is the answer "also on my server"; removing it is "only on this phone", asked no more
+        check = null
         androidx.work.WorkManager.getInstance(ctx).cancelUniqueWork("sync")
         tick++
         if (target != null) {
@@ -209,11 +239,38 @@ private fun App(link: Uri?, clearLink: () -> Unit) {
             scope.launch(Dispatchers.IO) { if (Setup.refresh(prefs)) Tx.kick(ctx) }
         }
     }
+    /** Asks the server; a connection saves it (and its keys), and the answer is what the cards show. */
+    suspend fun test(target: BackupConfig): ServerResult = when (val c = withContext(Dispatchers.IO) { Setup.check(target.url, target.token) }) {
+        is Setup.Check.Ok -> { applyServer(target); c.keys?.let { prefs.refreshBackupKeys(target, it) }; Tx.kick(ctx); check = ServerResult.Ok; ServerResult.Ok }
+        Setup.Check.Offline -> if (isOnline()) ServerResult.Unreachable else ServerResult.Offline
+        Setup.Check.Denied -> ServerResult.Denied
+        Setup.Check.NotReceiver -> ServerResult.NotReceiver
+    }
+    val testServer: (String, String, (ServerResult) -> Unit) -> Unit = { address, password, done ->
+        scope.launch { done(typedConfig(address, password, prefs.backup)?.let { test(it) } ?: ServerResult.Invalid) }
+    }
+    val paste: () -> Unit = {
+        val text = ctx.getSystemService(ClipboardManager::class.java).primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(ctx)?.toString()
+        val cfg = ConfigLink.fromText(text)
+        if (cfg != null) pasted = cfg else scope.launch { host.showSnackbar(ctx.getString(R.string.paste_none)) }
+    }
+    val askPerm: (Perm) -> Unit = {
+        when (it) {
+            Perm.Accessibility -> ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            Perm.Mic -> ask.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+            Perm.Phone -> ask.launch(arrayOf(Manifest.permission.READ_PHONE_STATE))
+            Perm.CallLog -> ask.launch(arrayOf(Manifest.permission.READ_CALL_LOG))
+            Perm.Storage -> ask.launch(arrayOf(AUDIO_READ))
+            Perm.Notifications -> ask.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
+            Perm.Battery -> ctx.batteryExemption()
+        }
+    }
     val ledger = remember { Ledger(ctx.getSharedPreferences("ledger", Context.MODE_PRIVATE)) }
     val keyTick by produceState(0, settings) { var n = 0; while (settings) { delay(5000); value = ++n } } // the ledger changes from workers without a prefs listener: statuses re-read while Settings is open
     val engines = remember(tick) { Engines(prefs.geminiKeys.size, prefs.cfKeys.size) }
-    val incoming = remember(link) { link?.let { ConfigLink.decode(it.encodedFragment) } }
-    LaunchedEffect(link) { if (link != null && incoming == null) { clearLink(); host.showSnackbar(ctx.getString(R.string.cfg_import_bad)) } }
+    val fromLink = remember(link) { link?.let { ConfigLink.decode(it.encodedFragment) } }
+    val incoming = fromLink ?: pasted
+    LaunchedEffect(link) { if (link != null && fromLink == null) { clearLink(); host.showSnackbar(ctx.getString(R.string.cfg_import_bad)) } }
 
     Box {
         if (shown != null) {
@@ -246,15 +303,20 @@ private fun App(link: Uri?, clearLink: () -> Unit) {
                 ),
                 backup = prefs.backup != null, engines = engines,
             )
-        } else if (settings) SettingsScreen(
+        } else if (showSetup) SetupScreen(
+            SetupState(perms, storage, serverView),
+            SetupActions(
+                close = { setupOpen = false; skipped = true },
+                perm = askPerm,
+                appSettings = { ctx.appSettings() },
+                choose = { prefs.storage = it; tick++ },
+                paste = paste, testServer = testServer, removeServer = { applyServer(null) },
+            ),
+        ) else if (settings) SettingsScreen(
             SettingsState(
-                accessibility, mic, phone,
-                callLog = remember(tick) { ctx.granted(Manifest.permission.READ_CALL_LOG) },
-                storage = remember(tick) { ctx.granted(AUDIO_READ) },
-                notifications = remember(tick) { ctx.granted(Manifest.permission.POST_NOTIFICATIONS) },
-                battery = remember(tick) { ctx.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(ctx.packageName) },
+                perms, callsFix(accessibility, GrabadorService.connected, mic, phone, auto),
                 auto = auto, bubble = bubble,
-                server = remember(tick) { prefs.backup?.url },
+                server = serverView,
                 serverKeys = remember(tick) { prefs.useServerKeys },
                 gemini = remember(tick, keyTick) { keyRows(prefs.manualGemini, prefs.serverGemini, prefs.useServerKeys, ::mask) { geminiStatus(ledger, it) } },
                 cf = remember(tick, keyTick) { keyRows(prefs.manualCf, prefs.serverCf, prefs.useServerKeys, { mask(it.account) }) { cloudflareStatus(ledger, it) } },
@@ -262,25 +324,13 @@ private fun App(link: Uri?, clearLink: () -> Unit) {
             ),
             SettingsActions(
                 back = { settings = false },
-                accessibility = { ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) },
-                grant = { ask.launch(arrayOf(it)) },
+                openSetup = { setupOpen = true },
+                perm = askPerm,
                 autostart = { ctx.autostart() },
                 appSettings = { ctx.appSettings() },
                 setAuto = { auto = it; prefs.auto = it; tick++ },
                 setBubble = { bubble = it; prefs.bubble = it; GrabadorService.instance?.refresh() },
-                battery = { ctx.batteryExemption() },
-                testServer = { address, password, done ->
-                    scope.launch {
-                        val target = typedConfig(address, password, prefs.backup)
-                        val res = if (target == null) ServerResult.Invalid else when (val c = withContext(Dispatchers.IO) { Setup.check(target.url, target.token) }) {
-                            is Setup.Check.Ok -> { applyServer(target); c.keys?.let { prefs.refreshBackupKeys(target, it) }; Tx.kick(ctx); ServerResult.Ok }
-                            Setup.Check.Offline -> ServerResult.Offline
-                            Setup.Check.Denied -> ServerResult.Denied
-                            Setup.Check.NotReceiver -> ServerResult.NotReceiver
-                        }
-                        done(res)
-                    }
-                },
+                paste = paste, testServer = testServer,
                 removeServer = { applyServer(null) },
                 setServerKeys = { prefs.useServerKeys = it; tick++; Tx.kick(ctx) },
                 addGemini = { prefs.manualGemini = (prefs.manualGemini + it).distinct(); tick++; Tx.kick(ctx) },
@@ -296,8 +346,7 @@ private fun App(link: Uri?, clearLink: () -> Unit) {
             HomeState(
                 live, pulse, GrabadorService.error,
                 callsFix(accessibility, GrabadorService.connected, mic, phone, auto),
-                serverState(prefs.backup != null, online, last, items.filter { it.uri != null }.flatMap { listOfNotNull(it.up to it.since, it.textUp?.let { u -> u to it.textSince }) }),
-                engines, online, items, query, results, free,
+                server, engines, online, items, query, results, free, banner(backup != null, storage, server),
             ),
             HomeActions(
                 start = {
@@ -319,16 +368,18 @@ private fun App(link: Uri?, clearLink: () -> Unit) {
                 retry = { Sync.kick(ctx) },
                 open = { detail = it.name },
                 search = { query = it },
+                connect = { setupOpen = true },
             ),
         )
         incoming?.let { c ->
-            ImportDialog(c, prefs.backup, items.count { it.uri != null }, clearLink) {
+            ImportDialog(c, prefs.backup, items.count { it.uri != null }, { clearLink(); pasted = null }) {
                 val ok = c.forCurrent(prefs.backup)
                 ok.server?.let(::applyServer)
                 prefs.merge(SharedConfig(null, ok.gemini, ok.cf)) // the server went through applyServer, which also starts the sync
                 tick++
                 Tx.kick(ctx)
                 scope.launch { host.showSnackbar(ctx.getString(R.string.cfg_saved)) }
+                ok.server?.let { sv -> scope.launch { checking = true; check = test(sv); checking = false } } // the link is saved as it was confirmed, then the connection is checked and the cards say the result
             }
         }
         SnackbarHost(host, Modifier.align(Alignment.BottomCenter).systemBarsPadding())

@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.11.0
+
+- A guided setup (**Puesta en marcha**) opens on first launch and while permissions or the storage choice are missing: one card per missing permission, then "Solo en este móvil" or "También en mi servidor", with **Pegar enlace de configuración** first and typed address and password second, then an automatic connection check with a plain ✅ or ❌. The choice "only on this phone" is remembered. It is also reachable from Ajustes.
+- The main screen shows a card at the top when no server is connected or the server refuses the password, with one action; a phone reinstalled without its server no longer stays silent. The status card and its texts use plain words.
+- Ajustes is reorganised: a summary (calls, server, transcription), Permisos collapsed to one line when complete, Servidor as a status card with Cambiar and Desconectar (the address and password fields only appear in a dialog), Transcripción as one line per engine that opens to the keys, typed keys and the server-keys switch under Avanzado, Compartir configuración, Grabación, Diagnóstico.
+- Sharing the configuration no longer shows a switch that cannot be turned on: the link always carries the server and password, a working checkbox adds the typed keys when there are any, and otherwise a note says the server supplies them. **Pegar enlace de configuración** reads a link from the clipboard (also inside a chat message) with the same confirmation and security as a tapped link.
+- Texts: no "receptor", "token", "plan B" or "cupo"; Cloudflare is the reserve engine.
+
 ## 1.10.0
 
 - Settings has three new parts. **Servidor**: address and password fields, **Probar conexión** (an authenticated `GET /config`, ✅ or ❌ with the reason; a good test saves the server) and **Quitar servidor**. **Transcripción**: Gemini keys and Cloudflare accounts typed in the app, shown masked with their live status, plus **Usar las claves del servidor**. **Configuración**: **Compartir configuración** builds a `grabador://config#...` link that sets up another phone or restores a reinstall; opening it asks for confirmation and merges, never wipes.

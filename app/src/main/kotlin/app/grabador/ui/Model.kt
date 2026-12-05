@@ -8,6 +8,7 @@ import java.util.Locale
 import kotlin.math.roundToInt
 import app.grabador.Fact
 import app.grabador.R
+import app.grabador.STORAGE_LOCAL
 import app.grabador.spoken
 import app.grabador.TxInfo
 
@@ -177,3 +178,57 @@ fun mmss(ms: Long) = "%d:%02d".format(ms / 60000, ms / 1000 % 60)
 /** Spanish mobiles read as +34 612 345 678; any other number is shown as stored. */
 fun formatNumber(n: String) =
     if (n.length == 12 && n.startsWith("+34")) "${n.take(3)} ${n.substring(3, 6)} ${n.substring(6, 9)} ${n.substring(9)}" else n
+
+/** Which permissions Grabador has: the first three are what recording needs, the rest make it nicer ([Perm] lists them in that order). */
+class Perms(
+    val accessibility: Boolean, val mic: Boolean, val phone: Boolean,
+    val callLog: Boolean, val storage: Boolean, val notifications: Boolean, val battery: Boolean,
+)
+
+enum class Perm { Accessibility, Mic, Phone, CallLog, Storage, Notifications, Battery }
+
+fun Perms.has(p: Perm) = when (p) {
+    Perm.Accessibility -> accessibility; Perm.Mic -> mic; Perm.Phone -> phone; Perm.CallLog -> callLog
+    Perm.Storage -> storage; Perm.Notifications -> notifications; Perm.Battery -> battery
+}
+
+/** What is still missing, the required ones first. */
+fun Perms.missing() = Perm.entries.filter { !has(it) }
+
+val Perms.required get() = accessibility && mic && phone
+
+/** The guided setup opens by itself while recording cannot work, or while the person has not said where the recordings go (a server counts as that answer). */
+fun needsSetup(p: Perms, hasServer: Boolean, storage: String?) = !p.required || (!hasServer && storage == null)
+
+/** The card at the top of the main screen: no server although one may be expected, or a server that refuses the password. */
+enum class Banner { NoServer, Rejected }
+
+fun banner(hasServer: Boolean, storage: String?, s: Server): Banner? = when {
+    !hasServer && storage != STORAGE_LOCAL -> Banner.NoServer
+    hasServer && s.kind == ServerKind.Token -> Banner.Rejected
+    else -> null
+}
+
+/** What a server check found. */
+enum class ServerResult { Ok, Offline, Unreachable, Denied, NotReceiver, Invalid }
+
+/** One verdict for the server card: the last check when there is one, otherwise what the backup passes found. */
+fun verdict(check: ServerResult?, s: Server): ServerResult = check ?: when (s.kind) {
+    ServerKind.Token -> ServerResult.Denied
+    ServerKind.Offline -> ServerResult.Offline
+    ServerKind.Unreachable -> ServerResult.Unreachable
+    else -> ServerResult.Ok
+}
+
+/** The server as the person sees it: [origin] is its HTTPS address, [lastCopy] the epoch ms of the latest confirmed copy (null = none yet). */
+class ServerView(val origin: String, val verdict: ServerResult, val checking: Boolean = false, val lastCopy: Long? = null)
+
+enum class Ago { Now, Min, Hour, Day }
+
+/** "just now", minutes, hours or days for a time that has passed; the unit is the largest one that fits. */
+fun ago(diffMs: Long): Pair<Ago, Int> = when {
+    diffMs < 60_000 -> Ago.Now to 0
+    diffMs < 3_600_000 -> Ago.Min to (diffMs / 60_000).toInt()
+    diffMs < 86_400_000 -> Ago.Hour to (diffMs / 3_600_000).toInt()
+    else -> Ago.Day to (diffMs / 86_400_000).toInt()
+}

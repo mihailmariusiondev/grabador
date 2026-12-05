@@ -22,6 +22,15 @@ import app.grabador.ui.KeyRow
 import androidx.compose.ui.test.performScrollToNode
 import app.grabador.ui.Up
 import com.github.takahirom.roborazzi.captureRoboImage
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import app.grabador.ui.Banner
+import app.grabador.ui.Perms
+import app.grabador.ui.ServerResult
+import app.grabador.ui.ServerView
+import app.grabador.ui.SetupActions
+import app.grabador.ui.SetupScreen
+import app.grabador.ui.SetupState
 import java.io.File
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -41,11 +50,13 @@ class Shots {
     private val out = File(System.getenv("SHOTS_DIR") ?: "build/shots").apply { mkdirs() }
     private val today = LocalDate.of(2026, 12, 1)
 
-    private fun shot(name: String, dark: Boolean = false, fontScale: Float = 1f, content: @Composable () -> Unit) {
+    /** [act] runs before the capture (open an expander, a dialog); a dialog is its own window: [screen] captures the dialog node, not the page behind it. */
+    private fun shot(name: String, dark: Boolean = false, fontScale: Float = 1f, screen: Boolean = false, act: () -> Unit = {}, content: @Composable () -> Unit) {
         rule.setContent {
             CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale)) { AppTheme(dark, content) }
         }
-        rule.onRoot().captureRoboImage(File(out, "$name.png").path)
+        act()
+        if (screen) rule.onNode(androidx.compose.ui.test.isDialog()).captureRoboImage(File(out, "$name.png").path) else rule.onRoot().captureRoboImage(File(out, "$name.png").path)
     }
 
     private fun home(s: HomeState) = @Composable { HomeScreen(s, app.grabador.ui.HomeActions(), today) }
@@ -246,19 +257,60 @@ class Shots {
 
 
 
-    @Test @Config(qualifiers = "w360dp-h2600dp-port-xxhdpi") fun settingsTall() = shot("settings-tall", content = { SettingsScreen(settings(), SettingsActions()) })
+    private val allPerms = Perms(true, true, true, true, true, true, true)
+    private val somePerms = Perms(accessibility = true, mic = true, phone = true, callLog = false, storage = false, notifications = true, battery = false)
+    private val noPerms = Perms(false, false, false, false, false, false, false)
+    private val fiveMinutesAgo get() = System.currentTimeMillis() - 5 * 60_000
+    private fun view(v: ServerResult = ServerResult.Ok, checking: Boolean = false) = ServerView("https://receiver.example.invalid", v, checking, fiveMinutesAgo)
+    private val serverKeys = listOf(KeyRow("AIza…x3Fq", KeyStatus.Works, true), KeyRow("AIza…9kLm", KeyStatus.Works, true), KeyRow("AIza…q1Wz", KeyStatus.Untested, true), KeyRow("AIza…0pOi", KeyStatus.Works, true))
+    private fun settings(perms: Perms = allPerms, server: ServerView? = view(), gemini: List<KeyRow> = serverKeys, cf: List<KeyRow> = listOf(KeyRow("0123…cdef", KeyStatus.Works, true)), fix: Fix? = null) =
+        SettingsState(perms, fix, auto = true, bubble = "hidden", server = server, gemini = gemini, cf = cf)
 
-    @Test @Config(qualifiers = "w360dp-h2300dp-port-xxhdpi") fun settingsBigFont() = shot("font-scale-1.3-settings", fontScale = 1.3f, content = { SettingsScreen(settings(), SettingsActions()) })
+    // --- 1.11.0: setup guide, banner, reorganised Settings ---
 
-    private fun settings() = SettingsState(
-        accessibility = true, mic = true, phone = true, callLog = false, storage = false, notifications = true, battery = false,
-        auto = true, bubble = "hidden", server = "https://receiver.example.invalid",
-        gemini = listOf(
-            KeyRow("AIza…x3Fq", KeyStatus.Works, false), KeyRow("AIza…9kLm", KeyStatus.Cooling(1_800_000_000_000), false),
-            KeyRow("AIza…q1Wz", KeyStatus.Refused, true), KeyRow("AIza…0pOi", KeyStatus.Untested, true),
-        ),
-        cf = listOf(KeyRow("0123…cdef", KeyStatus.Untested, false)),
-    )
+    private fun setup(s: SetupState) = @Composable { SetupScreen(s, SetupActions()) }
+
+    @Test @Config(qualifiers = "w360dp-h1700dp-port-xxhdpi") fun setupFirstRun() = shot("setup-first-run", content = setup(SetupState(noPerms, null, null)))
+    @Test @Config(qualifiers = "w360dp-h1700dp-port-xxhdpi") fun setupFirstRunDark() = shot("dark-setup-first-run", dark = true, content = setup(SetupState(noPerms, null, null)))
+    @Test @Config(qualifiers = "w360dp-h2500dp-port-xxhdpi") fun setupFirstRunBig() = shot("font-scale-1.3-setup-first-run", fontScale = 1.3f, content = setup(SetupState(noPerms, null, null)))
+    @Test @Config(qualifiers = "w360dp-h1100dp-port-xxhdpi") fun setupServerChoice() = shot("setup-server-choice", content = setup(SetupState(allPerms, STORAGE_SERVER, null)))
+    @Test @Config(qualifiers = "w360dp-h1100dp-port-xxhdpi") fun setupServerChoiceDark() = shot("dark-setup-server-choice", dark = true, content = setup(SetupState(allPerms, STORAGE_SERVER, null)))
+    @Test @Config(qualifiers = "w360dp-h1500dp-port-xxhdpi") fun setupServerChoiceBig() = shot("font-scale-1.3-setup-server-choice", fontScale = 1.3f, content = setup(SetupState(allPerms, STORAGE_SERVER, null)))
+    @Test @Config(qualifiers = "w360dp-h1100dp-port-xxhdpi") fun setupNothingChosen() = shot("setup-nothing-chosen", content = setup(SetupState(allPerms, null, null)))
+    @Test @Config(qualifiers = "w360dp-h900dp-port-xxhdpi") fun setupLocal() = shot("setup-local-ready", content = setup(SetupState(allPerms, STORAGE_LOCAL, null)))
+    @Test @Config(qualifiers = "w360dp-h1000dp-port-xxhdpi") fun setupConnected() = shot("setup-connected", content = setup(SetupState(allPerms, STORAGE_SERVER, view())))
+    @Test @Config(qualifiers = "w360dp-h1000dp-port-xxhdpi") fun setupConnectedDark() = shot("dark-setup-connected", dark = true, content = setup(SetupState(allPerms, STORAGE_SERVER, view())))
+    @Test @Config(qualifiers = "w360dp-h1000dp-port-xxhdpi") fun setupChecking() = shot("setup-checking", content = setup(SetupState(allPerms, STORAGE_SERVER, view(checking = true))))
+    @Test @Config(qualifiers = "w360dp-h1000dp-port-xxhdpi") fun setupDenied() = shot("setup-denied", content = setup(SetupState(allPerms, STORAGE_SERVER, view(ServerResult.Denied))))
+    @Test @Config(qualifiers = "w360dp-h1000dp-port-xxhdpi") fun setupDeniedDark() = shot("dark-setup-denied", dark = true, content = setup(SetupState(allPerms, STORAGE_SERVER, view(ServerResult.Denied))))
+    @Test @Config(qualifiers = "w360dp-h1000dp-port-xxhdpi") fun setupUnreachable() = shot("setup-unreachable", content = setup(SetupState(allPerms, STORAGE_SERVER, view(ServerResult.Unreachable))))
+    // a field in a dialog blinks its caret forever, so this one steps the clock by hand
+    @Test @Config(qualifiers = "w360dp-h1000dp-port-xxhdpi") fun setupServerDialog() = shot("setup-type-dialog", screen = true, act = { rule.mainClock.autoAdvance = false; rule.onNodeWithText("Escribir dirección y contraseña").performClick(); rule.mainClock.advanceTimeBy(500) }, content = setup(SetupState(allPerms, STORAGE_SERVER, null)))
+
+    @Test fun homeBannerNoServer() = shot("home-banner-no-server", content = home(HomeState(null, server = Server(ServerKind.Unset), items = several, banner = Banner.NoServer)))
+    @Test fun homeBannerNoServerDark() = shot("dark-home-banner-no-server", dark = true, content = home(HomeState(null, server = Server(ServerKind.Unset), items = several, banner = Banner.NoServer)))
+    @Test @Config(qualifiers = "w360dp-h1100dp-port-xxhdpi") fun homeBannerNoServerBig() = shot("font-scale-1.3-home-banner-no-server", fontScale = 1.3f, content = home(HomeState(null, server = Server(ServerKind.Unset), items = several, banner = Banner.NoServer)))
+    @Test fun homeBannerRejected() = shot("home-banner-rejected", content = home(HomeState(null, server = Server(ServerKind.Token, 2), items = several, banner = Banner.Rejected)))
+    @Test fun homeBannerRejectedDark() = shot("dark-home-banner-rejected", dark = true, content = home(HomeState(null, server = Server(ServerKind.Token, 2), items = several, banner = Banner.Rejected)))
+    @Test fun homeLocalOnly() = shot("home-local-only-chosen", content = home(HomeState(null, server = Server(ServerKind.Unset), items = several)))
+
+    @Test @Config(qualifiers = "w360dp-h2400dp-port-xxhdpi") fun settingsTall() = shot("settings-tall", content = { SettingsScreen(settings(), SettingsActions()) })
+    @Test @Config(qualifiers = "w360dp-h2400dp-port-xxhdpi") fun settingsTallDark() = shot("dark-settings-tall", dark = true, content = { SettingsScreen(settings(), SettingsActions()) })
+    @Test @Config(qualifiers = "w360dp-h3000dp-port-xxhdpi") fun settingsBigFont() = shot("font-scale-1.3-settings", fontScale = 1.3f, content = { SettingsScreen(settings(), SettingsActions()) })
+    @Test @Config(qualifiers = "w360dp-h2700dp-port-xxhdpi") fun settingsProblems() = shot("settings-problems", content = { SettingsScreen(settings(
+        somePerms, view(ServerResult.Denied), gemini = listOf(KeyRow("AIza…9kLm", KeyStatus.Cooling(System.currentTimeMillis() + 3_600_000), true), KeyRow("AIza…q1Wz", KeyStatus.Refused, true)), cf = emptyList(), fix = Fix.Accessibility,
+    ), SettingsActions()) })
+    @Test @Config(qualifiers = "w360dp-h2300dp-port-xxhdpi") fun settingsNoServer() = shot("settings-no-server", content = { SettingsScreen(settings(allPerms, null, gemini = emptyList(), cf = emptyList()), SettingsActions()) })
+    @Test @Config(qualifiers = "w360dp-h2900dp-port-xxhdpi") fun settingsExpanded() = shot("settings-expanded", act = {
+        rule.onNodeWithText("Gemini (principal)").performClick(); rule.onNodeWithText("Avanzado").performClick()
+    }, content = { SettingsScreen(settings(gemini = serverKeys + KeyRow("AIza…zz12", KeyStatus.Works, false)), SettingsActions()) })
+    @Test @Config(qualifiers = "w360dp-h2300dp-port-xxhdpi") fun shareWithKeys() = shot("share-dialog-with-keys", screen = true, act = { rule.onNodeWithText("Enviar enlace a otro móvil").performClick() },
+        content = { SettingsScreen(settings(gemini = serverKeys + KeyRow("AIza…zz12", KeyStatus.Works, false)), SettingsActions()) })
+    @Test @Config(qualifiers = "w360dp-h2300dp-port-xxhdpi") fun shareServerOnly() = shot("share-dialog-server-only", screen = true, act = { rule.onNodeWithText("Enviar enlace a otro móvil").performClick() },
+        content = { SettingsScreen(settings(), SettingsActions()) })
+    @Test @Config(qualifiers = "w360dp-h2300dp-port-xxhdpi") fun shareServerOnlyDark() = shot("dark-share-dialog-server-only", dark = true, screen = true, act = { rule.onNodeWithText("Enviar enlace a otro móvil").performClick() },
+        content = { SettingsScreen(settings(), SettingsActions()) })
+    @Test @Config(qualifiers = "w360dp-h2300dp-port-xxhdpi") fun settingsDisconnect() = shot("settings-disconnect-dialog", screen = true, act = { rule.onNodeWithText("Desconectar").performClick() }, content = { SettingsScreen(settings(), SettingsActions()) })
 
     @Test fun settingsLight() = shot("settings", content = { SettingsScreen(settings(), SettingsActions()) })
 

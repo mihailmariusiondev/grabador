@@ -74,6 +74,11 @@ object ConfigLink {
         return "grabador://config#" + Base64.getUrlEncoder().withoutPadding().encodeToString(o.toString().toByteArray())
     }
 
+    private val IN_TEXT = Regex("grabador://config#[A-Za-z0-9_-]+")
+
+    /** The link inside a pasted text (a chat message has words around it and may end in a newline); null when there is none or it is not valid. Same checks as [decode]. */
+    fun fromText(text: String?): SharedConfig? = text?.let { IN_TEXT.find(it) }?.let { decode(it.value) }
+
     /** The link's fragment (or the whole link); null for anything that is not a complete, valid version-1 configuration: nothing is half applied. */
     fun decode(link: String?): SharedConfig? = runCatching {
         val data = link!!.substringAfter('#')

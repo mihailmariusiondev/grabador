@@ -4,6 +4,10 @@ import android.content.Context
 import android.provider.Settings
 import org.json.JSONObject
 
+/** Where the person said the recordings go ([Prefs.storage]): only this phone, or also their server. */
+const val STORAGE_LOCAL = "local"
+const val STORAGE_SERVER = "server"
+
 class Prefs(private val c: Context) {
     private val sp = c.getSharedPreferences("grabador", Context.MODE_PRIVATE)
 
@@ -20,6 +24,10 @@ class Prefs(private val c: Context) {
     var bubbleY: Int
         get() = sp.getInt("by", -1)
         set(v) = sp.edit().putInt("by", v).apply()
+    /** [STORAGE_LOCAL] / [STORAGE_SERVER], null = not asked yet (a fresh install or a reinstall). */
+    var storage: String?
+        get() = sp.getString("storage", null)
+        set(v) = sp.edit().putString("storage", v).apply()
     val backup: BackupConfig?
         get() = sp.all.let { backupConfig(it["url"] as? String, it["token"] as? String) }
 

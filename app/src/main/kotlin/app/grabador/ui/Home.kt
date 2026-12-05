@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Restore
@@ -110,6 +111,8 @@ class HomeState(
     val results: List<Item>? = null,
     /** Free bytes where recordings are written; below LOW_SPACE the screen warns. */
     val freeBytes: Long = Long.MAX_VALUE,
+    /** Shown above everything while the phone is not connected to the server it should be, or the server refuses it. */
+    val banner: Banner? = null,
 )
 
 class HomeActions(
@@ -124,6 +127,8 @@ class HomeActions(
     val retry: () -> Unit = {},
     val open: (Item) -> Unit = {},
     val search: (String) -> Unit = {},
+    /** "Conectar con tu servidor": opens the setup guide. */
+    val connect: () -> Unit = {},
 )
 
 private val ES = Locale.forLanguageTag("es-ES")
@@ -140,6 +145,7 @@ fun HomeScreen(s: HomeState, a: HomeActions, today: LocalDate = LocalDate.now())
                 IconButton(a.settings) { Icon(Icons.Rounded.Settings, stringResource(R.string.settings)) }
             }
         }
+        if (s.live == null && s.results == null && s.banner != null) item { ServerBanner(s.banner, a.connect) }
         item { SearchField(s.query, a.search) }
         if (s.live != null) item { LivePanel(s.live, s.pulse, a.stop) }
         if (s.results != null) {
@@ -151,7 +157,7 @@ fun HomeScreen(s: HomeState, a: HomeActions, today: LocalDate = LocalDate.now())
         }
         // One recording at a time: the top is either the idle panel or the live one, never both, never a start option while recording.
         if (s.live == null) item { IdlePanel(s, a) }
-        if (s.live == null) item { StatusCard(s.fix, s.server, s.engines, s.freeBytes, a.fix) }
+        if (s.live == null) item { StatusCard(s.fix, s.server, s.engines, s.freeBytes, s.banner != null, a.fix) }
 
         if (s.items.isEmpty()) item {
             EmptyState(Icons.Rounded.Mic, stringResource(R.string.empty_title), stringResource(R.string.empty_body), Modifier.padding(top = 48.dp))
@@ -266,10 +272,10 @@ private fun SearchField(query: String, onChange: (String) -> Unit) {
 }
 
 @Composable
-private fun StatusCard(fix: Fix?, server: Server, engines: Engines, freeBytes: Long, onFix: (Fix) -> Unit) {
+private fun StatusCard(fix: Fix?, server: Server, engines: Engines, freeBytes: Long, bannered: Boolean, onFix: (Fix) -> Unit) {
     val cs = MaterialTheme.colorScheme
     val lowSpace = freeBytes < LOW_SPACE
-    val ok = fix == null && !server.red && !lowSpace
+    val ok = fix == null && (!server.red || bannered) && !lowSpace // with the banner above, the server is not this card's business
     val ink = if (ok) cs.onSurface else cs.onErrorContainer
     val muted = if (ok) cs.onSurfaceVariant else cs.onErrorContainer
     Surface(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), MaterialTheme.shapes.medium, if (ok) cs.surfaceVariant else cs.errorContainer) {
@@ -279,14 +285,7 @@ private fun StatusCard(fix: Fix?, server: Server, engines: Engines, freeBytes: L
                 Column(Modifier.padding(start = 12.dp).semantics { liveRegion = LiveRegionMode.Polite }) {
                     Text(stringResource(if (fix == null) R.string.calls_ok else R.string.calls_bad), style = MaterialTheme.typography.titleSmall, color = ink)
                     Text(
-                        stringResource(when (fix) {
-                            null -> R.string.calls_ok_sub
-                            Fix.Accessibility -> R.string.fix_accessibility
-                            Fix.Service -> R.string.fix_service
-                            Fix.Mic -> R.string.fix_mic
-                            Fix.Phone -> R.string.fix_phone
-                            Fix.Auto -> R.string.fix_auto
-                        }),
+                        stringResource(fixRes(fix)),
                         style = MaterialTheme.typography.bodySmall, color = muted,
                     )
                 }
@@ -304,25 +303,60 @@ private fun StatusCard(fix: Fix?, server: Server, engines: Engines, freeBytes: L
                     Text(stringResource(R.string.low_space, "%.1f".format(ES, freeBytes / 1e9)), Modifier.padding(start = 12.dp), style = MaterialTheme.typography.bodyMedium, color = ink)
                 }
             }
-            ServerLine(server, ink)
-            TxLine(engines, ink, Modifier.padding(top = 8.dp))
+            if (!bannered) ServerLine(server, ink) // the banner above already says it
+            TxLine(engines, ink, Modifier.padding(top = if (bannered) 0.dp else 8.dp))
         }
     }
 }
+
+/** What the status card says about the calls: nothing wrong, or the one thing to fix. */
+internal fun fixRes(fix: Fix?) = when (fix) {
+    null -> R.string.calls_ok_sub
+    Fix.Accessibility -> R.string.fix_accessibility
+    Fix.Service -> R.string.fix_service
+    Fix.Mic -> R.string.fix_mic
+    Fix.Phone -> R.string.fix_phone
+    Fix.Auto -> R.string.fix_auto
+}
+
+/** "4 claves de Gemini · Cloudflare de reserva": which engines transcribe. */
+@Composable
+internal fun enginesText(e: Engines) = listOfNotNull(
+    if (e.gemini > 0) pluralStringResource(R.plurals.tx_line_gemini, e.gemini, e.gemini) else null,
+    if (e.cf > 0) stringResource(if (e.gemini > 0) R.string.tx_line_cf_backup else R.string.tx_line_cf) else null,
+).joinToString(" · ")
 
 /** Which engines will transcribe: no keys is the one state that needs the person. */
 @Composable
 private fun TxLine(e: Engines, ink: Color, modifier: Modifier) {
     val none = e.gemini == 0 && e.cf == 0
-    val text = when {
-        none -> stringResource(R.string.tx_line_none)
-        e.gemini == 0 -> stringResource(R.string.tx_line_cf)
-        e.cf == 0 -> pluralStringResource(R.plurals.tx_line_gemini, e.gemini, e.gemini)
-        else -> stringResource(R.string.tx_line_plus_cf, pluralStringResource(R.plurals.tx_line_gemini, e.gemini, e.gemini))
-    }
+    val text = if (none) stringResource(R.string.tx_line_none) else stringResource(R.string.tx_line, enginesText(e))
     Row(modifier.semantics { liveRegion = LiveRegionMode.Polite }, verticalAlignment = Alignment.CenterVertically) {
         Icon(if (none) Icons.Rounded.Warning else Icons.AutoMirrored.Rounded.Notes, null, Modifier.size(20.dp), if (none) MaterialTheme.extended.warning else MaterialTheme.colorScheme.onSurfaceVariant)
         Text(text, Modifier.padding(start = 12.dp), style = MaterialTheme.typography.bodyMedium, color = ink)
+    }
+}
+
+/** The one thing to do about the server, as a card above everything: [Banner.NoServer] is the neutral colour, [Banner.Rejected] the red one. */
+@Composable
+private fun ServerBanner(b: Banner, onConnect: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    val bad = b == Banner.Rejected
+    val ink = if (bad) cs.onErrorContainer else cs.onPrimaryContainer
+    Surface(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), MaterialTheme.shapes.medium, if (bad) cs.errorContainer else cs.primaryContainer) {
+        Column(Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.Top) {
+                Icon(Icons.Rounded.CloudOff, null, Modifier.size(24.dp), if (bad) cs.error else cs.primary)
+                Column(Modifier.padding(start = 12.dp).semantics { liveRegion = LiveRegionMode.Polite }) {
+                    Text(stringResource(if (bad) R.string.banner_rejected_title else R.string.banner_none_title), style = MaterialTheme.typography.titleSmall, color = ink)
+                    Text(stringResource(if (bad) R.string.banner_rejected_body else R.string.banner_none_body), style = MaterialTheme.typography.bodySmall, color = ink)
+                }
+            }
+            Button(
+                onConnect, Modifier.fillMaxWidth().padding(top = 12.dp).heightIn(min = 48.dp),
+                colors = if (bad) ButtonDefaults.buttonColors(containerColor = cs.error, contentColor = cs.onError) else ButtonDefaults.buttonColors(),
+            ) { Text(stringResource(if (bad) R.string.banner_rejected_btn else R.string.banner_none_btn)) }
+        }
     }
 }
 
@@ -330,7 +364,7 @@ private fun TxLine(e: Engines, ink: Color, modifier: Modifier) {
 private fun ServerLine(s: Server, ink: Color) {
     val cs = MaterialTheme.colorScheme
     val (icon, tint, text) = when (s.kind) {
-        ServerKind.Unset -> Triple(Icons.Rounded.Warning, MaterialTheme.extended.warning, stringResource(R.string.sv_unset))
+        ServerKind.Unset -> Triple(Icons.Rounded.PhoneAndroid, cs.onSurfaceVariant, stringResource(R.string.sv_unset)) // chosen on purpose: no warning
         ServerKind.Ok -> Triple(Icons.Rounded.CloudDone, MaterialTheme.extended.success, stringResource(R.string.sv_ok))
         ServerKind.Pending -> Triple(Icons.Rounded.Schedule, cs.onSurfaceVariant, pluralStringResource(R.plurals.pending, s.n, s.n))
         ServerKind.Offline -> Triple(Icons.Rounded.CloudOff, MaterialTheme.extended.warning, stringResource(R.string.sv_offline, pluralStringResource(R.plurals.pending, s.n, s.n)))
