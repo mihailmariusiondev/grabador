@@ -52,7 +52,7 @@ class SetupTest {
     }
 
     @Test fun configIsParsedAndNeverWipesWorkingKeys() {
-        val k = parseKeys("""{"cf":"acct1:cftok","groq":["ga"],"cf_cap_usd":5,"retx_daily":150}""")!! // an old receiver still sends the cap and Groq keys: ignored
+        val k = parseKeys("""{"cf":"acct1:cftok","groq":["ga"],"cf_cap_usd":5,"retx_daily":150}""")!! // unknown fields are ignored
         assertEquals(listOf(CfKey("acct1", "cftok")), k.cf); assertEquals(150, k.retxDaily)
         assertNull(parseKeys("not json")); assertNull(parseKeys("[1]"))
         val half = parseKeys("""{"cf":"broken","retx_daily":-5}""")!!
@@ -65,17 +65,18 @@ class SetupTest {
         assertEquals(listOf(CfKey("acct1", "cftok")), p.cfKeys); assertEquals(150, p.retxDaily)
         Setup.apply(p, Keys(listOf(CfKey("a2", "t2")))) // a rotated set replaces the old one
         assertEquals(listOf(CfKey("a2", "t2")), p.cfKeys); assertEquals(emptyList<String>(), p.geminiKeys) // a receiver without a Gemini key: none
-        val g = parseKeys("""{"cf":"acct1:cftok","gemini":" gk1 "}""")!!
-        assertEquals(listOf("gk1"), g.gemini) // a 1.8 receiver's single string is a list of one
+        val g = parseKeys("""{"cf":"acct1:cftok","gemini_keys":[" gk1 "]}""")!!
+        assertEquals(listOf("gk1"), g.gemini)
+        assertTrue(parseKeys("""{"gemini":"single"}""")!!.gemini.isEmpty()) // only the list is read
         Setup.apply(p, g); assertEquals(listOf("gk1"), p.geminiKeys)
         Setup.apply(p, k); assertEquals(listOf("gk1"), p.geminiKeys) // an answer without the field never wipes a working key
-        val only = parseKeys("""{"gemini":"g5","gemini_keys":["g5"],"retx_daily":300}""")!! // a receiver with Gemini only: no cf field
+        val only = parseKeys("""{"gemini_keys":["g5"],"retx_daily":300}""")!! // a receiver with Gemini only: no cf field
         assertTrue(only.cf.isEmpty()); assertEquals(listOf("g5"), only.gemini)
         Setup.apply(p, only); assertEquals(listOf("g5"), p.geminiKeys); assertEquals(listOf(CfKey("acct1", "cftok")), p.cfKeys); assertEquals(300, p.retxDaily) // stored Workers AI keys stay
-        val m = parseKeys("""{"cf":"acct1:cftok","gemini":"g1","gemini_keys":[" g1 ","g2",""]}""")!! // a 1.9 receiver: the list wins, blanks dropped
+        val m = parseKeys("""{"cf":"acct1:cftok","gemini_keys":[" g1 ","g2",""]}""")!! // blanks dropped
         assertEquals(listOf("g1", "g2"), m.gemini)
         Setup.apply(p, m); assertEquals(listOf("g1", "g2"), p.geminiKeys)
-        c.getSharedPreferences("grabador", Context.MODE_PRIVATE).edit().putString("gemini", "old-single-key").apply() // what 1.8.0 stored: one line
+        c.getSharedPreferences("grabador", Context.MODE_PRIVATE).edit().putString("gemini", "old-single-key").apply() // what an update finds on a phone: one line, now read as the server's
         assertEquals(listOf("old-single-key"), p.geminiKeys)
     }
 

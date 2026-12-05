@@ -8,4 +8,3 @@ GRABADOR_BIND=127.0.0.1:8080
 
 # Optional: ${XDG_CONFIG_HOME:-~/.config}/grabador/config, KEY=VALUE lines naming the environment variables that hold your keys.
 # TRANSCRIBE_GEMINI_KEYS=GEMINI_KEY_1,GEMINI_KEY_2
-# TRANSCRIBE_GROQ_KEYS=GROQ_KEY_1

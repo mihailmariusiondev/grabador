@@ -1,0 +1,84 @@
+package app.grabador
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.Base64
+
+// The transcription keys the person manages in Settings, and the link that moves them (with the server) to another phone.
+
+// Loose on purpose: a typo is caught, a new key length is not refused. Gemini keys start with AIza and run to ~39 characters; a Cloudflare account id is 32 hex.
+private val GEMINI_KEY = Regex("AIza[0-9A-Za-z_-]{20,60}")
+private val CF_ACCOUNT = Regex("[0-9a-fA-F]{32}")
+private val CF_TOKEN = Regex("[0-9A-Za-z_-]{20,120}")
+
+fun validGemini(key: String) = GEMINI_KEY.matches(key)
+fun validCf(account: String, token: String) = CF_ACCOUNT.matches(account) && CF_TOKEN.matches(token)
+
+/** `AIza…x3Fq`: enough to tell two keys apart, never enough to use one. */
+fun mask(key: String) = if (key.length > 8) key.take(4) + "…" + key.takeLast(4) else "…"
+
+/** Manual keys first (the person's own), then the server's when [useServer]; the same key twice counts once. */
+fun <T> mergeKeys(manual: List<T>, server: List<T>, useServer: Boolean): List<T> = (manual + if (useServer) server else emptyList()).distinct()
+
+/** What the ledger knows about one key, for its row in Settings. */
+sealed interface KeyStatus {
+    data object Untested : KeyStatus
+    data object Works : KeyStatus
+    /** Out of quota (or waiting after a 429) until this epoch ms. */
+    class Cooling(val untilMs: Long) : KeyStatus
+    /** Refused by the provider (401/403/invalid): tried again after the next provider day. */
+    data object Refused : KeyStatus
+}
+
+fun geminiStatus(l: Ledger, key: String, now: Long = System.currentTimeMillis()): KeyStatus {
+    val k = CfKey("gemini", key)
+    return when {
+        l.refusedUntil(k) > now -> KeyStatus.Refused
+        l.coolUntil(k) > now -> KeyStatus.Cooling(l.coolUntil(k))
+        l.worked(k) -> KeyStatus.Works
+        else -> KeyStatus.Untested
+    }
+}
+
+fun cloudflareStatus(l: Ledger, k: CfKey, now: Long = System.currentTimeMillis()): KeyStatus = when {
+    l.bad(k) -> KeyStatus.Refused
+    l.blocked(k.account) || l.used(k.account) >= CF_BUDGET -> KeyStatus.Cooling(now + untilNextUtcDay(now))
+    l.worked(k) -> KeyStatus.Works
+    else -> KeyStatus.Untested
+}
+
+/** What a configuration link carries. [toString] hides the secrets: this object may end up in a log line. */
+class SharedConfig(val server: BackupConfig?, val gemini: List<String>, val cf: List<CfKey>) {
+    override fun toString() = "SharedConfig(server=${server != null}, gemini=${gemini.size}, cf=${cf.size})"
+}
+
+/** `grabador://config#<base64url of {"v":1,"server":{"url","token"},"gemini":[..],"cf":[{"account","token"}]}>`: the secrets sit in the fragment, which no server ever receives. */
+object ConfigLink {
+    private const val VERSION = 1
+    private const val MAX_CHARS = 16_000
+
+    fun encode(c: SharedConfig): String {
+        val o = JSONObject().put("v", VERSION)
+        c.server?.let { o.put("server", JSONObject().put("url", it.url).put("token", it.token)) }
+        o.put("gemini", JSONArray(c.gemini))
+        o.put("cf", JSONArray(c.cf.map { JSONObject().put("account", it.account).put("token", it.token) }))
+        return "grabador://config#" + Base64.getUrlEncoder().withoutPadding().encodeToString(o.toString().toByteArray())
+    }
+
+    /** The link's fragment (or the whole link); null for anything that is not a complete, valid version-1 configuration: nothing is half applied. */
+    fun decode(link: String?): SharedConfig? = runCatching {
+        val data = link!!.substringAfter('#')
+        if (data.length > MAX_CHARS) return null
+        val o = JSONObject(String(Base64.getUrlDecoder().decode(data)))
+        if (o.getInt("v") != VERSION) return null
+        val server = o.optJSONObject("server")?.let { backupConfig(it.getString("url"), it.getString("token")) ?: return null }
+        val gemini = o.optJSONArray("gemini").strings().map { it.trim() }
+        val cf = o.optJSONArray("cf").objects().map { CfKey(it.getString("account").trim(), it.getString("token").trim()) }
+        if (!gemini.all(::validGemini) || !cf.all { validCf(it.account, it.token) }) return null
+        if (server == null && gemini.isEmpty() && cf.isEmpty()) return null
+        SharedConfig(server, gemini.distinct(), cf.distinct())
+    }.getOrNull()
+
+    private fun JSONArray?.strings() = (0 until (this?.length() ?: 0)).map { this!!.getString(it) }
+    private fun JSONArray?.objects() = (0 until (this?.length() ?: 0)).map { this!!.getJSONObject(it) }
+}

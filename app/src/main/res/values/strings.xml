@@ -11,8 +11,6 @@
     <string name="save_failed">No se pudo guardar la última grabación. El audio sigue en el móvil y se reintenta solo.</string>
     <string name="need_accessibility">Activa el servicio de accesibilidad de Grabador para grabar</string>
     <string name="need_mic">Falta el permiso de micrófono: ábrelo en la app</string>
-    <string name="probing">Probando fuentes de audio</string>
-    <string name="probe_stop_first">Para la grabación antes de probar las fuentes de audio</string>
     <string name="alert_channel">Avisos</string>
     <string name="alert_title">Las llamadas NO se están grabando</string>
     <string name="alert_body">Android apagó la accesibilidad de Grabador. Toca para volver a activarla.</string>
@@ -31,12 +29,12 @@
     <string name="fix_auto_btn">Activar</string>
 
     <!-- home: server line -->
-    <string name="sv_unset">Copia de seguridad desactivada</string>
-    <string name="sv_token">Copia parada: el servidor rechaza el token</string>
-    <string name="sv_ok">Copia de seguridad al día</string>
-    <string name="sv_offline">Copia: sin conexión · %1$s</string>
-    <string name="sv_failed">Copia: %1$d sin subir</string>
-    <string name="sv_stale">Copia atrasada más de un día · %1$s</string>
+    <string name="sv_unset">Servidor sin configurar</string>
+    <string name="sv_token">Servidor parado: rechaza la contraseña</string>
+    <string name="sv_ok">Servidor al día</string>
+    <string name="sv_offline">Servidor: sin conexión · %1$s</string>
+    <string name="sv_failed">Servidor: %1$d sin subir</string>
+    <string name="sv_stale">Servidor atrasado más de un día · %1$s</string>
     <string name="sv_unreachable">El servidor no responde · %1$s</string>
     <string name="low_space">Quedan %1$s GB libres: libera espacio antes de grabar o la grabación se cortará</string>
     <plurals name="pending">
@@ -92,13 +90,13 @@
     <string name="tx_waiting">Transcripción pendiente</string>
     <string name="tx_offline">Transcripción pendiente: sin conexión</string>
     <string name="tx_quota">Transcripción pendiente: cuota del día agotada</string>
-    <string name="tx_key">Sin clave de transcripción válida</string>
+    <string name="tx_key">Sin claves de transcripción: añádelas en Ajustes</string>
     <string name="tx_failed">No se pudo transcribir: se reintenta</string>
-    <string name="tx_waiting_help">Se transcribe sola en cuanto haya conexión y Gemini responda.</string>
+    <string name="tx_waiting_help">Se transcribe sola en cuanto haya conexión y %1$s responda.</string>
     <string name="tx_offline_help">Se reintenta sola cuando vuelva la conexión.</string>
-    <string name="tx_quota_help">Se reintenta sola esta noche, cuando Cloudflare renueve la cuota gratuita.</string>
-    <string name="tx_key_help">Hace falta cargar una clave de Cloudflare desde el ordenador.</string>
-    <string name="tx_failed_help">Cloudflare dio un error. Se reintenta sola en unos minutos.</string>
+    <string name="tx_quota_help">Se reintenta sola cuando se renueve la cuota gratuita de %1$s.</string>
+    <string name="tx_key_help">Añade una clave de Gemini o de Cloudflare en Ajustes, Transcripción.</string>
+    <string name="tx_failed_help">%1$s dio un error. Se reintenta sola en unos minutos.</string>
 
     <!-- detail -->
     <string name="whisper_flag">Transcrito con Whisper: puede tener frases inventadas</string>
@@ -170,7 +168,7 @@
     <string name="s_calllog">Poner el número en el nombre</string>
     <string name="s_storage">Recuperar grabaciones si reinstalas</string>
     <string name="s_notif">Notificaciones</string>
-    <string name="s_autostart">Inicio automático (Xiaomi): activar Grabador</string>
+    <string name="s_autostart">Inicio automático (si tu móvil lo tiene)</string>
     <string name="s_battery">Batería sin restricciones</string>
     <string name="restricted_help">Si Android responde «ajuste restringido» al activar la accesibilidad: Ajustes de la app, menú ⋮, Permitir ajustes restringidos. Solo hace falta una vez por instalación.</string>
     <string name="app_settings">Ajustes de la app</string>
@@ -182,23 +180,69 @@
     <string name="b_calls">Solo en llamadas</string>
     <string name="b_hidden">Oculta</string>
 
-    <string name="server">Copia de seguridad (servidor)</string>
+    <string name="server">Servidor</string>
     <string name="server_on">Servidor configurado: %1$s</string>
-    <string name="server_off">Desactivada. Las grabaciones se guardan en este dispositivo.</string>
-    <string name="backup_edit">Configurar copia</string>
-    <string name="backup_help">Usa la dirección HTTPS de tu receptor y su token. Al guardar, se copiarán el audio y los textos pendientes a ese servidor.</string>
-    <string name="backup_address">Dirección HTTPS</string>
-    <string name="backup_token">Token del receptor</string>
-    <string name="backup_save">Guardar</string>
-    <string name="backup_disable">Desactivar copia</string>
+    <string name="server_off">Sin servidor. Las grabaciones se guardan en este dispositivo.</string>
+    <string name="server_help">Un receptor tuyo (HTTPS) guarda copia del audio y los textos, y puede darte las claves de transcripción.</string>
+    <string name="server_address">Dirección (HTTPS)</string>
+    <string name="server_password">Contraseña</string>
+    <string name="server_password_kept">Sin cambios</string>
+    <string name="server_test">Probar conexión</string>
+    <string name="server_remove">Quitar servidor</string>
+    <string name="server_testing">Probando…</string>
+    <string name="server_res_ok">✅ Conectado. Servidor guardado.</string>
+    <string name="server_res_offline">❌ Sin conexión con el servidor</string>
+    <string name="server_res_denied">❌ Contraseña incorrecta</string>
+    <string name="server_res_not_receiver">❌ Esa dirección no es un receptor de Grabador</string>
+    <string name="server_res_invalid">❌ Dirección HTTPS o contraseña no válidas</string>
+
+    <string name="tx_title">Transcripción</string>
+    <string name="tx_server_keys">Usar las claves del servidor</string>
+    <string name="tx_gemini_title">Gemini</string>
+    <string name="tx_cf_title">Cloudflare (plan B)</string>
+    <string name="tx_add">Añadir clave</string>
+    <string name="tx_add_cf">Añadir cuenta</string>
+    <string name="tx_remove">Quitar</string>
+    <string name="tx_remove_body">La clave se borra de este móvil y no se puede volver a ver. Guárdala antes si no la tienes en otro sitio.</string>
+    <string name="tx_from_server">del servidor</string>
+    <string name="tx_none">Ninguna</string>
+    <string name="key_works">funciona</string>
+    <string name="key_cooling">cupo agotado hasta %1$s</string>
+    <string name="key_refused">rechazada, se reintenta mañana</string>
+    <string name="key_untested">sin probar</string>
+    <string name="key_gemini_label">Clave de Gemini</string>
+    <string name="key_gemini_hint">Una clave de Gemini empieza por AIza y tiene unos 39 caracteres.</string>
+    <string name="key_cf_account">ID de cuenta de Cloudflare</string>
+    <string name="key_cf_token">Token de Workers AI</string>
+    <string name="key_cf_hint">El ID de cuenta son 32 caracteres hexadecimales (0-9, a-f). El token tiene unos 40.</string>
+    <string name="key_save">Guardar</string>
+
+    <string name="cfg_title">Configuración</string>
+    <string name="cfg_help">Un enlace con tu servidor y tus claves para dejar otro móvil listo, o para restaurar tras reinstalar.</string>
+    <string name="cfg_share">Compartir configuración</string>
+    <string name="cfg_share_keys">Incluir las claves de transcripción</string>
+    <string name="cfg_warning">El enlace contiene contraseñas: quien lo abra podrá usar tu servidor y tus claves. Envíatelo solo a ti o a alguien de confianza y bórralo del chat después.</string>
+    <string name="cfg_share_go">Compartir</string>
+    <string name="cfg_share_text">Configuración de Grabador. Ábrelo en un móvil con Grabador instalado:\n%1$s</string>
+    <string name="cfg_import_title">¿Guardar esta configuración?</string>
+    <string name="cfg_import_server">Servidor: %1$s</string>
+    <string name="cfg_import_replaces">Sustituye al servidor actual (%1$s). Guarda solo si el enlace es tuyo.</string>
+    <string name="cfg_import_gemini">Claves de Gemini: %1$d</string>
+    <string name="cfg_import_cf">Cuentas de Cloudflare: %1$d</string>
+    <string name="cfg_import_note">Se suma a lo que ya tienes: no se borra nada.</string>
+    <string name="cfg_import_bad">Enlace de configuración no válido</string>
+    <string name="cfg_saved">Configuración guardada</string>
+
+    <plurals name="tx_line_gemini">
+        <item quantity="one">Transcripción: Gemini (%d clave)</item>
+        <item quantity="other">Transcripción: Gemini (%d claves)</item>
+    </plurals>
+    <string name="tx_line_cf">Transcripción: solo Cloudflare</string>
+    <string name="tx_line_plus_cf">%1$s + Cloudflare</string>
+    <string name="tx_line_none">Sin claves de transcripción: añádelas en Ajustes</string>
 
     <string name="diag_title">Diagnóstico</string>
     <string name="diag_none">Nada pendiente de subir</string>
     <string name="diag_more">y %1$d más</string>
 
-    <string name="probe_title">Probar fuentes de audio</string>
-    <string name="probe_help">Haz una llamada, pon el altavoz o no, y pulsa Probar durante la llamada. Dura unos 40 s; si Grabador está grabando la llamada, pulsa Parar antes.</string>
-    <string name="probe_btn">Probar</string>
-    <string name="probe_running">Probando… (unos 40 s)</string>
-    <string name="probe_share">Compartir resultados</string>
 </resources>

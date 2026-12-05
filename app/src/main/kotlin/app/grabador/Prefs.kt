@@ -23,6 +23,7 @@ class Prefs(private val c: Context) {
     val backup: BackupConfig?
         get() = sp.all.let { backupConfig(it["url"] as? String, it["token"] as? String) }
 
+    /** Changing or removing the server drops only what the old one handed out; the keys typed in the app stay. */
     fun configureBackup(value: BackupConfig?) = synchronized(BACKUP_LOCK) {
         if (value != backup || value == null) {
             sp.edit().putString("url", value?.url).putString("token", value?.token)
@@ -39,18 +40,41 @@ class Prefs(private val c: Context) {
 
     private companion object { val BACKUP_LOCK = Any() }
 
-    /** Workers AI keys, tried in this order. They come from the receiver's /config ([Setup]); never in the APK or the repo. */
-    var cfKeys: List<CfKey>
-        get() = sp.getString("cf", "")!!.lines().mapNotNull { l -> l.split(' ').takeIf { it.size == 2 }?.let { CfKey(it[0], it[1]) } }
-        set(v) = sp.edit().putString("cf", v.joinToString("\n") { "${it.account} ${it.token}" }).apply()
+    /** Keys the receiver handed out (its /config, [Setup]); they live and die with the server. Never in the APK or the repo. */
+    var serverCf: List<CfKey>
+        get() = parseCf(sp.getString("cf", ""))
+        set(v) = sp.edit().putString("cf", cfLines(v)).apply()
+    /** Stored one per line. */
+    var serverGemini: List<String>
+        get() = lines(sp.getString("gemini", ""))
+        set(v) = sp.edit().putString("gemini", v.joinToString("\n") { it.trim() }).apply()
+    /** Keys typed in the app or imported from a configuration link: no server refresh ever touches them. */
+    var manualCf: List<CfKey>
+        get() = parseCf(sp.getString("mcf", ""))
+        set(v) = sp.edit().putString("mcf", cfLines(v)).apply()
+    var manualGemini: List<String>
+        get() = lines(sp.getString("mgemini", ""))
+        set(v) = sp.edit().putString("mgemini", v.joinToString("\n") { it.trim() }).apply()
+    /** "Usar las claves del servidor": on until the person turns it off. */
+    var useServerKeys: Boolean
+        get() = sp.getBoolean("server_keys", true)
+        set(v) = sp.edit().putBoolean("server_keys", v).apply()
+    /** Gemini API keys the transcriber rotates over (the first engine) and the Workers AI accounts tried after them: manual ones first, then the server's, no repeats. */
+    val geminiKeys: List<String> get() = mergeKeys(manualGemini, serverGemini, useServerKeys)
+    val cfKeys: List<CfKey> get() = mergeKeys(manualCf, serverCf, useServerKeys)
     /** Gemini requests a day this phone may spend re-transcribing old texts: the receiver divides the quota among the phones it sees ([RETX_DAILY] until it says). */
     var retxDaily: Int
         get() = sp.getInt("retx_daily", RETX_DAILY)
         set(v) = sp.edit().putInt("retx_daily", v).apply()
-    /** Gemini API keys (rotation), the first transcription engine. From the receiver's /config; stored one per line (a single key of 1.8 reads as a list of one). */
-    var geminiKeys: List<String>
-        get() = sp.getString("gemini", "")!!.lines().map { it.trim() }.filter { it.isNotEmpty() }
-        set(v) = sp.edit().putString("gemini", v.joinToString("\n") { it.trim() }).apply()
+    /** What a configuration link carries, added to what the phone has: a server replaces the current one, keys are added, nothing is wiped. */
+    fun merge(c: SharedConfig) {
+        c.server?.let(::configureBackup)
+        manualGemini = (manualGemini + c.gemini).distinct()
+        manualCf = (manualCf + c.cf).distinct()
+    }
+    private fun lines(s: String?) = s.orEmpty().lines().map { it.trim() }.filter { it.isNotEmpty() }
+    private fun parseCf(s: String?) = s.orEmpty().lines().mapNotNull { l -> l.split(' ').takeIf { it.size == 2 }?.let { CfKey(it[0], it[1]) } }
+    private fun cfLines(v: List<CfKey>) = v.joinToString("\n") { "${it.account} ${it.token}" }
     /**
      * Two phones of one model get two folders on the server. 6 hex of sha256(ANDROID_ID): Android makes that value per app-signing key, user and
      * device, so it survives an uninstall and the reinstalled phone finds its own server folder again (a factory reset changes it).

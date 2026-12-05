@@ -104,6 +104,12 @@ class Ledger(private val sp: SharedPreferences,
     /** Epoch ms until which a Gemini key waits after a 429 (0 = free); kept on disk so a restart respects it. */
     @Synchronized fun coolUntil(k: CfKey) = sp.getLong("cool:${k.token.hashCode()}", 0)
     @Synchronized fun cool(k: CfKey, untilMs: Long) { sp.edit().putLong("cool:${k.token.hashCode()}", untilMs).apply() }
+    /** The key answered a request once: "funciona" in Settings. Kept for good, a later refusal or cooldown outranks it. */
+    @Synchronized fun worked(k: CfKey) = sp.getBoolean("ok:${k.token.hashCode()}", false)
+    @Synchronized fun markWorked(k: CfKey) { if (!worked(k)) sp.edit().putBoolean("ok:${k.token.hashCode()}", true).apply() }
+    /** Epoch ms until which a Gemini key is refused (401/403/invalid), 0 = not: told apart from a daily quota, which also cools it. */
+    @Synchronized fun refusedUntil(k: CfKey) = sp.getLong("refused:${k.token.hashCode()}", 0)
+    @Synchronized fun refuse(k: CfKey, untilMs: Long) { sp.edit().putLong("refused:${k.token.hashCode()}", untilMs).putLong("cool:${k.token.hashCode()}", untilMs).apply() }
     /** Epoch ms at which the caller may send its next request to [k] and reserves the one [gapMs] after it: one clock for every call and re-transcription, kept on disk. */
     @Synchronized fun nextSlot(k: CfKey) = sp.getLong("next:${k.token.hashCode()}", 0)
     @Synchronized fun slot(k: CfKey, gapMs: Long): Long {
@@ -193,7 +199,7 @@ class Whisper(private val keys: List<CfKey>, private val ledger: Ledger, private
                     shiftStamps(tidy(g.text.trim()), p.startS).also { if (it.isBlank() && !fallback && keepOld && p.seconds > 90) lost(); store[key] = it }
                 }
                 Gem.Empty -> { say("gemini empty, ${if (fallback) "whisper" else "kept empty"}"); nothing() }
-                is Gem.Out -> { say("gemini out until=${g.untilMs}, ${if (fallback) "whisper" else "stop"}"); if (fallback) chain() else throw TxFail(if (g.untilMs > 0) TxFail.QUOTA else TxFail.KEY, "Gemini out", g.untilMs.takeIf { it > 0 }?.minus(System.currentTimeMillis())) }
+                is Gem.Out -> { say("gemini out until=${g.untilMs}, ${if (fallback) "whisper" else "stop"}"); if (fallback && (keys.isNotEmpty() || g.untilMs == 0L)) chain() else throw TxFail(if (g.untilMs > 0) TxFail.QUOTA else TxFail.KEY, "Gemini out", g.untilMs.takeIf { it > 0 }?.minus(System.currentTimeMillis())) }
                 is Gem.Later -> { // the reason without its tail: "line repeated: <text>" carries words of the call
                     val whisper = fallback && System.currentTimeMillis() - first >= giveUpMs
                     say("gemini later (${g.why.substringBefore(':')}), ${if (whisper) "whisper" else "retry later"}")
@@ -249,6 +255,7 @@ class Whisper(private val keys: List<CfKey>, private val ledger: Ledger, private
             val codes = (0 until errors.length()).map { errors.optJSONObject(it)?.optInt("code") }
             if (code == 200 && o?.optBoolean("success") == true) {
                 val r = o.getJSONObject("result")
+                ledger.markWorked(k)
                 r.optJSONObject("usage")?.optDouble("neurons")?.takeIf { it.isFinite() && it >= 0 }?.let { ledger.add(k.account, it - estimate) }
                 if (!r.has("text")) throw TxFail(TxFail.ERROR, "answer without text") // silence is "text":"", a missing field is a broken answer
                 val text = r.getString("text")

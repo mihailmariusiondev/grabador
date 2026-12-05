@@ -162,6 +162,7 @@ class Gemini(keys: List<String>, private val ledger: Ledger, private val api: St
                 val (code, body, header) = try { post(k, b64) } catch (e: IOException) { why = e.toString(); onProblem(why); break@turn }
                 when {
                     code == 200 -> {
+                        ledger.markWorked(k)
                         val r = parseGemini(body)
                         why = geminiProblem(r.text, r.finish, seconds) ?: return Gem.Text(r.text)
                         bad = true
@@ -170,7 +171,7 @@ class Gemini(keys: List<String>, private val ledger: Ledger, private val api: St
                         break@turn
                     }
                     code == 429 -> { cool(k, body, header); why = "HTTP 429"; onProblem(why); if (++limited % ks.size == 0) break@turn } // another key now; every key limited once: next wait
-                    code == 401 || code == 403 || (code == 400 && "API_KEY_INVALID" in body) -> { ledger.cool(k, nextPacificMidnightMs(System.currentTimeMillis())); onProblem("HTTP $code") } // not retried today: 403 can be a project or billing state
+                    code == 401 || code == 403 || (code == 400 && "API_KEY_INVALID" in body) -> { ledger.refuse(k, nextPacificMidnightMs(System.currentTimeMillis())); onProblem("HTTP $code") } // not retried today: 403 can be a project or billing state
                     else -> { why = "HTTP $code"; onProblem("HTTP $code ${body.take(200)}"); break@turn }
                 }
             }

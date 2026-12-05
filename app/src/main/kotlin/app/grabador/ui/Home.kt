@@ -102,6 +102,7 @@ class HomeState(
     val error: Int? = null,
     val fix: Fix? = null,
     val server: Server = Server(ServerKind.Ok),
+    val engines: Engines = Engines(1),
     val online: Boolean = true,
     val items: List<Item> = emptyList(),
     /** What is typed in the search field; [results] null = not searching. */
@@ -150,7 +151,7 @@ fun HomeScreen(s: HomeState, a: HomeActions, today: LocalDate = LocalDate.now())
         }
         // One recording at a time: the top is either the idle panel or the live one, never both, never a start option while recording.
         if (s.live == null) item { IdlePanel(s, a) }
-        if (s.live == null) item { StatusCard(s.fix, s.server, s.freeBytes, a.fix) }
+        if (s.live == null) item { StatusCard(s.fix, s.server, s.engines, s.freeBytes, a.fix) }
 
         if (s.items.isEmpty()) item {
             EmptyState(Icons.Rounded.Mic, stringResource(R.string.empty_title), stringResource(R.string.empty_body), Modifier.padding(top = 48.dp))
@@ -265,7 +266,7 @@ private fun SearchField(query: String, onChange: (String) -> Unit) {
 }
 
 @Composable
-private fun StatusCard(fix: Fix?, server: Server, freeBytes: Long, onFix: (Fix) -> Unit) {
+private fun StatusCard(fix: Fix?, server: Server, engines: Engines, freeBytes: Long, onFix: (Fix) -> Unit) {
     val cs = MaterialTheme.colorScheme
     val lowSpace = freeBytes < LOW_SPACE
     val ok = fix == null && !server.red && !lowSpace
@@ -304,7 +305,24 @@ private fun StatusCard(fix: Fix?, server: Server, freeBytes: Long, onFix: (Fix) 
                 }
             }
             ServerLine(server, ink)
+            TxLine(engines, ink, Modifier.padding(top = 8.dp))
         }
+    }
+}
+
+/** Which engines will transcribe: no keys is the one state that needs the person. */
+@Composable
+private fun TxLine(e: Engines, ink: Color, modifier: Modifier) {
+    val none = e.gemini == 0 && e.cf == 0
+    val text = when {
+        none -> stringResource(R.string.tx_line_none)
+        e.gemini == 0 -> stringResource(R.string.tx_line_cf)
+        e.cf == 0 -> pluralStringResource(R.plurals.tx_line_gemini, e.gemini, e.gemini)
+        else -> stringResource(R.string.tx_line_plus_cf, pluralStringResource(R.plurals.tx_line_gemini, e.gemini, e.gemini))
+    }
+    Row(modifier.semantics { liveRegion = LiveRegionMode.Polite }, verticalAlignment = Alignment.CenterVertically) {
+        Icon(if (none) Icons.Rounded.Warning else Icons.AutoMirrored.Rounded.Notes, null, Modifier.size(20.dp), if (none) MaterialTheme.extended.warning else MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(text, Modifier.padding(start = 12.dp), style = MaterialTheme.typography.bodyMedium, color = ink)
     }
 }
 

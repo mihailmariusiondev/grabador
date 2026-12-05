@@ -286,6 +286,22 @@ class GeminiTest {
         assertEquals(0L, l2.coolUntil(CfKey("gemini", "gk"))); assertEquals(3, seen.count(isGemini))
     }
 
+    @Test fun aRefusedGeminiKeyWithoutCloudflareIsAQuotaWaitNotAMissingKeyAndShowsAsRefused() {
+        val l = ledger()
+        val api = fake { r -> if (isGemini(r)) 403 to """{"error":{"code":403}}""" else cfOk("cf") }
+        val w = Whisper(emptyList(), l, 10_000.0, "$api/client/v4", gemini = gem(api, l))
+        val e = failure { recording(w, 1) }!!
+        assertEquals(TxFail.QUOTA, e.kind); assertTrue(e.retryMs!! > 60 * 60_000) // Gemini's next day, not "no keys"
+        assertEquals(KeyStatus.Refused, geminiStatus(l, "gk")) // and not a daily quota, though both cool the key
+        assertTrue(seen.none { !isGemini(it) })
+        seen.clear(); server?.close()
+        val ok = fake { reply("[00:00] hola") }
+        val l2 = ledger()
+        assertEquals(KeyStatus.Untested, geminiStatus(l2, "gk"))
+        recording(whisper(ok, gem(ok, l2), l2), 1)
+        assertEquals(KeyStatus.Works, geminiStatus(l2, "gk"))
+    }
+
     @Test fun silenceIsEmptyOnlyWhenWorkersAiAgreesForNewCallsAndGeminisAnswerForRedos() {
         val api = fake { r -> if (isGemini(r)) reply("") else cfOk("") }
         val w = whisper(api, gem(api, ledger()))

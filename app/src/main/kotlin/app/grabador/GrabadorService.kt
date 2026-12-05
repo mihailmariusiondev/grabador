@@ -158,28 +158,6 @@ class GrabadorService : AccessibilityService() {
     /** The big Grabar button: always a manual recording, never a toggle. */
     fun userStart() = act(brain.userStart())
 
-    /**
-     * Settings, Probar fuentes de audio: diagnostics on a worker thread, from this service's context (that is what lets it capture in the background).
-     * Returns the string resource of why it did not start, null when it did. One mic user at a time: refused while a recording runs.
-     */
-    fun startProbe(): Int? {
-        if (Probe.running) return null
-        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return R.string.need_mic
-        if (live != null || recorder != null || brain.id != null) return R.string.probe_stop_first // brain.id covers a recording still waiting for its foreground answer
-        Probe.running = true
-        // best effort: the app is on screen while it runs, so a refusal still lets the capture work
-        runCatching { startForeground(NOTIF_ID, notification(null, R.string.probing), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE) }.onFailure { Log.w(TAG, "probe foreground refused", it) }
-        val call = callState
-        Thread {
-            runCatching { Probe.run(this, call) }.onFailure { Log.e(TAG, "probe failed", it) }
-            mainHandler.post { // not `handler`: onDestroy clears it, which would leave Probar disabled for good
-                Probe.running = false
-                if (live == null) runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
-            }
-        }.start()
-        return null
-    }
-
     /** Parar for recording [id] only: a tap or notification action meant for an earlier recording does nothing. */
     fun userStop(id: String) = act(brain.userStop(id))
 
@@ -368,14 +346,13 @@ class GrabadorService : AccessibilityService() {
         return null
     }
 
-    /** [id] null = no Parar action (the probe). */
-    private fun notification(id: String?, title: Int = R.string.recording): Notification {
-        val stop = id?.let { stopAction(this, it) }
+    private fun notification(id: String): Notification {
+        val stop = stopAction(this, id)
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         return Notification.Builder(this, CHANNEL)
-            .setSmallIcon(R.drawable.ic_rec).setContentTitle(getString(title)).setOngoing(true)
+            .setSmallIcon(R.drawable.ic_rec).setContentTitle(getString(R.string.recording)).setOngoing(true)
             .setContentIntent(open)
-            .apply { if (stop != null) addAction(Notification.Action.Builder(Icon.createWithResource(this@GrabadorService, R.drawable.ic_rec), getString(R.string.stop), stop).build()) }
+            .addAction(Notification.Action.Builder(Icon.createWithResource(this@GrabadorService, R.drawable.ic_rec), getString(R.string.stop), stop).build())
             .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
             .build()
     }

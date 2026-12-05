@@ -17,7 +17,8 @@ import app.grabador.ui.ServerKind
 import app.grabador.ui.SettingsActions
 import app.grabador.ui.SettingsScreen
 import app.grabador.ui.SettingsState
-import app.grabador.ui.ProbeUi
+import app.grabador.KeyStatus
+import app.grabador.ui.KeyRow
 import androidx.compose.ui.test.performScrollToNode
 import app.grabador.ui.Up
 import com.github.takahirom.roborazzi.captureRoboImage
@@ -245,30 +246,21 @@ class Shots {
 
 
 
-    @Test @Config(qualifiers = "w360dp-h1700dp-port-xxhdpi") fun settingsTall() = shot("settings-tall", content = { SettingsScreen(settings(), SettingsActions()) })
+    @Test @Config(qualifiers = "w360dp-h2600dp-port-xxhdpi") fun settingsTall() = shot("settings-tall", content = { SettingsScreen(settings(), SettingsActions()) })
 
     @Test @Config(qualifiers = "w360dp-h2300dp-port-xxhdpi") fun settingsBigFont() = shot("font-scale-1.3-settings", fontScale = 1.3f, content = { SettingsScreen(settings(), SettingsActions()) })
 
-    private fun settings(probe: ProbeUi = ProbeUi()) = SettingsState(
+    private fun settings() = SettingsState(
         accessibility = true, mic = true, phone = true, callLog = false, storage = false, notifications = true, battery = false,
-        auto = true, bubble = "hidden", server = "https://receiver.example.invalid", probe = probe,
+        auto = true, bubble = "hidden", server = "https://receiver.example.invalid",
+        gemini = listOf(
+            KeyRow("AIza…x3Fq", KeyStatus.Works, false), KeyRow("AIza…9kLm", KeyStatus.Cooling(1_800_000_000_000), false),
+            KeyRow("AIza…q1Wz", KeyStatus.Refused, true), KeyRow("AIza…0pOi", KeyStatus.Untested, true),
+        ),
+        cf = listOf(KeyRow("0123…cdef", KeyStatus.Untested, false)),
     )
 
     @Test fun settingsLight() = shot("settings", content = { SettingsScreen(settings(), SettingsActions()) })
 
     @Test fun settingsDark() = shot("dark-settings", dark = true, content = { SettingsScreen(settings(), SettingsActions()) })
-
-    @Test fun settingsProbe() {
-        val lines = listOf(
-            "Estado de llamada activa, altavoz sí",
-            "VOICE_CALL: IllegalArgumentException: Error code -2 when initializing native AudioRecord object.",
-            "VOICE_DOWNLINK: AudioRecord no inicializado", "VOICE_UPLINK: AudioRecord no inicializado",
-            "VOICE_COMMUNICATION: -38.2 dBFS, pico 910, 64000 muestras, silenciada por Android",
-            "VOICE_RECOGNITION: -31.5 dBFS, pico 4200, 64000 muestras", "MIC: -31.7 dBFS, pico 4100, 64000 muestras",
-            app.grabador.Probe.PLAYBACK_NOTE,
-        )
-        rule.setContent { AppTheme(false) { SettingsScreen(settings(ProbeUi(false, lines)), SettingsActions()) } }
-        rule.onNode(androidx.compose.ui.test.hasScrollAction()).performScrollToNode(androidx.compose.ui.test.hasText("Compartir resultados"))
-        rule.onRoot().captureRoboImage(File(out, "settings-probe.png").path)
-    }
 }

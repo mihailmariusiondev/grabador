@@ -35,19 +35,16 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- the configuration link of Settings, Compartir configuración: grabador://config#<data> -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="grabador" android:host="config" />
+            </intent-filter>
         </activity>
 
-
         <receiver android:name=".StopReceiver" android:exported="false" />
-
-        <!-- shares the audio-source probe's zip (files/probe) -->
-        <provider
-            android:name="androidx.core.content.FileProvider"
-            android:authorities="${applicationId}.files"
-            android:exported="false"
-            android:grantUriPermissions="true">
-            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/file_paths" />
-        </provider>
 
         <service
             android:name=".GrabadorService"

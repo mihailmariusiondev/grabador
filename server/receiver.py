@@ -3,7 +3,7 @@
 (files them under <GRABADOR_DIR>/<name>/{audio,texto}; one shared token for every phone; no header = 400) and a bearer token.
 HEAD on the same paths with the sha256 the caller holds in `X-Sha256`: 200 (that sha256 echoed) when the stored file has it, 409 when it has other bytes.
 The stored hash is never revealed: it is the proof GET /texto accepts, so only a caller that already holds the bytes learns anything.
-GET /config (same token) hands a phone its transcription keys (Workers AI when both Cloudflare variables are set; Gemini when set, a 503 only with neither; Gemini fields: `gemini` = the first key as a string for 1.8.0 phones, `gemini_keys` = the list, and `retx_daily` = this phone's share of the day's re-transcription requests; Groq only for phones before 1.9.2, when set), read from the environment at request time.
+GET /config (same token) hands a phone its transcription keys (`cf` = "<account>:<token>" when both Cloudflare variables are set; `gemini_keys` = the list and `retx_daily` = this phone's share of the day's re-transcription requests, when Gemini keys are set; a 503 only with neither engine), read from the environment at request time.
 GET /texto/<name>.txt (same token, same `X-Device`) gives a phone back a transcript it lost in a reinstall, but only to a caller that proves it holds the audio:
 `X-Audio-Sha256` must be the sha256 of the stored audio/<name>.m4a next to it, else 404 (so the shared token alone reads nothing). No listing, no audio download.
 A text may be empty (a silent call) and at most TEXT_MAX; audio is 1 byte to MAX.
@@ -18,7 +18,7 @@ Binds to GRABADOR_BIND (loopback by default; put a private HTTPS reverse proxy i
 published with link(), which fails if the name exists: a stored file is never replaced and nothing is ever deleted.
 The answer body is the sha256 of the file the caller sent (200), or "conflict" (409: other bytes are stored under that name).
 Config: GRABADOR_TOKEN, GRABADOR_BIND, GRABADOR_DIR, all in the process environment; /config reads CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_WORKERS_AI_TOKEN (Workers AI only; never the broad CLOUDFLARE_API_TOKEN) and the
-variables named by TRANSCRIBE_GEMINI_KEYS (environment first, else the KEY=VALUE file ${XDG_CONFIG_HOME:-~/.config}/grabador/config; else just GEMINI_API_KEY; optional: left out of the answer when none) and, the same way, TRANSCRIBE_GROQ_KEYS (optional, old phones only), the keys themselves belong in the environment (for example a systemd EnvironmentFile), never in the config file.
+variables named by TRANSCRIBE_GEMINI_KEYS (environment first, else the KEY=VALUE file ${XDG_CONFIG_HOME:-~/.config}/grabador/config; else just GEMINI_API_KEY; optional: left out of the answer when none); the keys themselves belong in the environment (for example a systemd EnvironmentFile), never in the config file.
 """
 import errno, hashlib, hmac, json, os, re, shutil, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -164,12 +164,9 @@ class H(BaseHTTPRequestHandler):
             return self.get_text()
         acct, tok = os.environ.get("CLOUDFLARE_ACCOUNT_ID"), os.environ.get("CLOUDFLARE_WORKERS_AI_TOKEN")  # the phones get the narrow token only
         out = {"cf": f"{acct}:{tok}"} if acct and tok else {}  # never half of the Cloudflare pair
-        if groq := env_list("TRANSCRIBE_GROQ_KEYS"):  # only phones before 1.9.2 use these; later ones ignore the field
-            out["groq"] = groq
         if gem := gemini_keys():  # first engine of the phones; without it they go straight to Workers AI
-            out["gemini"] = gem[0]  # a string, what 1.8.0 phones read: a list there would be stored as one key
-            out["gemini_keys"] = gem  # 1.9.0 and later rotate over these
-            out["retx_daily"] = retx_daily(len(gem))  # 1.9.2 and later: this phone's share of the day's re-transcription requests
+            out["gemini_keys"] = gem  # the phone rotates over these
+            out["retx_daily"] = retx_daily(len(gem))  # this phone's share of the day's re-transcription requests
         if not ("cf" in out or gem):  # no engine at all
             return self.reply(503, "config unavailable")
         self.reply(200, json.dumps(out), ctype="application/json")

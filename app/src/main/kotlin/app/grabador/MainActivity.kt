@@ -38,6 +38,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -49,7 +50,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import app.grabador.ui.AppTheme
 import app.grabador.ui.Fix
@@ -57,7 +57,10 @@ import app.grabador.ui.HomeActions
 import app.grabador.ui.HomeScreen
 import app.grabador.ui.HomeState
 import app.grabador.ui.Item
-import app.grabador.ui.ProbeUi
+import app.grabador.ui.Engines
+import app.grabador.ui.ImportDialog
+import app.grabador.ui.KeyRow
+import app.grabador.ui.ServerResult
 import app.grabador.ui.SettingsActions
 import app.grabador.ui.SettingsScreen
 import app.grabador.ui.SettingsState
@@ -75,10 +78,19 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
+    /** A grabador://config link waiting for the person's answer; singleTop delivers a second one to [onNewIntent]. */
+    private var link by mutableStateOf<Uri?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        setContent { AppTheme(isSystemInDarkTheme()) { App() } }
+        if (savedInstanceState == null) link = intent?.data // a recreated activity (rotation) must not ask again
+        setContent { AppTheme(isSystemInDarkTheme()) { App(link) { link = null } } }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        intent.data?.let { link = it }
     }
 }
 
@@ -104,7 +116,7 @@ private fun Context.send(i: Intent) = try {
 } catch (_: Exception) {}
 
 @Composable
-private fun App() {
+private fun App(link: Uri?, clearLink: () -> Unit) {
     val ctx = LocalContext.current
     val prefs = remember { Prefs(ctx) }
     var tick by remember { mutableIntStateOf(0) } // bumped on resume and after each change, re-reads everything
@@ -177,6 +189,22 @@ private fun App() {
     val mic = remember(tick) { ctx.granted(Manifest.permission.RECORD_AUDIO) }
     val phone = remember(tick) { ctx.granted(Manifest.permission.READ_PHONE_STATE) }
 
+    fun applyServer(target: BackupConfig?) {
+        if (target == prefs.backup) return
+        prefs.configureBackup(target)
+        androidx.work.WorkManager.getInstance(ctx).cancelUniqueWork("sync")
+        tick++
+        if (target != null) {
+            Sync.kick(ctx)
+            scope.launch(Dispatchers.IO) { if (Setup.refresh(prefs)) Tx.kick(ctx) }
+        }
+    }
+    val ledger = remember { Ledger(ctx.getSharedPreferences("ledger", Context.MODE_PRIVATE)) }
+    val keyTick by produceState(0, settings) { var n = 0; while (settings) { delay(5000); value = ++n } } // the ledger changes from workers without a prefs listener: statuses re-read while Settings is open
+    val engines = remember(tick) { Engines(prefs.geminiKeys.size, prefs.cfKeys.size) }
+    val incoming = remember(link) { link?.let { ConfigLink.decode(it.encodedFragment) } }
+    LaunchedEffect(link) { if (link != null && incoming == null) { clearLink(); host.showSnackbar(ctx.getString(R.string.cfg_import_bad)) } }
+
     Box {
         if (shown != null) {
             val text = remember(shown.name, tick, saved) { Tx.text(ctx, shown.name)?.let(::tidy) } // older texts have spaced stamps and tags
@@ -206,7 +234,7 @@ private fun App() {
                         }
                     },
                 ),
-                backup = prefs.backup != null,
+                backup = prefs.backup != null, engines = engines,
             )
         } else if (settings) SettingsScreen(
             SettingsState(
@@ -217,7 +245,9 @@ private fun App() {
                 battery = remember(tick) { ctx.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(ctx.packageName) },
                 auto = auto, bubble = bubble,
                 server = remember(tick) { prefs.backup?.url },
-                probe = remember(tick, Probe.running) { ProbeUi(Probe.running, Probe.lines(ctx)) }, // a few KB, re-read when a run ends
+                serverKeys = remember(tick) { prefs.useServerKeys },
+                gemini = remember(tick, keyTick) { keyRows(prefs.manualGemini, prefs.serverGemini, prefs.useServerKeys, ::mask) { geminiStatus(ledger, it) } },
+                cf = remember(tick, keyTick) { keyRows(prefs.manualCf, prefs.serverCf, prefs.useServerKeys, { mask(it.account) }) { cloudflareStatus(ledger, it) } },
                 pending = remember(items) { pendingLines(items) },
             ),
             SettingsActions(
@@ -229,24 +259,27 @@ private fun App() {
                 setAuto = { auto = it; prefs.auto = it; tick++ },
                 setBubble = { bubble = it; prefs.bubble = it; GrabadorService.instance?.refresh() },
                 battery = { ctx.batteryExemption() },
-                configureBackup = { target ->
-                    if (target != prefs.backup) {
-                        prefs.configureBackup(target)
-                        androidx.work.WorkManager.getInstance(ctx).cancelUniqueWork("sync")
-                        tick++
-                        if (target != null) {
-                            Sync.kick(ctx)
-                            scope.launch(Dispatchers.IO) { if (Setup.refresh(prefs)) Tx.kick(ctx) }
+                testServer = { address, password, done ->
+                    scope.launch {
+                        val target = backupConfig(address, password.ifBlank { prefs.backup?.token })
+                        val res = if (target == null) ServerResult.Invalid else when (val c = withContext(Dispatchers.IO) { Setup.check(target.url, target.token) }) {
+                            is Setup.Check.Ok -> { applyServer(target); c.keys?.let { prefs.refreshBackupKeys(target, it) }; Tx.kick(ctx); ServerResult.Ok }
+                            Setup.Check.Offline -> ServerResult.Offline
+                            Setup.Check.Denied -> ServerResult.Denied
+                            Setup.Check.NotReceiver -> ServerResult.NotReceiver
                         }
+                        done(res)
                     }
                 },
-                probe = {
-                    val msg = GrabadorService.instance?.startProbe() ?: if (GrabadorService.instance == null) R.string.need_accessibility else null
-                    if (msg != null) scope.launch { host.showSnackbar(ctx.getString(msg)) }
-                },
-                shareProbe = {
-                    val zip = FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", Probe.zip(ctx))
-                    ctx.send(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("application/zip").putExtra(Intent.EXTRA_STREAM, zip), null))
+                removeServer = { applyServer(null) },
+                setServerKeys = { prefs.useServerKeys = it; tick++; Tx.kick(ctx) },
+                addGemini = { prefs.manualGemini = (prefs.manualGemini + it).distinct(); tick++; Tx.kick(ctx) },
+                removeGemini = { i -> prefs.manualGemini = prefs.manualGemini.filterIndexed { j, _ -> j != i }; tick++ },
+                addCf = { acc, tok -> prefs.manualCf = (prefs.manualCf + CfKey(acc, tok)).distinct(); tick++; Tx.kick(ctx) },
+                removeCf = { i -> prefs.manualCf = prefs.manualCf.filterIndexed { j, _ -> j != i }; tick++ },
+                shareConfig = { withKeys ->
+                    val shared = SharedConfig(prefs.backup, if (withKeys) prefs.manualGemini else emptyList(), if (withKeys) prefs.manualCf else emptyList())
+                    ctx.send(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, ctx.getString(R.string.cfg_share_text, ConfigLink.encode(shared))), null))
                 },
             ),
         ) else HomeScreen(
@@ -254,7 +287,7 @@ private fun App() {
                 live, pulse, GrabadorService.error,
                 callsFix(accessibility, GrabadorService.connected, mic, phone, auto),
                 serverState(prefs.backup != null, online, last, items.filter { it.uri != null }.flatMap { listOfNotNull(it.up to it.since, it.textUp?.let { u -> u to it.textSince }) }),
-                online, items, query, results, free,
+                engines, online, items, query, results, free,
             ),
             HomeActions(
                 start = {
@@ -278,9 +311,22 @@ private fun App() {
                 search = { query = it },
             ),
         )
+        incoming?.let { c ->
+            ImportDialog(c, prefs.backup?.url?.let { java.net.URI(it).host }, clearLink) {
+                c.server?.let(::applyServer)
+                prefs.merge(SharedConfig(null, c.gemini, c.cf)) // the server went through applyServer, which also starts the sync
+                tick++
+                Tx.kick(ctx)
+                scope.launch { host.showSnackbar(ctx.getString(R.string.cfg_saved)) }
+            }
+        }
         SnackbarHost(host, Modifier.align(Alignment.BottomCenter).systemBarsPadding())
     }
 }
+
+/** Rows of one engine: manual keys first (their index is the index in the manual list), the server's after them when it is used. */
+private fun <T> keyRows(manual: List<T>, server: List<T>, useServer: Boolean, label: (T) -> String, status: (T) -> KeyStatus) =
+    mergeKeys(manual, server, useServer).map { KeyRow(label(it), status(it), it !in manual) }
 
 // shortcut: only the 300 newest rows read their text for the preview (a few KB each time the list reloads); older rows show none, raise it if the list grows past that
 private const val PREVIEWS = 300

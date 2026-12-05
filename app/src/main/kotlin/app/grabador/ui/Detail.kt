@@ -87,7 +87,7 @@ private val ES = Locale.forLanguageTag("es-ES")
 
 /** One recording: who and when, the player, the text, the three ways to take it out of the app, and (top right) deleting it from the phone. */
 @Composable
-fun DetailScreen(r: Item, text: String?, place: String?, player: PlayerUi, a: DetailActions, backup: Boolean = true) {
+fun DetailScreen(r: Item, text: String?, place: String?, player: PlayerUi, a: DetailActions, backup: Boolean = true, engines: Engines = Engines()) {
     val cs = MaterialTheme.colorScheme
     val kind = r.kind?.let { stringResource(kindRes(it)) }
     val title = when {
@@ -137,7 +137,7 @@ fun DetailScreen(r: Item, text: String?, place: String?, player: PlayerUi, a: De
                 Surface(Modifier.fillMaxWidth(), MaterialTheme.shapes.medium, cs.surfaceVariant) {
                     Column(Modifier.padding(start = 16.dp, top = 12.dp, end = 8.dp, bottom = 4.dp)) {
                         TxTag(r.tx)
-                        Text(stringResource(txHelp(r.tx)), Modifier.padding(top = 4.dp, end = 8.dp), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                        Text(stringResource(txHelp(r.tx), engineName(r.tx, engines)), Modifier.padding(top = 4.dp, end = 8.dp), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                         if (r.tx != TxState.Running) TextButton(a.retry, Modifier.align(Alignment.End).heightIn(min = 48.dp)) { Text(stringResource(R.string.retry)) }
                         else Spacer(Modifier.height(8.dp))
                     }

@@ -104,7 +104,7 @@ class WorstCasesTest {
     /** 12. Update over 0.6.0: same receipts, keys survive, and the Workers AI key list parses as ProvisionActivity writes it. */
     @Test fun updateKeepsStateAndKeys() {
         val p = Prefs(c)
-        p.cfKeys = listOf(CfKey("a1", "t1"), CfKey("a2", "t2"))
+        p.manualCf = listOf(CfKey("a1", "t1"), CfKey("a2", "t2"))
         assertEquals(listOf(CfKey("a1", "t1"), CfKey("a2", "t2")), Prefs(c).cfKeys)
         val up = Uploads(c)
         up["0a1b2c3d4e5f"] = receipt("a".repeat(64), "https://receiver.example.invalid") // what 0.6.0 stored for an uploaded audio

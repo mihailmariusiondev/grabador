@@ -8,7 +8,7 @@ from pathlib import Path
 
 tmp = tempfile.TemporaryDirectory()
 os.umask(0o077)  # what the unit sets
-FAKE = dict(CLOUDFLARE_ACCOUNT_ID="acct1", CLOUDFLARE_WORKERS_AI_TOKEN="cftok", CLOUDFLARE_API_TOKEN="BROAD-NEVER-SERVED", TRANSCRIBE_GROQ_KEYS="FG_A,FG_B,FG_MISSING,FG_PAID_NOT_LISTED", FG_A="ga", FG_B="gb", FG_PAID="paid", GEMINI_API_KEY="gk1", TRANSCRIBE_GEMINI_KEYS="")  # names none: just GEMINI_API_KEY
+FAKE = dict(CLOUDFLARE_ACCOUNT_ID="acct1", CLOUDFLARE_WORKERS_AI_TOKEN="cftok", CLOUDFLARE_API_TOKEN="BROAD-NEVER-SERVED", GEMINI_API_KEY="gk1", TRANSCRIBE_GEMINI_KEYS="")  # names none: just GEMINI_API_KEY
 os.environ.clear()
 os.environ.update(GRABADOR_DIR=tmp.name, XDG_CONFIG_HOME=tmp.name, GRABADOR_TOKEN="t0k", **FAKE)
 sys.path.insert(0, str(Path(__file__).parent))
@@ -348,7 +348,7 @@ finally:
 assert r1[0] == 507 and r2[0] == 507, (r1, r2)
 assert not (AUDIO / dn2).exists() and not list(INCOMING.iterdir()) and req("PUT", dn2, data)[:2] == (200, sha)  # the same upload works once there is room
 
-# --- /config: bearer only, JSON with the fake env, keys named by TRANSCRIBE_GROQ_KEYS (missing ones skipped, unlisted never) ---
+# --- /config: bearer only, JSON with the fake env, keys named by TRANSCRIBE_GEMINI_KEYS (missing ones skipped, unlisted never) ---
 def get(path, auth="Bearer t0k"):
     c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
     c.request("GET", path, headers={"Authorization": auth} if auth else {})
@@ -359,7 +359,7 @@ def get(path, auth="Bearer t0k"):
 
 for a in (None, "Bearer no", "Bearer ñ", "t0k"):
     st, _, b = get("/config", a)
-    assert st == 401 and not any(v in b for v in ("acct1", "cftok", "ga", "gb")), (a, st)
+    assert st == 401 and not any(v in b for v in ("acct1", "cftok", "gk1")), (a, st)
 st, ct, b = get("/config")
 assert st == 200 and ct == "application/json" and "BROAD-NEVER-SERVED" not in b, (st, ct)
 def recent(*names):  # only these device folders uploaded in the last 7 days
@@ -373,7 +373,7 @@ def recent(*names):  # only these device folders uploaded in the last 7 days
 
 recent("dev0", "phone-t")  # two phones, one Gemini key: 300 requests a day shared between them
 b = get("/config")[2]
-assert json.loads(b) == {"cf": "acct1:cftok", "groq": ["ga", "gb"], "gemini": "gk1", "gemini_keys": ["gk1"], "retx_daily": 150}  # Gemini first, then the Workers AI free share (Groq only for phones before 1.9.2)
+assert json.loads(b) == {"cf": "acct1:cftok", "gemini_keys": ["gk1"], "retx_daily": 150}  # Gemini first, then the Workers AI free share
 assert get("/config?x=1")[0] == 404 and get("/audio/")[0] == 404 and get("/")[0] == 404 and get(f"/audio/{n}")[0] == 404  # no listing, no download
 assert get("/audio/", None)[0] == 401
 saved = os.environ.pop("CLOUDFLARE_WORKERS_AI_TOKEN")  # without the narrow token the broad one is never a fallback: no `cf` at all, Gemini is still served
@@ -387,13 +387,9 @@ saved = os.environ.pop("CLOUDFLARE_ACCOUNT_ID")  # the same with the account id 
 st, _, b = get("/config")
 assert st == 200 and "cf" not in json.loads(b) and "acct1" not in b, st
 os.environ["CLOUDFLARE_ACCOUNT_ID"] = saved
-saved = os.environ.pop("TRANSCRIBE_GROQ_KEYS")  # Groq is optional: left out of the answer, the rest is served
+os.environ.update(TRANSCRIBE_GEMINI_KEYS="FK_A,FK_MISSING,FK_B,FK_UNLISTED_NOT", FK_A="g1", FK_B="g2", FK_UNLISTED="never")  # several keys: the named ones that exist, in order
 st, _, b = get("/config")
-assert st == 200 and "groq" not in json.loads(b) and json.loads(b)["gemini_keys"] == ["gk1"], st
-os.environ["TRANSCRIBE_GROQ_KEYS"] = saved
-os.environ.update(TRANSCRIBE_GEMINI_KEYS="FK_A,FK_MISSING,FK_B,FK_UNLISTED_NOT", FK_A="g1", FK_B="g2", FK_UNLISTED="never")  # several keys: the named ones that exist, in order; `gemini` stays the first as a string
-st, _, b = get("/config")
-assert st == 200 and json.loads(b) == {"cf": "acct1:cftok", "groq": ["ga", "gb"], "gemini": "g1", "gemini_keys": ["g1", "g2"], "retx_daily": 300} and "never" not in b and "gk1" not in b, st  # 2 keys x 300 / 2 phones
+assert st == 200 and json.loads(b) == {"cf": "acct1:cftok", "gemini_keys": ["g1", "g2"], "retx_daily": 300} and "never" not in b and "gk1" not in b, st  # 2 keys x 300 / 2 phones
 recent("dev0")
 assert json.loads(get("/config")[2])["retx_daily"] == 600  # one phone alone gets both keys' share
 recent()
@@ -411,7 +407,7 @@ cfg.unlink()
 os.environ["TRANSCRIBE_GEMINI_KEYS"] = ""
 saved = os.environ.pop("GEMINI_API_KEY")  # Gemini is optional: the rest is still served, and the fields are simply absent
 st, _, b = get("/config")
-assert st == 200 and json.loads(b) == {"cf": "acct1:cftok", "groq": ["ga", "gb"]}, st
+assert st == 200 and json.loads(b) == {"cf": "acct1:cftok"}, st
 os.environ["GEMINI_API_KEY"] = saved
 srv.shutdown()
 

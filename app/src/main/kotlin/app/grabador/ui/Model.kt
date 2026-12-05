@@ -33,6 +33,17 @@ fun txState(state: String?, running: Boolean): TxState = when {
     else -> TxState.Waiting
 }
 
+/** Transcription keys held per engine: the help texts name the engine that failed, the home line counts them. */
+class Engines(val gemini: Int = 0, val cf: Int = 0)
+
+/** The engine a text that is still pending is waiting on: Gemini goes first, Cloudflare answers when Gemini cannot; only Cloudflare errors reach [TxState.Failed]. */
+fun engineName(tx: TxState, e: Engines) = when {
+    tx == TxState.Failed -> if (e.cf > 0) "Cloudflare" else "Gemini"
+    tx == TxState.Quota && e.gemini > 0 && e.cf > 0 -> "Gemini y Cloudflare"
+    tx == TxState.Quota -> if (e.cf > 0) "Cloudflare" else "Gemini"
+    else -> if (e.gemini > 0) "Gemini" else "Cloudflare"
+}
+
 /**
  * [kind] is the word used in the file name (entrante | saliente | llamada | manual), null for a name the app did not write.
  * [uri] null = an attempt that recorded nothing ("No se pudo grabar"). [silent]: SILENT_ALL / SILENT_PART / null.
