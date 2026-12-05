@@ -30,56 +30,60 @@ class Prefs(private val c: Context) {
         set(v) = sp.edit().putString("storage", v).apply()
     val backup: BackupConfig?
         get() = sp.all.let { backupConfig(it["url"] as? String, it["token"] as? String) }
+    /** Who transcribes: the phone with the person's own keys, or the server. */
+    val mode: Mode get() = transcriber(storage, backup != null)
 
-    /** Changing or removing the server drops only what the old one handed out; the keys typed in the app stay. */
-    fun configureBackup(value: BackupConfig?) = synchronized(BACKUP_LOCK) {
-        if (value != backup || value == null) {
-            sp.edit().putString("url", value?.url).putString("token", value?.token)
-                .remove("cf").remove("gemini").remove("retx_daily").apply()
+    /**
+     * 1.12.0: the server no longer hands out keys, and the keys typed in the app are the phone's own. A phone with a server becomes "En un servidor"; what the server had handed out is dropped
+     * (typed keys, recordings, texts and receipts stay). Runs once, before anything reads the preferences.
+     */
+    private fun migrate() {
+        if (sp.getInt("v", 1) >= 2) return
+        synchronized(BACKUP_LOCK) {
+            sp.edit().apply {
+                if (backup != null) putString("storage", STORAGE_SERVER)
+                remove("cf").remove("gemini").remove("retx_daily").remove("server_keys")
+                putInt("v", 2)
+            }.apply()
         }
     }
+    init { migrate() }
 
-    /** Apply a response only if it still belongs to the configured receiver. */
-    fun refreshBackupKeys(target: BackupConfig, keys: Keys): Boolean = synchronized(BACKUP_LOCK) {
+    /** Changing or removing the server forgets what was known about the old one. */
+    fun configureBackup(value: BackupConfig?) = synchronized(BACKUP_LOCK) {
+        if (value != backup || value == null) sp.edit().putString("url", value?.url).putString("token", value?.token).remove("server_tx").apply()
+    }
+
+    /** Whether the saved server transcribes, as its last `GET /config` said; null = not asked yet. */
+    val serverTx: Boolean? get() = sp.all["server_tx"] as? Boolean
+
+    /** Keeps the answer only if it still belongs to the configured server. */
+    fun rememberTranscribes(target: BackupConfig, value: Boolean): Boolean = synchronized(BACKUP_LOCK) {
         if (backup != target) return@synchronized false
-        Setup.apply(this, keys)
+        sp.edit().putBoolean("server_tx", value).apply()
         true
     }
 
     private companion object { val BACKUP_LOCK = Any() }
 
-    /** Keys the receiver handed out (its /config, [Setup]); they live and die with the server. Never in the APK or the repo. */
-    var serverCf: List<CfKey>
-        get() = parseCf(sp.getString("cf", ""))
-        set(v) = sp.edit().putString("cf", cfLines(v)).apply()
-    /** Stored one per line. */
-    var serverGemini: List<String>
-        get() = lines(sp.getString("gemini", ""))
-        set(v) = sp.edit().putString("gemini", v.joinToString("\n") { it.trim() }).apply()
-    /** Keys typed in the app or imported from a configuration link: no server refresh ever touches them. */
-    var manualCf: List<CfKey>
+    /** The person's own transcription keys, typed in the app or taken from a configuration link; they only work in "Solo en este móvil". Never in the APK or the repo. */
+    var cfKeys: List<CfKey>
         get() = parseCf(sp.getString("mcf", ""))
         set(v) = sp.edit().putString("mcf", cfLines(v)).apply()
-    var manualGemini: List<String>
+    /** Stored one per line. */
+    var geminiKeys: List<String>
         get() = lines(sp.getString("mgemini", ""))
         set(v) = sp.edit().putString("mgemini", v.joinToString("\n") { it.trim() }).apply()
-    /** "Usar las claves del servidor": on until the person turns it off. */
-    var useServerKeys: Boolean
-        get() = sp.getBoolean("server_keys", true)
-        set(v) = sp.edit().putBoolean("server_keys", v).apply()
-    /** Gemini API keys the transcriber rotates over (the first engine) and the Workers AI accounts tried after them: manual ones first, then the server's, no repeats. */
-    val geminiKeys: List<String> get() = mergeKeys(manualGemini, serverGemini, useServerKeys)
-    val cfKeys: List<CfKey> get() = mergeKeys(manualCf, serverCf, useServerKeys)
-    /** Gemini requests a day this phone may spend re-transcribing old texts: the receiver divides the quota among the phones it sees ([RETX_DAILY] until it says). */
-    var retxDaily: Int
-        get() = sp.getInt("retx_daily", RETX_DAILY)
-        set(v) = sp.edit().putInt("retx_daily", v).apply()
+    /** The languages of the person's calls ([cleanLanguages]); the phone's language until they choose. */
+    var languages: List<String>
+        get() = cleanLanguages(sp.getString("languages", "").orEmpty().split(','))
+        set(v) = sp.edit().putString("languages", languagesHeader(cleanLanguages(v))).apply()
     /** What a configuration link carries, added to what the phone has: a server is taken only when none is configured (or it has the same origin), keys are added, nothing is wiped. */
     fun merge(link: SharedConfig) {
         val c = link.forCurrent(backup) // a server of another origin is refused here too, whoever calls
         c.server?.let(::configureBackup)
-        manualGemini = (manualGemini + c.gemini).distinct()
-        manualCf = (manualCf + c.cf).distinct()
+        geminiKeys = (geminiKeys + c.gemini).distinct()
+        cfKeys = (cfKeys + c.cf).distinct()
     }
     private fun lines(s: String?) = s.orEmpty().lines().map { it.trim() }.filter { it.isNotEmpty() }
     private fun parseCf(s: String?) = s.orEmpty().lines().mapNotNull { l -> l.split(' ').takeIf { it.size == 2 }?.let { CfKey(it[0], it[1]) } }
@@ -166,8 +170,8 @@ class TxInfo(val used: List<String>, val lang: String?, val at: Long)
 /** Whisper (Workers AI; Groq in texts before 1.9.2) wrote some of the text: it may hold invented phrases. */
 val TxInfo.whisper get() = used.any { it.startsWith("cloudflare:") || it.startsWith("groq:") }
 
-/** Every piece of the text came from Gemini. No record (made before 1.7), a text restored from the server (its engine is unknown) or Whisper in it = not, so it is queued for Gemini. */
-fun TxInfo?.byGemini() = this != null && used.isNotEmpty() && used.all { it.startsWith("gemini:") }
+/** Every piece of the text came from Gemini, or the text is the one the server's own command made. No record (made before 1.7), a text restored from a server copy (its engine is unknown) or Whisper in it = not, so it is queued for Gemini. */
+fun TxInfo?.byGemini() = this != null && used.isNotEmpty() && used.all { it.startsWith("gemini:") || it.startsWith("server:") }
 
 class TxInfos(c: Context) {
     private val sp = c.getSharedPreferences("txinfo", Context.MODE_PRIVATE)

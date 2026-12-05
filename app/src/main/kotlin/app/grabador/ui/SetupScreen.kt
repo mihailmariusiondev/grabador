@@ -47,6 +47,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -55,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import app.grabador.R
 import app.grabador.STORAGE_LOCAL
 import app.grabador.STORAGE_SERVER
+import app.grabador.languagesText
 
 /** What the person is asked for, in plain words: [why] is one sentence, [button] the one action. */
 internal fun Perm.icon(): ImageVector = when (this) {
@@ -89,8 +91,8 @@ private fun Perm.why() = when (this) {
 
 internal fun Perm.button() = if (this == Perm.Accessibility) R.string.fix_accessibility_btn else R.string.allow
 
-/** The three things the guide needs to draw; [storage] is [STORAGE_LOCAL], [STORAGE_SERVER] or null. */
-class SetupState(val perms: Perms, val storage: String?, val server: ServerView?)
+/** What the guide draws: [storage] is [STORAGE_LOCAL], [STORAGE_SERVER] or null; [keys] the keys the phone holds (they matter only on the phone alone). */
+class SetupState(val perms: Perms, val storage: String?, val server: ServerView?, val languages: List<String> = listOf("es"), val keys: Int = 0)
 
 class SetupActions(
     /** Leaves the guide: back to where it was opened from. */
@@ -98,6 +100,9 @@ class SetupActions(
     val perm: (Perm) -> Unit = {},
     val appSettings: () -> Unit = {},
     val choose: (String) -> Unit = {},
+    val setLanguages: (List<String>) -> Unit = {},
+    /** A pasted transcription key; the provider is recognised from its format. */
+    val addKey: (String) -> Unit = {},
     /** Reads the clipboard and asks the person to confirm what it holds. */
     val paste: () -> Unit = {},
     val testServer: (String, String, (ServerResult) -> Unit) -> Unit = { _, _, _ -> },
@@ -107,22 +112,26 @@ class SetupActions(
 private enum class Step { Todo, Done, Problem }
 
 /**
- * The guide: permissions, then where the recordings go, then done. Everything that is already fine collapses to a line, so a phone that only
- * lost its server shows one big card, not a form.
+ * The guide: permissions, the languages of the calls, where the recordings go (and, on the phone alone, a key to transcribe them), then done. Everything that is already fine
+ * collapses to a line, so a phone that only lost its server shows one big card, not a form.
  */
 @Composable
 fun SetupScreen(s: SetupState, a: SetupActions) {
     var typing by remember { mutableStateOf(false) }
     var disconnecting by remember { mutableStateOf(false) }
+    var picking by remember { mutableStateOf(false) }
+    var adding by remember { mutableStateOf(false) }
     if (typing) ServerDialog(s.server?.origin, a.testServer) { typing = false }
     if (disconnecting) DisconnectDialog({ disconnecting = false }, a.removeServer)
+    if (picking) LanguagesDialog(s.languages, { picking = false }) { a.setLanguages(it) }
+    if (adding) KeyDialog({ adding = false }) { a.addKey(it) }
     val missing = s.perms.missing()
+    val server = s.server != null || s.storage == STORAGE_SERVER
     val where = when {
-        s.storage == STORAGE_LOCAL && s.server == null -> Step.Done
-        s.server == null -> Step.Todo
-        s.server.verdict == ServerResult.Ok -> Step.Done
-        s.server.verdict.waiting || s.server.checking -> Step.Todo
-        else -> Step.Problem
+        server && s.server == null -> Step.Todo
+        server -> if (s.server!!.verdict == ServerResult.Ok) Step.Done else if (s.server.verdict.waiting || s.server.checking) Step.Todo else Step.Problem
+        s.storage == STORAGE_LOCAL -> if (s.keys > 0) Step.Done else Step.Todo
+        else -> Step.Todo
     }
     val ready = s.perms.required && where == Step.Done
     Column(
@@ -154,23 +163,38 @@ fun SetupScreen(s: SetupState, a: SetupActions) {
             }
         }
 
-        StepHead(2, R.string.setup_where, where)
+        StepHead(2, R.string.setup_languages, Step.Done)
         Column(Modifier.padding(horizontal = Spacing.gutter), verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-            if (s.server != null) ServerCard(s.server, true, { typing = true }, { disconnecting = true })
-            else {
-                ChoiceCard(Icons.Rounded.PhoneAndroid, R.string.where_local, R.string.where_local_sub, s.storage == STORAGE_LOCAL) { a.choose(STORAGE_LOCAL) }
-                ChoiceCard(Icons.Rounded.Dns, R.string.where_server, R.string.where_server_sub, s.storage == STORAGE_SERVER) { a.choose(STORAGE_SERVER) }
-                if (s.storage == STORAGE_SERVER) {
-                    Button(a.paste, Modifier.fillMaxWidth().padding(top = Spacing.sm).heightIn(min = 48.dp)) {
-                        Icon(Icons.Rounded.ContentPaste, null, Modifier.padding(end = Spacing.sm).size(18.dp)); Text(stringResource(R.string.paste_link))
-                    }
-                    Text(stringResource(R.string.paste_help), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    OutlinedButton({ typing = true }, Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(stringResource(R.string.type_server)) }
-                }
+            Text(stringResource(R.string.setup_languages_why), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(languagesText(s.languages), Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                OutlinedButton({ picking = true }, Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.server_change)) }
             }
         }
 
-        StepHead(3, R.string.setup_done, if (ready) Step.Done else Step.Todo)
+        StepHead(3, R.string.setup_where, where)
+        Column(Modifier.padding(horizontal = Spacing.gutter), verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+            ChoiceCard(Icons.Rounded.PhoneAndroid, R.string.where_local, R.string.where_local_sub, !server && s.storage == STORAGE_LOCAL) { if (s.server != null) disconnecting = true else a.choose(STORAGE_LOCAL) }
+            ChoiceCard(Icons.Rounded.Dns, R.string.where_server, R.string.where_server_sub, server) { a.choose(STORAGE_SERVER) }
+            if (server && s.server != null) ServerRow(s.server, true, { typing = true })
+            if (server && s.server == null) {
+                Button(a.paste, Modifier.fillMaxWidth().padding(top = Spacing.sm).heightIn(min = 48.dp)) {
+                    Icon(Icons.Rounded.ContentPaste, null, Modifier.padding(end = Spacing.sm).size(18.dp)); Text(stringResource(R.string.paste_link))
+                }
+                Text(stringResource(R.string.paste_help), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                OutlinedButton({ typing = true }, Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(stringResource(R.string.type_server)) }
+            }
+            if (!server && s.storage == STORAGE_LOCAL) {
+                Text(
+                    if (s.keys > 0) pluralStringResource(R.plurals.keys_held, s.keys, s.keys) else stringResource(R.string.keys_none),
+                    Modifier.padding(top = Spacing.sm), style = MaterialTheme.typography.bodyMedium,
+                )
+                OutlinedButton({ adding = true }, Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.add_key)) }
+                Text(stringResource(R.string.keys_howto), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+
+        StepHead(4, R.string.setup_done, if (ready) Step.Done else Step.Todo)
         Column(Modifier.padding(horizontal = Spacing.gutter), verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
             Text(stringResource(if (ready) R.string.setup_ready else R.string.setup_not_ready), style = MaterialTheme.typography.bodyMedium)
             if (ready) Button(a.close, Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(stringResource(R.string.setup_start)) }

@@ -27,33 +27,19 @@ class CredentialsTest {
     private val a = backupConfig("https://first.example.invalid", "ab12cd34".repeat(4))!!
     private val b = backupConfig("https://second.example.invalid", "ef56gh78".repeat(4))!!
 
-    // --- effective keys ---
+    // --- the person's own keys ---
 
-    @Test fun effectiveKeysAreManualThenServerWithoutRepeats() {
-        assertEquals(listOf(1, 2, 3), mergeKeys(listOf(1, 2), listOf(2, 3), true))
-        assertEquals(listOf(1, 2), mergeKeys(listOf(1, 2), listOf(2, 3), false)) // the switch off: only the person's own
-        assertEquals(listOf(3), mergeKeys(emptyList(), listOf(3, 3), true))
+    @Test fun aPastedKeyIsRecognisedFromItsFormat() {
+        assertEquals(g1, (classifyKey("  $g1\n") as Pasted.Gemini).key)
+        assertEquals(CfKey(acc, tok), (classifyKey("$acc:$tok") as Pasted.Cloudflare).key)
+        assertEquals(CfKey(acc, tok), (classifyKey(" $acc : $tok ") as Pasted.Cloudflare).key)
+        for (bad in listOf("", "hola", "AIza", acc, "$acc:", ":$tok", "$acc:short", "xyz:$tok", "$acc:$tok:more", "BIza" + "a".repeat(35))) assertNull(bad, classifyKey(bad))
     }
 
-    @Test fun serverRefreshNeverTouchesManualKeysAndRemovingTheServerRemovesOnlyItsKeys() {
+    @Test fun keysAreStoredByTheirProviderAndAddingARepeatChangesNothing() {
         val p = Prefs(c)
-        p.manualGemini = listOf(g1); p.manualCf = listOf(CfKey(acc, tok))
-        p.configureBackup(a)
-        assertTrue(p.refreshBackupKeys(a, Keys(listOf(CfKey("srvacc", "srvtok")), listOf(g1, g2), 50))) // g1 is also manual: counted once
-        assertEquals(listOf(g1, g2), p.geminiKeys)
-        assertEquals(listOf(CfKey(acc, tok), CfKey("srvacc", "srvtok")), p.cfKeys)
-        assertTrue(p.refreshBackupKeys(a, Keys(emptyList(), listOf(g3)))) // a rotated server set replaces the server's, not the manual
-        assertEquals(listOf(g1, g3), p.geminiKeys); assertEquals(listOf(g1), p.manualGemini)
-        p.useServerKeys = false
-        assertEquals(listOf(g1), p.geminiKeys); assertEquals(listOf(CfKey(acc, tok)), p.cfKeys) // stored but unused
-        p.useServerKeys = true
-        p.configureBackup(b) // another server: the old one's keys go
-        assertEquals(listOf(g1), p.geminiKeys); assertEquals(RETX_DAILY, p.retxDaily)
-        assertTrue(p.refreshBackupKeys(b, Keys(emptyList(), listOf(g2))))
-        p.configureBackup(null)
-        assertNull(Prefs(c).backup)
-        assertEquals(listOf(g1), Prefs(c).geminiKeys); assertEquals(listOf(CfKey(acc, tok)), Prefs(c).cfKeys) // only the manual ones are left
-        assertEquals(emptyList<String>(), Prefs(c).serverGemini)
+        addKey(p, g1); addKey(p, "$acc:$tok"); addKey(p, g1); addKey(p, "nonsense")
+        assertEquals(listOf(g1), Prefs(c).geminiKeys); assertEquals(listOf(CfKey(acc, tok)), Prefs(c).cfKeys)
     }
 
     // --- configuration link ---
@@ -87,13 +73,13 @@ class CredentialsTest {
 
     @Test fun importingAddsToWhatThePhoneHasAndWipesNothing() {
         val p = Prefs(c)
-        p.manualGemini = listOf(g1); p.manualCf = listOf(CfKey(acc, tok))
-        p.configureBackup(a); p.refreshBackupKeys(a, Keys(emptyList(), listOf(g3)))
-        p.merge(SharedConfig(null, listOf(g1, g2), emptyList())) // keys only: the server and its keys stay, g1 not repeated
-        assertEquals(a, p.backup); assertEquals(listOf(g1, g2), p.manualGemini); assertEquals(listOf(g1, g2, g3), p.geminiKeys); assertEquals(listOf(CfKey(acc, tok)), p.manualCf)
+        p.geminiKeys = listOf(g1); p.cfKeys = listOf(CfKey(acc, tok))
+        p.configureBackup(a)
+        p.merge(SharedConfig(null, listOf(g1, g2), emptyList())) // keys only: the server stays, g1 not repeated
+        assertEquals(a, p.backup); assertEquals(listOf(g1, g2), p.geminiKeys); assertEquals(listOf(CfKey(acc, tok)), p.cfKeys)
         p.merge(SharedConfig(b, emptyList(), listOf(CfKey(acc, tok), CfKey("f".repeat(32), tok)))) // another server is refused while one is configured, its keys are still added
-        assertEquals(a, p.backup); assertEquals(listOf(g1, g2, g3), p.geminiKeys); assertEquals(2, p.manualCf.size)
-        p.configureBackup(null) // the person removed the server: its keys go, the manual stay
+        assertEquals(a, p.backup); assertEquals(listOf(g1, g2), p.geminiKeys); assertEquals(2, p.cfKeys.size)
+        p.configureBackup(null) // the person removed the server: the keys stay
         p.merge(SharedConfig(b, emptyList(), emptyList()))
         assertEquals(b, p.backup); assertEquals(listOf(g1, g2), p.geminiKeys)
     }
@@ -104,14 +90,17 @@ class CredentialsTest {
 
     @Test fun aGeminiKeyShowsWhatTheLedgerKnows() {
         val l = ledger(); val k = CfKey("gemini", g1); val now = 1_000_000L
+        val m = GEMINI_MODELS
         assertEquals(KeyStatus.Untested, geminiStatus(l, g1, now))
         l.markWorked(k)
         assertEquals(KeyStatus.Works, geminiStatus(l, g1, now))
-        l.cool(k, now + 60_000)
-        assertEquals(now + 60_000, (geminiStatus(l, g1, now) as KeyStatus.Cooling).untilMs) // a 429: out until then
+        m.dropLast(1).forEach { l.cool(k, it, now + 60_000) }
+        assertEquals(KeyStatus.Works, geminiStatus(l, g1, now)) // one model with room: it still works
+        l.cool(k, m.last(), now + 90_000)
+        assertEquals(now + 60_000, (geminiStatus(l, g1, now) as KeyStatus.Cooling).untilMs) // every model out: back when the first one is
         assertEquals(KeyStatus.Works, geminiStatus(l, g1, now + 60_001)) // and back
         l.refuse(k, now + 3_600_000)
-        assertEquals(KeyStatus.Refused, geminiStatus(l, g1, now)) // a refusal outranks the cooldown it also sets
+        assertEquals(KeyStatus.Refused, geminiStatus(l, g1, now)) // a refusal outranks the cooldowns
         assertEquals(KeyStatus.Works, geminiStatus(l, g1, now + 3_600_001)) // tomorrow it is tried again
         assertEquals(KeyStatus.Untested, geminiStatus(l, g2, now)) // another key is not affected
     }
@@ -147,5 +136,6 @@ class CredentialsTest {
         assertEquals("Cloudflare", engineName(TxState.Quota, Engines(0, 1)))
         assertEquals("Cloudflare", engineName(TxState.Failed, both)) // only Workers AI errors end in Failed
         assertEquals("Gemini", engineName(TxState.Waiting, both)); assertEquals("Cloudflare", engineName(TxState.Waiting, Engines(0, 1)))
+        assertEquals("tu servidor", engineName(TxState.Failed, Engines(server = true))) // with a server it is the server that is waited for
     }
 }

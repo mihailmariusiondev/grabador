@@ -1,10 +1,13 @@
 # Set these in the receiver's environment (for example a systemd EnvironmentFile). Use a private HTTPS reverse proxy.
 GRABADOR_BIND=127.0.0.1:8080
 # GRABADOR_DIR=/path/to/receiver-storage
-# GRABADOR_TOKEN=
-# GEMINI_API_KEY=
-# CLOUDFLARE_ACCOUNT_ID=
-# CLOUDFLARE_WORKERS_AI_TOKEN=
 
-# Optional: ${XDG_CONFIG_HOME:-~/.config}/grabador/config, KEY=VALUE lines naming the environment variables that hold your keys.
-# TRANSCRIBE_GEMINI_KEYS=GEMINI_KEY_1,GEMINI_KEY_2
+# One password for everybody ...
+# GRABADOR_TOKEN=
+# ... and/or one per phone: ${XDG_CONFIG_HOME:-~/.config}/grabador/tokens, lines "<label> <token>", read at every request.
+# Create one with: python3 receiver.py add-phone "<label>" --url https://grabador.example.com
+
+# Optional transcription on the server: a command run as `<command> <audio path>` with GRABADOR_LANGUAGES=es,ro in its environment.
+# Its stdout (UTF-8) is the transcript, exit 0 means success. Split like a shell would, run without a shell.
+# GRABADOR_TRANSCRIBE_CMD=/usr/local/bin/my-transcriber --fast
+# GRABADOR_TRANSCRIBE_TIMEOUT=3600

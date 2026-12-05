@@ -54,6 +54,7 @@ class RetranscribeTest {
         assertEquals(Retx.Go, retx(info("restored:server"), false, 0, 1))
         assertEquals(Retx.Go, retx(info(gemini, cf), false, 0, 1))
         assertEquals(Retx.Skip, retx(info(gemini), false, 0, 1))
+        assertEquals(Retx.Skip, retx(info("server:"), false, 0, 1)) // the text the server made is the server's: the phone never redoes it
         assertFalse(info().byGemini()); assertTrue(info(gemini).byGemini())
         assertEquals(Retx.Go, retx(info(gemini), true, 0, 1)) // «Volver a transcribir» on a Gemini text
     }

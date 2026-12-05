@@ -27,35 +27,40 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class) // org.json is only real under Robolectric
 @Config(sdk = [35])
 class ReceiverTest {
-    private var proc: Process? = null
+    private val procs = mutableListOf<Process>()
     private lateinit var dir: File
     private lateinit var url: String
+    private val script = File("../server/receiver.py")
 
-    @Before fun start() {
-        val script = File("../server/receiver.py")
-        assumeTrue(script.isFile && runCatching { ProcessBuilder("python3", "--version").start().waitFor() == 0 }.getOrDefault(false))
-        dir = Files.createTempDirectory("recv").toFile()
+    /** A receiver on a free port with [extra] in its environment; the keys of its owner are in there too, to prove they are never served. Returns its URL. */
+    private fun launch(extra: Map<String, String> = emptyMap()): String {
         val port = ServerSocket(0).use { it.localPort }
-        url = "http://127.0.0.1:$port"
-        proc = ProcessBuilder("python3", script.path).redirectErrorStream(true).redirectOutput(File(dir, "log")).apply {
+        procs += ProcessBuilder("python3", script.path).redirectErrorStream(true).redirectOutput(File(dir, "log$port")).apply {
             val path = environment()["PATH"].orEmpty()
             environment().clear()
             environment().putAll(mapOf(
                 "PATH" to path, "XDG_CONFIG_HOME" to dir.path,
-                "GRABADOR_BIND" to "127.0.0.1:$port", "GRABADOR_DIR" to File(dir, "data").path, "GRABADOR_TOKEN" to "t0k",
-                "CLOUDFLARE_ACCOUNT_ID" to "acct1", "CLOUDFLARE_WORKERS_AI_TOKEN" to "cftok", "CLOUDFLARE_API_TOKEN" to "BROAD-NEVER-SERVED", "TRANSCRIBE_GROQ_KEYS" to "FG_A,FG_B", "FG_A" to "ga", "FG_B" to "gb", "GEMINI_API_KEY" to "gk1", "TRANSCRIBE_GEMINI_KEYS" to "FK_A,FK_B", "FK_A" to "g1", "FK_B" to "g2",
-            ))
+                "GRABADOR_BIND" to "127.0.0.1:$port", "GRABADOR_DIR" to File(dir, "data$port").path, "GRABADOR_TOKEN" to "t0k",
+                "CLOUDFLARE_ACCOUNT_ID" to "acct1", "CLOUDFLARE_WORKERS_AI_TOKEN" to "cftok", "CLOUDFLARE_API_TOKEN" to "BROAD-NEVER-SERVED", "GEMINI_API_KEY" to "gk1",
+            ) + extra)
         }.start()
-        repeat(100) { if (runCatching { Socket("127.0.0.1", port).close() }.isSuccess) return; Thread.sleep(50) }
-        error("receiver did not start: " + File(dir, "log").readText())
+        repeat(100) { if (runCatching { Socket("127.0.0.1", port).close() }.isSuccess) return "http://127.0.0.1:$port"; Thread.sleep(50) }
+        error("receiver did not start: " + File(dir, "log$port").readText())
     }
 
-    @After fun stop() { proc?.destroy(); proc?.waitFor() }
+    @Before fun start() {
+        assumeTrue(script.isFile && runCatching { ProcessBuilder("python3", "--version").start().waitFor() == 0 }.getOrDefault(false))
+        dir = Files.createTempDirectory("recv").toFile()
+        url = launch()
+    }
+
+    @After fun stop() { procs.forEach { it.destroy(); it.waitFor() } }
 
     private fun sha(b: ByteArray) = MessageDigest.getInstance("SHA-256").digest(b).joinToString("") { "%02x".format(it) }
     private fun job(name: String, b: ByteArray) = Job(name, "audio/$name.m4a") { ByteArrayInputStream(b) }
     private fun pass(jobs: List<Job>, up: Store, dev: String?, wire: Wire = HttpWire(url, "t0k")) = runPass(jobs, up, url, wire, dev, partBytes = 50_000, chunkFrom = 100_000)
-    private fun stored(dev: String?, name: String) = File(dir, "data/" + (dev?.let { "$it/" } ?: "") + "audio/$name.m4a")
+    private fun data(u: String = url) = File(dir, "data" + u.substringAfterLast(':'))
+    private fun stored(dev: String?, name: String) = File(data(), (dev?.let { "$it/" } ?: "") + "audio/$name.m4a")
 
     @Test fun smallAndPartedFilesLandWithTheSameHash() {
         val small = Random(1).nextBytes(10_000)
@@ -66,8 +71,8 @@ class ReceiverTest {
         assertEquals(sha(small), sha(stored("Pixel-9-abc123", "2026-12-02_10-00-00_manual_0a1b2c3d4e5f").readBytes()))
         assertEquals(sha(big), sha(stored("Pixel-9-abc123", "2026-12-02_11-00-00_manual_1a1b2c3d4e5f").readBytes()))
         assertEquals(sha(big), confirmed(up["2026-12-02_11-00-00_manual_1a1b2c3d4e5f"], url))
-        assertTrue(File(dir, "data/parts").list()!!.isEmpty())
-        assertTrue(File(dir, "data/incoming").list()!!.isEmpty())
+        assertTrue(File(data(), "parts").list()!!.isEmpty())
+        assertTrue(File(data(), "incoming").list()!!.isEmpty())
         // the same pass again: every receipt stands, nothing is sent
         var sent = 0
         pass(listOf(job("2026-12-02_11-00-00_manual_1a1b2c3d4e5f", big)), up, "Pixel-9-abc123", HttpWire(url, "t0k").let { w -> Wire { sent++; w.send(it) } })
@@ -88,7 +93,7 @@ class ReceiverTest {
         val first = pass(listOf(job(name, big)), up, "p1", cut)!!
         assertEquals("error", first.last) // a plain IOException is an error, not "offline"
         assertNull(confirmed(up[name], url))
-        assertEquals(2, File(dir, "data/parts").listFiles()!!.single().list()!!.count { it.all(Char::isDigit) })
+        assertEquals(2, File(data(), "parts").listFiles()!!.single().list()!!.count { it.all(Char::isDigit) })
         var sent = 0
         val again = pass(listOf(job(name, big)), up, "p1", Wire { r -> if (r.method == "PUT") sent++; real.send(r) })!!
         assertEquals("ok", again.last)
@@ -104,7 +109,7 @@ class ReceiverTest {
         val up = MapStore()
         pass(listOf(job(name, b)), up, null) // every phone sends X-Device; the old root is gone
         assertTrue(up[name]!!.startsWith("err:HTTP 400"))
-        assertEquals(setOf("p-a", "p-b"), File(dir, "data").list()!!.filter { it !in setOf("incoming", "parts") }.toSet())
+        assertEquals(setOf("p-a", "p-b"), data().list()!!.filter { it !in setOf("incoming", "parts") }.toSet())
         assertEquals("token", pass(listOf(job("x", b)), MapStore(), "p-a", HttpWire(url, "wrong"))!!.last)
     }
 
@@ -129,8 +134,8 @@ class ReceiverTest {
         assertEquals("", Setup.fetchText(url, "t0k", "p-e", name, sha(audio)))
     }
 
-    /** After a reinstall Sync's HEAD match writes the audio receipt at once; the text must still be asked for before any provider is paid. */
-    @Test fun aReinstalledPhoneGetsItsTextBackEvenWithAnAudioReceipt() {
+    /** After a reinstall Sync's HEAD match writes the audio receipt at once; the phone asks the server for the text it made or kept, proving it holds the audio with that receipt's hash. */
+    @Test fun aReinstalledPhoneGetsItsTextBackFromTheServer() {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
         val prefs = Prefs(ctx)
         val audio = Random(6).nextBytes(20_000)
@@ -138,9 +143,61 @@ class ReceiverTest {
         val text = "Hola, ¿qué tal?"
         assertEquals("ok", pass(listOf(job(name, audio), Job("t", "texto/$name.txt") { ByteArrayInputStream(text.toByteArray()) }), MapStore(), prefs.device)!!.last)
         Uploads(ctx)["5a1b2c3d4e5f"] = receipt(sha(audio), url)
-        val uri = Uri.parse("content://media/external/audio/media/1")
-        shadowOf(ctx.contentResolver).registerInputStream(uri, ByteArrayInputStream(audio))
-        assertEquals(text, Tx.restored(ctx, BackupConfig(url, "t0k"), prefs.device, Library.Rec(uri, name, 0, 0)))
+        val rec = Library.Rec(Uri.parse("content://media/external/audio/media/1"), name, 0, 0)
+        assertNull(Tx.serverTexts(ctx, BackupConfig(url, "t0k"), prefs.device, listOf(rec), Uploads(ctx), TxStates(ctx), kick = false))
+        assertEquals(text, Tx.text(ctx, name))
+    }
+
+    /** The whole server mode against the real receiver: the phone uploads audio with its languages, the server's command writes the text, the phone fetches it with the proof and indexes it. */
+    @Test fun theServerTranscribesAndThePhoneFetchesTheText() {
+        val hook = File(dir, "hook.py").apply { writeText("import os, sys\nsys.stdout.write('hola ' + os.environ['GRABADOR_LANGUAGES'] + ' ' + str(os.path.getsize(sys.argv[-1])))") }
+        val u = launch(mapOf("GRABADOR_TRANSCRIBE_CMD" to "python3 ${hook.path}"))
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = Prefs(ctx).apply { languages = listOf("es", "ro") }
+        val target = BackupConfig(u, "t0k") // plain http: only a test talks to loopback
+        assertEquals(true, (Setup.check(u, "t0k") as Setup.Check.Ok).transcribes)
+        val audio = Random(9).nextBytes(12_000)
+        val name = "2026-12-03_10-00-00_manual_8a1b2c3d4e5f"; val key = name.takeLast(12)
+        val rec = Library.Rec(Uri.parse("content://media/external/audio/media/2"), name, 0, 0)
+        val asked = mutableListOf<String>()
+        fun fetch(url: String, token: String, device: String, n: String, sha: String) = Setup.fetchText(url, token, device, n, sha).also { asked += n }
+        assertNull(Tx.serverTexts(ctx, target, prefs.device, listOf(rec), Uploads(ctx), TxStates(ctx), kick = false, fetch = ::fetch)) // not uploaded yet: the server is not even asked
+        assertTrue(asked.isEmpty())
+        assertEquals("ok", runPass(listOf(Job(key, "audio/$name.m4a") { ByteArrayInputStream(audio) }), Uploads(ctx), u, HttpWire(u, "t0k"), prefs.device, languages = languagesHeader(prefs.languages))!!.last)
+        assertEquals("es,ro", File(data(u), "${prefs.device}/lang/$name.txt").readText()) // the languages travelled with the audio
+        var got: String? = null
+        repeat(100) { // the server works in the background; the phone asks again on its next passes, here every 50 ms
+            if (got == null) { Tx.serverTexts(ctx, target, prefs.device, listOf(rec), Uploads(ctx), TxStates(ctx), kick = false, fetch = ::fetch); got = Tx.text(ctx, name); if (got == null) Thread.sleep(50) }
+        }
+        assertEquals("hola es,ro ${audio.size}", got)
+        assertEquals(listOf("server:"), TxInfos(ctx)[key]!!.used)
+        assertTrue(name in Search.get(ctx).search("hola").map { it.name }) // indexed for search like any text
+        val before = asked.size
+        Tx.serverTexts(ctx, target, prefs.device, listOf(rec), Uploads(ctx), TxStates(ctx), kick = false, fetch = ::fetch)
+        assertEquals(before, asked.size) // it has its text: nothing more is asked
+        assertEquals("hola es,ro ${audio.size}", File(data(u), "${prefs.device}/texto/$name.txt").readText()) // the server's copy is the one it made
+        // a server that cannot be reached or refuses the password is waited for, never a reason to transcribe
+        val lost = Library.Rec(Uri.parse("content://media/external/audio/media/3"), "2026-12-03_11-00-00_manual_9a1b2c3d4e5f", 0, 0)
+        Uploads(ctx)["9a1b2c3d4e5f"] = receipt(sha(audio), u)
+        assertEquals(TxFail.OFFLINE, Tx.serverTexts(ctx, BackupConfig(u, "wrong-password"), prefs.device, listOf(lost), Uploads(ctx), TxStates(ctx), kick = false)!!.kind)
+        Uploads(ctx)["9a1b2c3d4e5f"] = receipt(sha(audio), "https://127.0.0.1:1") // a receipt belongs to the server that gave it
+        assertEquals(TxFail.OFFLINE, Tx.serverTexts(ctx, BackupConfig("https://127.0.0.1:1", "t0k"), prefs.device, listOf(lost), Uploads(ctx), TxStates(ctx), kick = false)!!.kind)
+    }
+
+    @Test fun addPhoneMakesALinkTheAppDecodesAndTheReceiverAcceptsItAtOnce() {
+        val p = ProcessBuilder("python3", script.path, "add-phone", "Test phone", "--url", "https://grabador.example.invalid:8443").apply {
+            environment()["XDG_CONFIG_HOME"] = dir.path; environment()["GRABADOR_DIR"] = File(dir, "none").path
+        }.start()
+        val link = p.inputStream.bufferedReader().readText().trim()
+        assertEquals(0, p.waitFor())
+        val cfg = ConfigLink.decode(link)!! // the app's own decoder
+        assertEquals("https://grabador.example.invalid:8443", cfg.server!!.url); assertTrue(cfg.gemini.isEmpty() && cfg.cf.isEmpty()) // the server only, no keys
+        val tokens = File(dir, "grabador/tokens")
+        assertEquals("Test phone ${cfg.server!!.token}\n", tokens.readText())
+        assertTrue(Setup.check(url, cfg.server!!.token) is Setup.Check.Ok) // a running receiver reads the file at every request
+        assertEquals(Setup.Check.Denied, Setup.check(url, cfg.server!!.token.drop(1)))
+        tokens.writeText("") // the line is removed: that phone is out, the others are not
+        assertEquals(Setup.Check.Denied, Setup.check(url, cfg.server!!.token)); assertTrue(Setup.check(url, "t0k") is Setup.Check.Ok)
     }
 
     /** A re-transcribed text goes up with X-Replace: the receiver keeps the old version under its own name and GET (the reinstall restore) gives the newest. */
@@ -158,19 +215,20 @@ class ReceiverTest {
         assertEquals(v1, Setup.fetchText(url, "t0k", "p-v", name, sha(audio)))
         assertEquals("ok", pass(listOf(text(v2, true)), MapStore().also { it["t"] = "replace" }, "p-v")!!.last)
         assertEquals(v2, Setup.fetchText(url, "t0k", "p-v", name, sha(audio))) // newest
-        val old = File(dir, "data/p-v/texto/old").listFiles()!!.single()
+        val old = File(data(), "p-v/texto/old").listFiles()!!.single()
         assertEquals(v1, old.readText()) // the old version is still on the server
         assertTrue(old.name.startsWith("$name.") && old.name.endsWith("Z.txt"))
         assertEquals("ok", pass(listOf(text(v2, true)), MapStore(), "p-v")!!.last) // sent again (lost receipt): same bytes, nothing more archived
-        assertEquals(1, File(dir, "data/p-v/texto/old").list()!!.size)
+        assertEquals(1, File(data(), "p-v/texto/old").list()!!.size)
     }
 
-    @Test fun keysComeFromConfig() {
-        val k = Setup.fetch(url, "t0k")!!
-        assertEquals(listOf(CfKey("acct1", "cftok")), k.cf)
-        assertEquals(600, k.retxDaily) // 2 keys x 300 requests, shared by the phones that uploaded this week (none yet: counted as one)
-        assertEquals(listOf("g1", "g2"), k.gemini) // several keys: the receiver's list
-        assertNull(Setup.fetch(url, "wrong"))
-        assertNull(Setup.fetch("http://127.0.0.1:1", "t0k")) // nothing listens: null, never an exception
+    @Test fun configSaysOnlyWhetherTheServerTranscribesAndHandsOutNoKey() {
+        val c = request("$url/config", "t0k", 5_000)
+        val body = c.inputStream.bufferedReader().readText()
+        assertEquals("""{"transcribes": false}""", body.trim())
+        assertTrue(listOf("acct1", "cftok", "gk1", "BROAD-NEVER-SERVED").none { it in body }) // whatever is in its environment
+        assertEquals(false, (Setup.check(url, "t0k") as Setup.Check.Ok).transcribes)
+        assertEquals(Setup.Check.Denied, Setup.check(url, "wrong"))
+        assertEquals(Setup.Check.Offline, Setup.check("http://127.0.0.1:1", "t0k")) // nothing listens
     }
 }

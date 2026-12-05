@@ -14,11 +14,21 @@ private val CF_TOKEN = Regex("[0-9A-Za-z_-]{20,120}")
 fun validGemini(key: String) = GEMINI_KEY.matches(key)
 fun validCf(account: String, token: String) = CF_ACCOUNT.matches(account) && CF_TOKEN.matches(token)
 
+/** A key as the person pastes it, its provider recognised from the format: Gemini `AIza…`, Cloudflare `<account id>:<access key>`; null when it is neither. */
+sealed interface Pasted {
+    class Gemini(val key: String) : Pasted
+    class Cloudflare(val key: CfKey) : Pasted
+}
+
+fun classifyKey(text: String): Pasted? {
+    val t = text.trim()
+    if (validGemini(t)) return Pasted.Gemini(t)
+    val (account, token) = t.split(':').takeIf { it.size == 2 }?.map(String::trim) ?: return null
+    return if (validCf(account, token)) Pasted.Cloudflare(CfKey(account, token)) else null
+}
+
 /** `AIza…x3Fq`: enough to tell two keys apart, never enough to use one. */
 fun mask(key: String) = if (key.length > 8) key.take(4) + "…" + key.takeLast(4) else "…"
-
-/** Manual keys first (the person's own), then the server's when [useServer]; the same key twice counts once. */
-fun <T> mergeKeys(manual: List<T>, server: List<T>, useServer: Boolean): List<T> = (manual + if (useServer) server else emptyList()).distinct()
 
 /** What the ledger knows about one key, for its row in Settings. */
 sealed interface KeyStatus {
@@ -30,11 +40,13 @@ sealed interface KeyStatus {
     data object Refused : KeyStatus
 }
 
-fun geminiStatus(l: Ledger, key: String, now: Long = System.currentTimeMillis()): KeyStatus {
+/** A key is "cooling" only while every model is: it still works while one of them has room. Refused outranks everything. */
+fun geminiStatus(l: Ledger, key: String, now: Long = System.currentTimeMillis(), models: List<String> = GEMINI_MODELS): KeyStatus {
     val k = CfKey("gemini", key)
+    val back = models.minOf { l.coolUntil(k, it) }
     return when {
         l.refusedUntil(k) > now -> KeyStatus.Refused
-        l.coolUntil(k) > now -> KeyStatus.Cooling(l.coolUntil(k))
+        back > now -> KeyStatus.Cooling(back)
         l.worked(k) -> KeyStatus.Works
         else -> KeyStatus.Untested
     }

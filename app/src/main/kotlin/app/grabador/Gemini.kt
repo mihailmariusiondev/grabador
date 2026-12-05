@@ -17,12 +17,16 @@ import java.util.Base64
 // agreement with Workers AI, evenly through the call).
 
 const val GEMINI_API = "https://generativelanguage.googleapis.com/v1beta"
-const val GEMINI_MODEL = "gemini-3.5-flash-lite"
+/**
+ * The models, best first. The free tier counts per project AND per model: 20 requests a day (RPD) for the first four, 500 for the two lite ones; the day resets at midnight Pacific.
+ * A piece goes to the first model that has a usable key; a daily 429 on one model leaves the key free for the next ones.
+ */
+val GEMINI_MODELS = listOf("gemini-3.8-flash", "gemini-3.6-flash", "gemini-3-flash", "gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
+/** The two with 500 requests a day: re-transcribing old texts uses only these, never the 20-a-day ones that new calls need. */
+val GEMINI_LITE = GEMINI_MODELS.takeLast(2)
 /** Piece length: the longest the model followed to the end in the measurements above. */
 const val PIECE_US = 600_000_000L
 private const val MIN_PIECE_S = 30.0
-const val GEMINI_PROMPT = "Transcribe this entire phone call verbatim, from the first second to the last, in the original language(s) as spoken (Spanish, Romanian or English). " +
-    "Start a new line at least every 30 seconds with a timestamp [mm:ss]. Do not skip, summarize or translate anything; continue until the audio ends."
 /** Cooldown of the key after a 429 that says nothing better, in seconds. */
 private const val GEMINI_COOL_S = 60.0
 
@@ -101,12 +105,12 @@ fun geminiProblem(text: String, finish: String?, seconds: Double): String? {
 
 /** What one piece got from Gemini. */
 sealed interface Gem {
-    class Text(val text: String) : Gem
+    class Text(val text: String, val model: String) : Gem
     /** STOP with nothing: silence, or a miss; the caller decides. */
-    data object Empty : Gem
+    class Empty(val model: String) : Gem
     /** Busy, network error, short cooldown or an invalid answer, after every wait of this pass: ask again later, never use another engine for it yet. */
     class Later(val why: String, /** the answers fail [geminiProblem] (not busy, not offline): asking again today gives the same */ val bad: Boolean = false) : Gem
-    /** Not before [untilMs]: every key is on its daily quota or was refused (401/403/invalid), until midnight Pacific; [untilMs] 0 = no key at all. */
+    /** Not before [untilMs]: every key is on its daily quota (on every model) or was refused (401/403/invalid), until midnight Pacific; [untilMs] 0 = no key at all. */
     class Out(val untilMs: Long) : Gem
 }
 
@@ -121,21 +125,25 @@ fun nextPacificMidnightMs(now: Long): Long {
 private const val MAX_COOL_WAIT_MS = 3 * 60_000L
 
 /**
- * The Gemini keys. [transcribe] gives the result of one piece ([Gem]); each request goes to the usable key whose next free slot comes first. A key's state is kept in [ledger]:
- * requests start at least [gapMs] apart per key across every call and re-transcription (the free tier allows 15 a minute), a 429 cools that key (its retryDelay, or until
- * midnight Pacific for a daily quota) and the same turn goes on with another key at once, 401/403/invalid key cools it the same way (that may be account-level and temporary: tomorrow it is tried again). A 5xx, 408, other 4xx, a network error or an
+ * The Gemini keys over the [models] chain. [transcribe] gives the result of one piece ([Gem]); each request goes to the first model with a usable key, and among its keys to the one whose next free slot comes first.
+ * What a key knows is kept in [ledger]: requests start at least [gapMs] apart per key across every call and re-transcription (the free tier allows 15 a minute); a 429 cools that (key, model) (its retryDelay, or until
+ * midnight Pacific for a daily quota) and the same turn goes on with another key or the next model at once, and the key stays free for the other models; a model that does not exist (404) is left for the day the same way;
+ * 401/403/invalid key refuses the key itself for every model (that may be account-level and temporary: tomorrow it is tried again). A 5xx, 408, other 4xx, a network error or an
  * answer that fails [geminiProblem] is model-wide (503 "high demand" is not a key's fault): it is not spread over the keys but tried again after each of [waitsMs] (plus
  * jitter), so a 503 burst is waited out instead of handed to another engine; still failing = [Gem.Later]. Waits are short (a WorkManager worker may run 10 min,
  * https://developer.android.com/develop/background-work/background-tasks/persistent/how-to/long-running): the caller's WorkManager backoff does the long waiting.
  * Several keys of one Google project share its limits (https://ai.google.dev/gemini-api/docs/rate-limits.md.txt): rotation only helps with keys of different projects.
  */
-class Gemini(keys: List<String>, private val ledger: Ledger, private val api: String = GEMINI_API, private val gapMs: Long = 4_000, private val waitsMs: List<Long> = listOf(30_000, 120_000),
-             private val coolWaitMs: Long = MAX_COOL_WAIT_MS,
+class Gemini(keys: List<String>, private val ledger: Ledger, private val languages: List<String>, private val models: List<String> = GEMINI_MODELS, private val api: String = GEMINI_API,
+             private val gapMs: Long = 4_000, private val waitsMs: List<Long> = listOf(30_000, 120_000), private val coolWaitMs: Long = MAX_COOL_WAIT_MS,
              /** Why an attempt did not give a text, for the harness. */ private val onProblem: (String) -> Unit = {}) {
 
     private val ks = keys.map { CfKey("gemini", it) }
     /** HTTP requests sent, for the daily count of re-transcription. */
     val requests = java.util.concurrent.atomic.AtomicInteger()
+
+    /** When the first (key, model) pair is usable again (a refused key counts for every model). */
+    private fun backAt() = ks.minOf { k -> models.minOf { m -> maxOf(ledger.coolUntil(k, m), ledger.refusedUntil(k)) } }
 
     fun transcribe(aac: ByteArray, seconds: Double): Gem {
         val b64 = Base64.getEncoder().encode(aac)
@@ -148,53 +156,59 @@ class Gemini(keys: List<String>, private val ledger: Ledger, private val api: St
             turn@ while (true) {
                 val now = System.currentTimeMillis()
                 // choosing and reserving the slot in one step: pieces run in parallel and must not all pick the same key
-                val (k, at) = synchronized(ledger) { ks.filter { ledger.coolUntil(it) <= now }.minByOrNull { ledger.nextSlot(it) }?.let { it to ledger.slot(it, gapMs) } } ?: (null to 0L)
-                if (k == null) { // every key is cooling
-                    val soon = ks.minOf { ledger.coolUntil(it) }
+                val pick = synchronized(ledger) {
+                    models.firstNotNullOfOrNull { m ->
+                        ks.filter { ledger.refusedUntil(it) <= now && ledger.coolUntil(it, m) <= now }.minByOrNull { ledger.nextSlot(it) }?.let { Triple(it, m, ledger.slot(it, gapMs)) }
+                    }
+                }
+                if (pick == null) { // every key is cooling or refused on every model
+                    val soon = backAt()
                     if (soon - now > DAILY_FROM_MS) return Gem.Out(soon)
                     if (soon - now > coolWaitMs) return Gem.Later("cooling ${(soon - now) / 1000} s")
                     Thread.sleep(soon - now); continue@turn
                 }
+                val (k, model, at) = pick
                 val wait = at - System.currentTimeMillis()
                 if (wait > 0) Thread.sleep(wait)
                 requests.incrementAndGet()
                 bad = false
-                val (code, body, header) = try { post(k, b64) } catch (e: IOException) { why = e.toString(); onProblem(why); break@turn }
+                val (code, body, header) = try { post(k, model, b64) } catch (e: IOException) { why = e.toString(); onProblem(why); break@turn }
                 when {
                     code == 200 -> {
                         ledger.markWorked(k)
                         val r = parseGemini(body)
-                        why = geminiProblem(r.text, r.finish, seconds) ?: return Gem.Text(r.text)
+                        why = geminiProblem(r.text, r.finish, seconds) ?: return Gem.Text(r.text, model)
                         bad = true
                         onProblem(why)
-                        if (why == "empty") return Gem.Empty // STOP with nothing: silence or not, the caller decides
+                        if (why == "empty") return Gem.Empty(model) // STOP with nothing: silence or not, the caller decides
                         break@turn
                     }
-                    code == 429 -> { cool(k, body, header); why = "HTTP 429"; onProblem(why); if (++limited % ks.size == 0) break@turn } // another key now; every key limited once: next wait
+                    code == 429 -> { cool(k, model, body, header); why = "HTTP 429"; onProblem(why); if (++limited >= ks.size * models.size) break@turn } // another key or model now; every pair limited once: next wait
                     code == 401 || code == 403 || (code == 400 && "API_KEY_INVALID" in body) -> { ledger.refuse(k, nextPacificMidnightMs(System.currentTimeMillis())); onProblem("HTTP $code") } // not retried today: 403 can be a project or billing state
+                    code == 404 -> { ledger.cool(k, model, nextPacificMidnightMs(System.currentTimeMillis())); onProblem("HTTP 404 $model") } // no such model for this key: the next one, and again tomorrow
                     else -> { why = "HTTP $code"; onProblem("HTTP $code ${body.take(200)}"); break@turn }
                 }
             }
         }
-        val soon = ks.minOf { ledger.coolUntil(it) }
-        return if (soon - System.currentTimeMillis() > DAILY_FROM_MS) Gem.Out(soon) else Gem.Later(why, bad) // every key on a daily 429 after the last try
+        val soon = backAt()
+        return if (soon - System.currentTimeMillis() > DAILY_FROM_MS) Gem.Out(soon) else Gem.Later(why, bad) // every pair on a daily 429 after the last try
     }
 
-    private fun cool(k: CfKey, body: String, retryAfter: Double?) {
+    private fun cool(k: CfKey, model: String, body: String, retryAfter: Double?) {
         val delay = runCatching { JSONObject(body).getJSONObject("error").getJSONArray("details") }.getOrNull()
             ?.let { d -> (0 until d.length()).firstNotNullOfOrNull { d.getJSONObject(it).optString("retryDelay").removeSuffix("s").toDoubleOrNull() } }
         val now = System.currentTimeMillis()
         val until = if ("PerDay" in body) { // requests per day reset at midnight Pacific
             nextPacificMidnightMs(now)
         } else now + (((delay ?: retryAfter ?: GEMINI_COOL_S) * 1000).toLong() + 1000)
-        ledger.cool(k, until)
+        ledger.cool(k, model, until)
     }
 
     /** POST :generateContent with the audio inline (base64 of [b64]); the key goes in `x-goog-api-key`, never in the URL; no redirects, bounded timeouts. */
-    private fun post(k: CfKey, b64: ByteArray): Triple<Int, String, Double?> {
+    private fun post(k: CfKey, model: String, b64: ByteArray): Triple<Int, String, Double?> {
         val head = "{\"contents\":[{\"parts\":[{\"inlineData\":{\"mimeType\":\"audio/aac\",\"data\":\"".toByteArray()
-        val tail = ("\"}},{\"text\":" + JSONObject.quote(GEMINI_PROMPT) + "}]}],\"generationConfig\":{\"temperature\":0,\"maxOutputTokens\":65536}}").toByteArray()
-        val conn = (URL("$api/models/$GEMINI_MODEL:generateContent").openConnection() as HttpURLConnection).apply {
+        val tail = ("\"}},{\"text\":" + JSONObject.quote(geminiPrompt(languages)) + "}]}],\"generationConfig\":{\"temperature\":0,\"maxOutputTokens\":65536}}").toByteArray()
+        val conn = (URL("$api/models/$model:generateContent").openConnection() as HttpURLConnection).apply {
             instanceFollowRedirects = false
             connectTimeout = 15_000
             readTimeout = 300_000

@@ -60,11 +60,12 @@ fun digest(open: () -> InputStream, partBytes: Long = PART_BYTES): Digest {
  * answer to the part that completes the set carries the whole sha256, which is the only thing that counts as done.
  * [replace] (a re-transcribed text, always one PUT: texts are at most 1 MiB) sends `X-Replace: 1`: where HEAD says the receiver holds other bytes, the PUT makes them the
  * newest version and the receiver keeps the old ones in its own folder (see receiver.py); where it holds none, a plain upload.
+ * An audio carries [languages] (`X-Languages: es,ro`, what the person speaks) for the server's transcription.
  */
 fun upload(
-    wire: Wire, path: String, device: String?, d: Digest, open: () -> InputStream, partBytes: Long = PART_BYTES, chunkFrom: Long = CHUNK_FROM, replace: Boolean = false,
+    wire: Wire, path: String, device: String?, d: Digest, open: () -> InputStream, partBytes: Long = PART_BYTES, chunkFrom: Long = CHUNK_FROM, replace: Boolean = false, languages: String? = null,
 ): Pair<Int, String> {
-    val base = buildMap { put("X-Sha256", d.sha); device?.let { put("X-Device", it) }; if (replace) put("X-Replace", "1") }
+    val base = buildMap { put("X-Sha256", d.sha); device?.let { put("X-Device", it) }; if (replace) put("X-Replace", "1"); if (languages != null && path.startsWith("audio/")) put("X-Languages", languages) }
     val head = wire.send(Req("HEAD", path, base))
     if (replace && head.code == 409) return wire.send(Req("PUT", path, base, open, 0, d.size)).let { it.code to it.body } // other text stored: it moves aside (the receiver never deletes it)
     if (head.code != 404) return head.code to head.body
@@ -108,7 +109,7 @@ class PassEnd(val last: String, val retry: Boolean)
  */
 fun runPass(
     jobs: List<Job>, up: Store, url: String, wire: Wire, device: String?, stopped: () -> Boolean = { false }, now: () -> Long = System::currentTimeMillis,
-    partBytes: Long = PART_BYTES, chunkFrom: Long = CHUNK_FROM,
+    partBytes: Long = PART_BYTES, chunkFrom: Long = CHUNK_FROM, languages: String? = null,
 ): PassEnd? {
     var failed = false
     var offline = false
@@ -122,7 +123,7 @@ fun runPass(
         try {
             val d = digest(j.open, partBytes)
             if (have == d.sha) continue
-            val (code, body) = upload(wire, j.path, device, d, j.open, partBytes, chunkFrom, j.replace)
+            val (code, body) = upload(wire, j.path, device, d, j.open, partBytes, chunkFrom, j.replace, languages)
             diag("upload ${tag(j.receipt)} HTTP $code replace=${j.replace}")
             when (classify(code, body, d.sha)) {
                 Outcome.Ok -> record(receipt(d.sha, url, now()))

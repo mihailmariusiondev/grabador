@@ -2,6 +2,7 @@ package app.grabador
 
 import android.content.Context
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -9,7 +10,8 @@ import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
 import app.grabador.ui.Ago
 import app.grabador.ui.AppTheme
-import app.grabador.ui.Banner
+import app.grabador.ui.Engines
+import app.grabador.ui.Issue
 import app.grabador.ui.Fix
 import app.grabador.ui.KeyRow
 import app.grabador.ui.Perm
@@ -25,8 +27,7 @@ import app.grabador.ui.SetupActions
 import app.grabador.ui.SetupScreen
 import app.grabador.ui.SetupState
 import app.grabador.ui.ago
-import app.grabador.ui.banner
-import app.grabador.ui.health
+import app.grabador.ui.issue
 import app.grabador.ui.missing
 import app.grabador.ui.needsSetup
 import app.grabador.ui.verdict
@@ -73,17 +74,31 @@ class SetupFlowTest {
         assertTrue(all.missing().isEmpty())
     }
 
-    // --- the banner on the main screen ---
+    // --- the one status line of the main screen ---
 
-    @Test fun theBannerSaysSoWhenNoServerIsConnectedUnlessThePersonChoseThePhone() {
-        val unset = Server(ServerKind.Unset)
-        assertEquals(Banner.NoServer, banner(false, null, unset)) // after a reinstall: never silent
-        assertEquals(Banner.NoServer, banner(false, STORAGE_SERVER, unset)) // wanted a server, none saved
-        assertNull(banner(false, STORAGE_LOCAL, unset))
-        assertEquals(Banner.Rejected, banner(true, STORAGE_SERVER, Server(ServerKind.Token, 2)))
-        assertNull(banner(true, STORAGE_SERVER, Server(ServerKind.Ok)))
-        assertNull(banner(true, null, Server(ServerKind.Pending, 1)))
-        assertNull(banner(true, STORAGE_SERVER, Server(ServerKind.Offline, 1))) // no internet is waiting, not a thing to fix
+    private val ok = Server(ServerKind.Ok)
+    private fun status(fix: Fix? = null, e: Engines = Engines(1), s: Server = ok, low: Boolean = false) = issue(fix, e, s, low)
+
+    @Test fun theStatusLineSaysAllWorksOrTheOneThingThatDoesNot() {
+        assertNull(status()) // keys on the phone, calls recorded
+        assertNull(status(e = Engines(server = true, serverTranscribes = true)))
+        assertNull(status(e = Engines(server = true, serverTranscribes = null))) // not asked yet is not a problem
+        assertNull(status(s = Server(ServerKind.Offline, 3))) // no internet is waiting, not a thing to fix
+        assertNull(status(s = Server(ServerKind.Pending, 1), e = Engines(server = true, serverTranscribes = true)))
+        assertEquals(Issue.Calls, status(fix = Fix.Mic)) // calls first, whatever else is wrong
+        assertEquals(Issue.Calls, status(fix = Fix.Accessibility, e = Engines(0), low = true))
+        assertEquals(Issue.LowSpace, status(low = true, e = Engines(0)))
+        val srv = Engines(server = true, serverTranscribes = true)
+        assertEquals(Issue.NoServer, status(e = srv, s = Server(ServerKind.Unset))) // chose a server, none connected: never silent
+        assertEquals(Issue.Rejected, status(e = srv, s = Server(ServerKind.Token, 2)))
+        assertEquals(Issue.ServerDown, status(e = srv, s = Server(ServerKind.Stale, 3)))
+        assertEquals(Issue.ServerDown, status(e = srv, s = Server(ServerKind.Unreachable, 1)))
+        assertEquals(Issue.ServerNoTx, status(e = Engines(server = true, serverTranscribes = false)))
+        assertEquals(Issue.NoKeys, status(e = Engines(0, 0))) // the phone alone and no key
+        assertNull(status(e = Engines(0, 1))) // one Cloudflare account is enough to transcribe
+        assertNull(status(e = Engines(0, 0, server = true, serverTranscribes = true))) // with a server, keys are not its business
+        assertNull(status(e = Engines(1, 0), s = Server(ServerKind.Unset))) // the phone alone never needs a server
+        assertNull(status(e = Engines(1, 0), s = Server(ServerKind.Token, 2))) // and a stale password of a server nobody uses does not speak
     }
 
     @Test fun theVerdictIsTheLastCheckOtherwiseWhatTheBackupPassesFound() {
@@ -98,15 +113,6 @@ class SetupFlowTest {
     @Test fun relativeTimeUsesTheLargestUnit() {
         assertEquals(Ago.Now to 0, ago(59_000)); assertEquals(Ago.Min to 1, ago(60_000)); assertEquals(Ago.Min to 59, ago(59 * 60_000L))
         assertEquals(Ago.Hour to 1, ago(3_600_000)); assertEquals(Ago.Hour to 23, ago(23 * 3_600_000L)); assertEquals(Ago.Day to 1, ago(86_400_000)); assertEquals(Ago.Day to 12, ago(12 * 86_400_000L + 5))
-    }
-
-    @Test fun anEngineIsFineWhileOneKeyWorksOrIsUntried() {
-        fun row(s: KeyStatus) = KeyRow("k", s, true)
-        assertNull(health(emptyList()))
-        assertEquals(KeyStatus.Works, health(listOf(row(KeyStatus.Refused), row(KeyStatus.Works))))
-        assertEquals(KeyStatus.Untested, health(listOf(row(KeyStatus.Cooling(5)), row(KeyStatus.Untested))))
-        assertEquals(10L, (health(listOf(row(KeyStatus.Cooling(30)), row(KeyStatus.Cooling(10)))) as KeyStatus.Cooling).untilMs) // the nearest retry time
-        assertEquals(KeyStatus.Refused, health(listOf(row(KeyStatus.Refused))))
     }
 
     @Test fun theChoiceIsRemembered() {
@@ -147,66 +153,136 @@ class SetupFlowTest {
 
     // --- what the screens say ---
 
-    private fun settings(perms: Perms = all, server: ServerView? = ServerView("https://receiver.example.invalid", ServerResult.Ok), gemini: List<KeyRow> = emptyList(), fix: Fix? = null) =
-        SettingsState(perms, fix, true, "hidden", server, gemini = gemini)
+    private val server = ServerView("https://receiver.example.invalid", ServerResult.Ok)
+    private val keys = listOf(KeyRow("AIza…x3Fq", "Gemini", KeyStatus.Works), KeyRow("0123…cdef", "Cloudflare", KeyStatus.Cooling(1_800_000_000_000)))
+    private fun settings(perms: Perms = all, storage: String? = STORAGE_LOCAL, server: ServerView? = null, keys: List<KeyRow> = emptyList(), tx: Boolean? = null, languages: List<String> = listOf("es", "ro")) =
+        SettingsState(perms, true, "hidden", languages, storage, server, tx, keys)
 
     private fun show(s: SettingsState, a: SettingsActions = SettingsActions()) = rule.setContent { AppTheme(false) { SettingsScreen(s, a) } }
 
     private fun ComposeRule.count(t: String, sub: Boolean = false) = onAllNodes(hasText(t, substring = sub)).fetchSemanticsNodes().size
 
-    @Test fun completePermissionsAreOneLineAndMissingOnesAreListed() {
-        show(settings(all))
-        assertEquals(1, rule.count("Todo concedido")); assertEquals(0, rule.count("Micrófono"))
-        rule.onNodeWithText("Todo concedido").performClick()
-        assertEquals(1, rule.count("Micrófono")) // tapping opens the list
+    @Test fun completePermissionsAreOneLineAndNothingIsHiddenBehindATap() {
+        show(settings())
+        assertEquals(1, rule.count("Todo concedido")); assertEquals(0, rule.count("Micrófono")); assertEquals(0, rule.count("Avanzado"))
     }
 
-    @Test fun missingPermissionsShowOpenWithTheirButtons() {
+    @Test fun onlyMissingPermissionsAreListedWithTheirButtons() {
         show(settings(Perms(false, true, true, true, true, true, true)))
-        assertEquals(1, rule.count("Falta 1 permiso")); assertEquals(1, rule.count("Accesibilidad"))
+        assertEquals(1, rule.count("Falta 1 permiso")); assertEquals(1, rule.count("Accesibilidad")); assertEquals(0, rule.count("Micrófono")); assertEquals(0, rule.count("Todo concedido"))
     }
 
-    @Test fun theShareDialogHasAWorkingCheckboxOnlyWhenThereAreTypedKeys() {
-        val own = listOf(KeyRow("AIza…x3Fq", KeyStatus.Works, true), KeyRow("AIza…9kLm", KeyStatus.Works, false))
-        show(settings(gemini = own))
-        rule.onNodeWithText("Enviar enlace a otro móvil").performClick()
-        rule.onNodeWithText("Incluir también las claves que escribiste (1)").assertIsEnabled() // enabled and on: not greyed out
-        assertEquals(0, rule.count("Las claves de transcripción las pone tu servidor."))
-        assertEquals(1, rule.count("contraseña de tu servidor", sub = true)) // the warning is there
+    @Test fun theLanguagesShowAsPlainNamesAndTheDialogStopsAtFive() {
+        var saved: List<String>? = null
+        show(settings(languages = listOf("es", "en", "ro", "ca", "fr")), SettingsActions(setLanguages = { saved = it }))
+        assertEquals(1, rule.count("Español, Inglés, Rumano, Catalán, Francés")) // the phone's names, no codes
+        rule.onAllNodes(hasText("Cambiar"))[0].performClick()
+        rule.onNodeWithText("Alemán").assertIsNotEnabled() // five is the limit: the rest wait until one is unticked
+        rule.onNodeWithText("Catalán").performClick() // untick one...
+        rule.onNodeWithText("Alemán").assertIsEnabled() // ...and room is back
+        rule.onNodeWithText("Guardar").performClick()
+        assertEquals(setOf("es", "en", "ro", "fr"), saved!!.toSet())
     }
 
-    @Test fun withNoTypedKeysTheDialogSaysTheServerSuppliesThem() {
-        show(settings(gemini = listOf(KeyRow("AIza…x3Fq", KeyStatus.Works, true))))
-        rule.onNodeWithText("Enviar enlace a otro móvil").performClick()
-        assertEquals(1, rule.count("Las claves de transcripción las pone tu servidor."))
-        assertEquals(0, rule.count("Incluir también las claves", sub = true))
-        rule.onNodeWithText("Compartir").assertIsEnabled() // the link always carries the server
+    @Test fun storageOnThePhoneShowsTheKeysOneRowEachWithTheirState() {
+        show(settings(keys = keys))
+        assertEquals(1, rule.count("Solo en este móvil")); assertEquals(1, rule.count("En un servidor")); assertEquals(0, rule.count("Conectado", sub = true))
+        assertEquals(1, rule.count("AIza…x3Fq · Gemini")); assertEquals(1, rule.count("funciona"))
+        assertEquals(1, rule.count("0123…cdef · Cloudflare")); assertEquals(1, rule.count("vuelve a las", sub = true)) // from the time the limit comes back
+        assertEquals(1, rule.count("Añadir clave")); assertEquals(1, rule.count("aistudio.google.com/apikey", sub = true)) // and where to get one
+        assertEquals(0, rule.count("Las pasa a texto tu servidor"))
     }
 
-    @Test fun theSharedLinkCarriesTypedKeysOnlyWhenTheBoxIsOn() {
-        var asked: Boolean? = null
-        show(settings(gemini = listOf(KeyRow("AIza…9kLm", KeyStatus.Works, false))), SettingsActions(shareConfig = { asked = it }))
-        rule.onNodeWithText("Enviar enlace a otro móvil").performClick()
-        rule.onNodeWithText("Incluir también las claves que escribiste (1)").performClick() // off
+    @Test fun withNoKeysThePhoneSaysNothingIsTranscribed() {
+        show(settings())
+        assertEquals(1, rule.count("Sin claves: las llamadas no se pasan a texto"))
+    }
+
+    @Test fun inServerModeThereAreNoKeysAndTheServerIsNamed() {
+        show(settings(storage = STORAGE_SERVER, server = server, keys = keys, tx = true))
+        assertEquals(1, rule.count("Conectado a receiver.", sub = true)) // the host, in words
+        assertEquals(1, rule.count("Las pasa a texto tu servidor")); assertEquals(0, rule.count("Añadir clave")); assertEquals(0, rule.count("AIza…x3Fq · Gemini")) // the keys of the person are not used here
+    }
+
+    @Test fun aServerThatDoesNotTranscribeIsSaidAndANotConnectedOneToo() {
+        show(settings(storage = STORAGE_SERVER, server = server, tx = false))
+        assertEquals(1, rule.count("Tu servidor no las pasa a texto", sub = true))
+    }
+
+    @Test fun chosenButNotConnectedOffersToConnect() {
+        var typed = 0
+        show(settings(storage = STORAGE_SERVER), SettingsActions(testServer = { _, _, _ -> typed++ }))
+        assertEquals(1, rule.count("Sin conectar")); assertEquals(1, rule.count("Las pasará a texto tu servidor cuando lo conectes"))
+        rule.onNodeWithText("Conectar").assertIsEnabled()
+    }
+
+    @Test fun choosingWhereTheRecordingsGoAsksBeforeDisconnecting() {
+        var chosen: String? = null; var removed = 0
+        show(settings(storage = STORAGE_SERVER, server = server), SettingsActions(chooseStorage = { chosen = it }, removeServer = { removed++ }))
+        rule.onAllNodes(hasText("Solo en este móvil"))[0].performClick()
+        assertEquals(1, rule.count("¿Desconectar del servidor?")); assertEquals(0, removed) // a server is never dropped by one tap
+        rule.onNodeWithText("Desconectar").performClick()
+        assertEquals(1, removed); assertNull(chosen)
+    }
+
+    @Test fun choosingAServerFromThePhoneIsOneTap() {
+        var chosen: String? = null
+        show(settings(storage = STORAGE_LOCAL), SettingsActions(chooseStorage = { chosen = it }))
+        rule.onAllNodes(hasText("En un servidor"))[0].performClick()
+        assertEquals(STORAGE_SERVER, chosen)
+    }
+
+    @Test fun theShareDialogSaysWhatTheLinkCarriesPerMode() {
+        var shared = 0
+        show(settings(storage = STORAGE_SERVER, server = server), SettingsActions(shareConfig = { shared++ }))
+        rule.onNodeWithText("Compartir configuración").performClick()
+        assertEquals(1, rule.count("contraseña de tu servidor", sub = true)); assertEquals(0, rule.count("Incluir", sub = true)) // no checkbox: the server is all there is
         rule.onNodeWithText("Compartir").performClick()
-        assertEquals(false, asked)
+        assertEquals(1, shared)
     }
 
-    @Test fun pasteIsInSettingsAndSetupAndTheTypedFieldsAreHiddenUntilAsked() {
+    @Test fun onThePhoneAloneTheShareDialogSaysItCarriesTheKeys() {
+        show(settings(keys = keys))
+        rule.onNodeWithText("Compartir configuración").performClick()
+        assertEquals(1, rule.count("recibirá tus claves de transcripción", sub = true))
+    }
+
+    @Test fun sharingIsOffWithNothingToShare() {
+        show(settings())
+        rule.onNodeWithText("Compartir configuración").assertIsNotEnabled()
+        assertEquals(1, rule.count("Primero conecta un servidor o añade una clave."))
+    }
+
+    @Test fun pasteIsAlwaysThereAndTheTypedFieldsAreHiddenUntilAsked() {
         var pastes = 0
-        show(settings(server = null), SettingsActions(paste = { pastes++ }))
+        show(settings(storage = STORAGE_SERVER), SettingsActions(paste = { pastes++ }))
         assertEquals(0, rule.count("Dirección", sub = true)) // no raw fields on the screen
-        rule.onAllNodes(hasText("Pegar enlace de configuración")).fetchSemanticsNodes().let { assertEquals(2, it.size) } // the server card and the sharing section
-        rule.onAllNodes(hasText("Pegar enlace de configuración"))[0].performClick()
+        rule.onNodeWithText("Pegar configuración").performClick()
         assertEquals(1, pastes)
-        assertEquals(1, rule.count("Escribir dirección y contraseña")) // the way to the fields
+    }
+
+    @Test fun noScreenTextUsesTheWordsAnOrdinaryPersonDoesNotKnow() {
+        val xml = java.io.File("src/main/res/values/strings.xml").readText()
+        val values = Regex("<string name=\"[^\"]+\">(.*?)</string>", RegexOption.DOT_MATCHES_ALL).findAll(xml).map { it.groupValues[1] }.toList()
+        assertTrue(values.size > 200)
+        for (w in listOf("token", "receptor", "plan b", "cupo", "avanzado", "api key")) assertEquals(w, emptyList<String>(), values.filter { w in it.lowercase() })
     }
 
     @Test fun theGuideReadsReadyOnlyWithPermissionsAndAnAnswer() {
         var closed = 0
         fun guide(s: SetupState) = rule.setContent { AppTheme(false) { SetupScreen(s, SetupActions(close = { closed++ })) } }
-        guide(SetupState(all, STORAGE_LOCAL, null))
+        guide(SetupState(all, STORAGE_LOCAL, null, listOf("es"), keys = 1))
         rule.onNodeWithText("Empezar").performClick(); assertEquals(1, closed)
+    }
+
+    @Test fun onThePhoneAloneTheGuideAsksForAKeyAndSaysWhereToGetOne() {
+        rule.setContent { AppTheme(false) { SetupScreen(SetupState(all, STORAGE_LOCAL, null, listOf("es"), keys = 0), SetupActions()) } }
+        assertEquals(0, rule.count("Empezar")); assertEquals(1, rule.count("Añadir clave")); assertEquals(1, rule.count("aistudio.google.com/apikey", sub = true))
+    }
+
+    @Test fun theGuideShowsTheLanguagesStepBetweenPermissionsAndStorage() {
+        rule.setContent { AppTheme(false) { SetupScreen(SetupState(all, null, null, listOf("es", "ro")), SetupActions()) } }
+        assertEquals(1, rule.count("Español, Rumano")); assertEquals(1, rule.count("Idiomas de tus llamadas"))
     }
 
     @Test fun theGuideWithMissingStepsOffersToFinishLater() {
@@ -219,16 +295,16 @@ class SetupFlowTest {
         var chosen: String? = null
         val step = androidx.compose.runtime.mutableStateOf<String?>(null)
         rule.setContent { AppTheme(false) { SetupScreen(SetupState(all, step.value, null), SetupActions(choose = { chosen = it; step.value = it })) } }
-        assertEquals(0, rule.count("Pegar enlace de configuración")) // nothing to paste until the server is the answer
-        rule.onNodeWithText("También en mi servidor").performClick()
+        assertEquals(0, rule.count("Pegar configuración")) // nothing to paste until the server is the answer
+        rule.onNodeWithText("En un servidor").performClick()
         assertEquals(STORAGE_SERVER, chosen)
-        assertEquals(1, rule.count("Pegar enlace de configuración")); assertEquals(1, rule.count("Escribir dirección y contraseña"))
+        assertEquals(1, rule.count("Pegar configuración")); assertEquals(1, rule.count("Escribir dirección y contraseña"))
     }
 
     @Test fun aRefusedServerShowsTheReasonInPlainWords() {
         rule.setContent { AppTheme(false) { SetupScreen(SetupState(all, STORAGE_SERVER, ServerView("https://receiver.example.invalid", ServerResult.Denied)), SetupActions()) } }
         assertEquals(1, rule.count("No se puede conectar: revisa la contraseña"))
-        assertEquals(1, rule.count("Cambiar")); assertEquals(1, rule.count("Desconectar"))
+        assertEquals(2, rule.count("Cambiar")) // the languages step and the server card
     }
 }
 

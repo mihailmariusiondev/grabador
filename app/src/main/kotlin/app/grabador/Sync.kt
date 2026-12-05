@@ -82,9 +82,10 @@ class SyncWorker(private val c: Context, p: WorkerParameters) : Worker(c, p) {
             )
         }
         val end = runPass(jobs, up, url, HttpWire(url, target.token) { conn = it }, prefs.device,
-            stopped = { isStopped || prefs.backup != target }) ?: return Result.retry()
+            stopped = { isStopped || prefs.backup != target }, languages = languagesHeader(prefs.languages)) ?: return Result.retry()
         diag("sync pass jobs=${jobs.size} end=${end.last} retry=${end.retry}")
         up[Uploads.LAST] = "${end.last} $url"
+        if (end.last == "ok" || end.last == "error") Tx.kick(c) // what was just copied may already have its text on the server
         return if (end.retry) Result.retry() else Result.success()
     }
 }
@@ -96,7 +97,7 @@ class SyncWorker(private val c: Context, p: WorkerParameters) : Worker(c, p) {
 class WatchWorker(private val c: Context, p: WorkerParameters) : Worker(c, p) {
     override fun doWork(): Result {
         runCatching { Library.recoverOrphans(c) } // a raw file a full disk could not save is retried here, not only when the service restarts
-        runCatching { Setup.refresh(Prefs(c)) } // keys the server rotated reach every phone
+        runCatching { Setup.refresh(Prefs(c)) } // does the server transcribe? it can change with its owner's setup
         Sync.kick(c)
         Tx.kick(c)
         var running = GrabadorService.instance != null

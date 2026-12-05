@@ -8,7 +8,6 @@ import java.util.Locale
 import kotlin.math.roundToInt
 import app.grabador.Fact
 import app.grabador.R
-import app.grabador.STORAGE_LOCAL
 import app.grabador.spoken
 import app.grabador.TxInfo
 
@@ -34,11 +33,15 @@ fun txState(state: String?, running: Boolean): TxState = when {
     else -> TxState.Waiting
 }
 
-/** Transcription keys held per engine: the help texts name the engine that failed, the home line counts them. */
-class Engines(val gemini: Int = 0, val cf: Int = 0)
+/**
+ * Who transcribes: with [server] the server does ([serverTranscribes] = what its `/config` said, null = not asked yet); otherwise the phone, with the keys held per engine
+ * (the help texts name the engine that failed, the status line counts them).
+ */
+class Engines(val gemini: Int = 0, val cf: Int = 0, val server: Boolean = false, val serverTranscribes: Boolean? = null)
 
 /** The engine a text that is still pending is waiting on: Gemini goes first, Cloudflare answers when Gemini cannot; only Cloudflare errors reach [TxState.Failed]. */
 fun engineName(tx: TxState, e: Engines) = when {
+    e.server -> "tu servidor"
     tx == TxState.Failed -> if (e.cf > 0) "Cloudflare" else "Gemini"
     tx == TxState.Quota && e.gemini > 0 && e.cf > 0 -> "Gemini y Cloudflare"
     tx == TxState.Quota -> if (e.cf > 0) "Cloudflare" else "Gemini"
@@ -99,7 +102,8 @@ fun providerName(p: String): String {
     val engine = p.substringBefore(':')
     return when (engine) {
         "restored" -> "texto recuperado de la copia del servidor (sin gastar cuota)"
-        "gemini" -> "Gemini 3.5 Flash-Lite"
+        "server" -> "transcrito por tu servidor"
+        "gemini" -> (listOf("Gemini") + p.substringAfter(':', "").removePrefix("gemini-").split('-').filter(String::isNotEmpty).map { it.replaceFirstChar(Char::uppercase) }).joinToString(" ") // gemini-3.5-flash-lite = Gemini 3.5 Flash Lite
         else -> (if (engine == "cloudflare") "Cloudflare Workers AI" else if (engine == "groq") "Groq" else engine) + " (" + p.substringAfter(':') + ")"
     }
 }
@@ -200,12 +204,18 @@ val Perms.required get() = accessibility && mic && phone
 /** The guided setup opens by itself while recording cannot work, or while the person has not said where the recordings go (a server counts as that answer). */
 fun needsSetup(p: Perms, hasServer: Boolean, storage: String?) = !p.required || (!hasServer && storage == null)
 
-/** The card at the top of the main screen: no server although one may be expected, or a server that refuses the password. */
-enum class Banner { NoServer, Rejected }
+/** The one thing the main screen says besides "Todo funciona": what needs the person, most urgent first. [Calls] carries its own [Fix]. */
+enum class Issue { Calls, LowSpace, NoServer, Rejected, ServerDown, ServerNoTx, NoKeys }
 
-fun banner(hasServer: Boolean, storage: String?, s: Server): Banner? = when {
-    !hasServer && storage != STORAGE_LOCAL -> Banner.NoServer
-    hasServer && s.kind == ServerKind.Token -> Banner.Rejected
+/** null = everything works. In server mode the server is what must work (connected, accepting the password, answering, transcribing); on the phone alone it is the keys. */
+fun issue(fix: Fix?, e: Engines, s: Server, lowSpace: Boolean): Issue? = when {
+    fix != null -> Issue.Calls
+    lowSpace -> Issue.LowSpace
+    e.server && s.kind == ServerKind.Unset -> Issue.NoServer
+    e.server && s.kind == ServerKind.Token -> Issue.Rejected
+    e.server && s.red -> Issue.ServerDown
+    e.server && e.serverTranscribes == false -> Issue.ServerNoTx
+    !e.server && e.gemini + e.cf == 0 -> Issue.NoKeys
     else -> null
 }
 

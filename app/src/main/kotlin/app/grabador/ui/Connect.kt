@@ -88,21 +88,26 @@ fun Verdict(result: ServerResult, checking: Boolean, big: Boolean, modifier: Mod
 /** The address with a break allowed after each dot, so a long name wraps instead of running off the card. */
 internal fun wrapHost(origin: String) = java.net.URI(origin).rawAuthority.replace(".", ".​")
 
-/** The saved server: verdict, address, the latest copy, and the two things a person can do with it. */
+/** The saved server on one card: "Conectado a <host>" (and the latest copy) or the plain reason it is not, with the one button that opens the address and password. */
 @Composable
-fun ServerCard(v: ServerView, big: Boolean, change: () -> Unit, disconnect: () -> Unit, modifier: Modifier = Modifier) {
+fun ServerRow(v: ServerView, big: Boolean, change: () -> Unit, modifier: Modifier = Modifier) {
+    val ok = v.verdict == ServerResult.Ok && !v.checking
     Surface(modifier.fillMaxWidth(), MaterialTheme.shapes.medium, MaterialTheme.colorScheme.surfaceVariant) {
         Column(Modifier.padding(Spacing.lg), verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-            Verdict(v.verdict, v.checking, big)
-            Text(wrapHost(v.origin), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
-            if (v.verdict == ServerResult.Ok && !v.checking) Text(
-                v.lastCopy?.let { agoText(it) }?.let { stringResource(R.string.last_copy, it) } ?: stringResource(R.string.last_copy_none),
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm), verticalAlignment = Alignment.CenterVertically) {
-                OutlinedButton(change, Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.server_change)) }
-                TextButton(disconnect, Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.server_disconnect), color = MaterialTheme.colorScheme.error) }
+            if (ok) Row(verticalAlignment = Alignment.Top) {
+                Icon(Icons.Rounded.CheckCircle, null, Modifier.size(if (big) 48.dp else 28.dp), MaterialTheme.extended.success)
+                Column(Modifier.padding(start = Spacing.md)) {
+                    Text(stringResource(R.string.connected_to, wrapHost(v.origin)), style = if (big) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+                    Text(
+                        v.lastCopy?.let { agoText(it) }?.let { stringResource(R.string.last_copy, it) } ?: stringResource(R.string.last_copy_none),
+                        Modifier.padding(top = Spacing.xs), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            } else {
+                Verdict(v.verdict, v.checking, big)
+                Text(wrapHost(v.origin), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
             }
+            OutlinedButton(change, Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.server_change)) }
         }
     }
 }
@@ -160,16 +165,3 @@ fun DisconnectDialog(close: () -> Unit, go: () -> Unit) = AlertDialog(
     confirmButton = { TextButton({ go(); close() }) { Text(stringResource(R.string.server_disconnect)) } },
     dismissButton = { TextButton(close) { Text(stringResource(R.string.cancel)) } },
 )
-
-/** A row that opens and closes what is under it; [open] is read by TalkBack as the row's state. */
-@Composable
-fun Expander(open: Boolean, onToggle: () -> Unit, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
-    val state = stringResource(if (open) R.string.state_open else R.string.state_closed)
-    Row(
-        modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(role = Role.Button, onClick = onToggle).semantics { stateDescription = state },
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) { content() }
-        Icon(if (open) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null, Modifier.padding(start = Spacing.sm).size(24.dp), MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-}

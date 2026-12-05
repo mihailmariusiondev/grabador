@@ -34,50 +34,78 @@ class SetupTest {
         assertNull(backupConfig(ok.url, "token with spaces"))
     }
 
-    @Test fun changingOrDisablingBackupCannotApplyOldReceiverKeys() {
+    @Test fun theServerAnswersOnlyWhetherItTranscribesAndTheAnswerBelongsToTheSavedServer() {
+        assertEquals(true, Setup.parseConfig("""{"transcribes":true}""")); assertEquals(false, Setup.parseConfig("""{"transcribes":false,"x":1}"""))
+        assertNull(Setup.parseConfig("not json")); assertNull(Setup.parseConfig("[1]")); assertNull(Setup.parseConfig("{}")); assertNull(Setup.parseConfig("""{"gemini_keys":["k"]}"""))
         val p = Prefs(c)
         val a = backupConfig("https://first.example.invalid", token)!!
         val b = backupConfig("https://second.example.invalid", token)!!
-        val keys = Keys(emptyList(), listOf("test-provider-key"), 50)
+        assertNull(p.serverTx)
         p.configureBackup(a)
-        assertEquals(a, Prefs(c).backup)
-        assertTrue(p.refreshBackupKeys(a, keys))
+        assertTrue(p.rememberTranscribes(a, true)); assertEquals(true, Prefs(c).serverTx)
+        assertTrue(!p.rememberTranscribes(b, false)); assertEquals(true, p.serverTx) // an answer of another server is not kept
         p.configureBackup(b)
-        assertTrue(p.geminiKeys.isEmpty())
-        assertEquals(RETX_DAILY, p.retxDaily)
-        assertTrue(!p.refreshBackupKeys(a, keys))
-        p.configureBackup(null)
-        assertNull(Prefs(c).backup)
-        assertTrue(!p.refreshBackupKeys(b, keys))
+        assertNull(p.serverTx) // a new server is asked again
+        p.rememberTranscribes(b, false); p.configureBackup(null)
+        assertNull(Prefs(c).backup); assertNull(Prefs(c).serverTx)
+        assertTrue(!p.rememberTranscribes(b, true))
     }
 
-    @Test fun configIsParsedAndNeverWipesWorkingKeys() {
-        val k = parseKeys("""{"cf":"acct1:cftok","groq":["ga"],"cf_cap_usd":5,"retx_daily":150}""")!! // unknown fields are ignored
-        assertEquals(listOf(CfKey("acct1", "cftok")), k.cf); assertEquals(150, k.retxDaily)
-        assertNull(parseKeys("not json")); assertNull(parseKeys("[1]"))
-        val half = parseKeys("""{"cf":"broken","retx_daily":-5}""")!!
-        assertTrue(half.cf.isEmpty() && half.retxDaily == null)
+    @Test fun whoTranscribesFollowsTheStorageAndTheServer() {
+        assertEquals(Mode.Phone, transcriber(null, false)) // a fresh install: the person's own keys
+        assertEquals(Mode.Phone, transcriber(STORAGE_LOCAL, false))
+        assertEquals(Mode.Server, transcriber(STORAGE_SERVER, false)) // chose a server, not connected yet: the phone still does not transcribe
+        assertEquals(Mode.Server, transcriber(null, true)); assertEquals(Mode.Server, transcriber(STORAGE_SERVER, true))
         val p = Prefs(c)
-        assertEquals(RETX_DAILY, p.retxDaily) // until the receiver says
-        Setup.apply(p, k)
-        assertEquals(listOf(CfKey("acct1", "cftok")), p.cfKeys); assertEquals(150, p.retxDaily)
-        Setup.apply(p, half) // an empty or broken answer changes nothing
-        assertEquals(listOf(CfKey("acct1", "cftok")), p.cfKeys); assertEquals(150, p.retxDaily)
-        Setup.apply(p, Keys(listOf(CfKey("a2", "t2")))) // a rotated set replaces the old one
-        assertEquals(listOf(CfKey("a2", "t2")), p.cfKeys); assertEquals(emptyList<String>(), p.geminiKeys) // a receiver without a Gemini key: none
-        val g = parseKeys("""{"cf":"acct1:cftok","gemini_keys":[" gk1 "]}""")!!
-        assertEquals(listOf("gk1"), g.gemini)
-        assertTrue(parseKeys("""{"gemini":"single"}""")!!.gemini.isEmpty()) // only the list is read
-        Setup.apply(p, g); assertEquals(listOf("gk1"), p.geminiKeys)
-        Setup.apply(p, k); assertEquals(listOf("gk1"), p.geminiKeys) // an answer without the field never wipes a working key
-        val only = parseKeys("""{"gemini_keys":["g5"],"retx_daily":300}""")!! // a receiver with Gemini only: no cf field
-        assertTrue(only.cf.isEmpty()); assertEquals(listOf("g5"), only.gemini)
-        Setup.apply(p, only); assertEquals(listOf("g5"), p.geminiKeys); assertEquals(listOf(CfKey("acct1", "cftok")), p.cfKeys); assertEquals(300, p.retxDaily) // stored Workers AI keys stay
-        val m = parseKeys("""{"cf":"acct1:cftok","gemini_keys":[" g1 ","g2",""]}""")!! // blanks dropped
-        assertEquals(listOf("g1", "g2"), m.gemini)
-        Setup.apply(p, m); assertEquals(listOf("g1", "g2"), p.geminiKeys)
-        c.getSharedPreferences("grabador", Context.MODE_PRIVATE).edit().putString("gemini", "old-single-key").apply() // what an update finds on a phone: one line, now read as the server's
-        assertEquals(listOf("old-single-key"), p.geminiKeys)
+        assertEquals(Mode.Phone, p.mode)
+        p.storage = STORAGE_SERVER; assertEquals(Mode.Server, p.mode)
+        p.storage = STORAGE_LOCAL; assertEquals(Mode.Phone, p.mode)
+        p.configureBackup(backupConfig("https://first.example.invalid", token)); assertEquals(Mode.Server, p.mode)
+    }
+
+    private fun old() = c.getSharedPreferences("grabador", Context.MODE_PRIVATE)
+
+    @Test fun aPhoneFrom1110WithAServerBecomesServerModeAndDropsWhatTheServerGave() {
+        old().edit().putString("url", "https://first.example.invalid").putString("token", token)
+            .putString("gemini", "server-gemini-key").putString("cf", "srvacc srvtok").putInt("retx_daily", 150).putBoolean("server_keys", false)
+            .putString("mgemini", "AIza" + "a".repeat(35)).putString("mcf", "0123456789abcdef0123456789abcdef " + "t".repeat(40)).putString("bubble", "calls").apply()
+        val p = Prefs(c)
+        assertEquals(STORAGE_SERVER, p.storage); assertEquals(Mode.Server, p.mode)
+        assertEquals(backupConfig("https://first.example.invalid", token), p.backup) // the server stays
+        for (gone in listOf("gemini", "cf", "retx_daily", "server_keys")) assertTrue(gone, !old().contains(gone)) // what it handed out is dropped
+        assertEquals(listOf("AIza" + "a".repeat(35)), p.geminiKeys); assertEquals(1, p.cfKeys.size) // the typed ones are kept for "Solo en este móvil"
+        assertEquals("calls", p.bubble)
+        // once: a later choice is not undone by the next start
+        p.storage = STORAGE_LOCAL; p.configureBackup(null)
+        assertEquals(STORAGE_LOCAL, Prefs(c).storage); assertNull(Prefs(c).backup)
+    }
+
+    @Test fun aPhoneFrom1110WithoutAServerKeepsItsChoice() {
+        old().edit().putString("storage", STORAGE_LOCAL).putString("mgemini", "AIza" + "b".repeat(35)).putString("gemini", "stale").apply()
+        val p = Prefs(c)
+        assertEquals(STORAGE_LOCAL, p.storage); assertEquals(Mode.Phone, p.mode); assertEquals(listOf("AIza" + "b".repeat(35)), p.geminiKeys); assertTrue(!old().contains("gemini"))
+        old().edit().clear().apply()
+        assertNull(Prefs(c).storage) // a fresh install: not asked yet
+    }
+
+    @Test fun theLanguagesDefaultToThePhoneAndAreKeptValid() {
+        val p = Prefs(c)
+        assertEquals(listOf("en"), p.languages) // Robolectric's locale is en-US: the language of the phone
+        p.languages = listOf("es", "ro")
+        assertEquals(listOf("es", "ro"), Prefs(c).languages)
+        p.languages = listOf("ES", "es", " ro ", "xx-yy", "", "1x", "ca", "en", "fr", "de") // case, repeats, junk, and at most five
+        assertEquals(listOf("es", "ro", "ca", "en", "fr"), p.languages)
+        p.languages = emptyList(); assertEquals(listOf("en"), p.languages) // never none
+        assertEquals("es", phoneLanguage(java.util.Locale("es", "ES"))); assertEquals("ro", phoneLanguage(java.util.Locale("ro"))); assertEquals("es", phoneLanguage(java.util.Locale.ROOT))
+    }
+
+    @Test fun languagesAreNamedInSpanishByThePhoneAndSentAsACodeList() {
+        assertEquals("Español", languageName("es")); assertEquals("Rumano", languageName("ro")); assertEquals("Catalán", languageName("ca")); assertEquals("xx", languageName("xx"))
+        assertEquals("Español, Rumano", languagesText(listOf("es", "ro")))
+        assertEquals("es,ro", languagesHeader(listOf("es", "ro")))
+        assertTrue(LANGUAGE_CHOICES.size >= 30 && LANGUAGE_CHOICES.all { Regex("[a-z]{2,3}").matches(it) } && LANGUAGE_CHOICES.toSet().size == LANGUAGE_CHOICES.size)
+        assertEquals("Spanish", languageName("es", java.util.Locale.ENGLISH))
+        assertTrue(geminiPrompt(listOf("es", "ro")).endsWith("The speakers use Spanish and Romanian, possibly mixed in the same sentence."))
     }
 
     @Test fun deviceNamesAreSafeReadableAndUnique() {
@@ -158,7 +186,7 @@ class SetupTest {
         t["n"] = TxInfo(listOf("groq:m"), null, 6L); assertNull(t["n"]!!.lang)
         assertEquals("Cloudflare Workers AI (@cf/openai/whisper-large-v3-turbo)", providerName("cloudflare:@cf/openai/whisper-large-v3-turbo"))
         assertEquals("Groq (whisper-large-v3-turbo)", providerName("groq:whisper-large-v3-turbo"))
-        assertEquals("Gemini 3.5 Flash-Lite", providerName("gemini:gemini-3.5-flash-lite"))
+        assertEquals("Gemini 3.5 Flash Lite", providerName("gemini:gemini-3.5-flash-lite")); assertEquals("Gemini 3.8 Flash", providerName("gemini:gemini-3.8-flash")); assertEquals("Gemini", providerName("gemini:")); assertEquals("transcrito por tu servidor", providerName("server:"))
         assertTrue(providerName("restored:server").startsWith("texto recuperado"))
     }
 

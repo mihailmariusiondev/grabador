@@ -26,7 +26,8 @@ import java.util.Base64
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
-// Transcription on the phone: Gemini first (Gemini.kt), Cloudflare Workers AI (model @cf/openai/whisper-large-v3-turbo) as the last resort for a piece.
+// Transcription on the phone (mode "Solo en este móvil", the person's own keys): Gemini first (Gemini.kt), Cloudflare Workers AI (model @cf/openai/whisper-large-v3-turbo) as the last resort for a piece.
+// With a server the phone does not transcribe: it fetches the text the server made ([Tx.serverTexts]).
 // Docs: https://developers.cloudflare.com/workers-ai/models/whisper-large-v3-turbo/ (input: `audio` = base64 string, output
 // `text`), pricing 46.63 neurons per audio minute and a free 10,000 neurons per day: https://developers.cloudflare.com/workers-ai/platform/pricing/
 // Error 3036 (HTTP 429) = the daily free allocation is used up: https://developers.cloudflare.com/workers-ai/platform/errors/
@@ -50,7 +51,7 @@ const val CF_API = "https://api.cloudflare.com/client/v4"
 private const val MODEL = "@cf/openai/whisper-large-v3-turbo"
 /** Neurons per account per UTC day the app may use: the free allocation of Workers AI (pricing page). Nothing is ever paid. */
 const val CF_BUDGET = 10_000.0
-/** Gemini requests a day the re-transcription of old texts may use when the receiver says nothing else: the free tier allows 500 a day per project, the rest is left for new calls. */
+/** Gemini requests a day the re-transcription of old texts may use: the lite models allow 500 a day per project, the rest is left for new calls. */
 const val RETX_DAILY = 300
 private const val FREE_EXHAUSTED = 3036
 
@@ -101,15 +102,15 @@ class Ledger(private val sp: SharedPreferences,
     /** A Workers AI token refused today (UTC day, retried tomorrow: a 403 can be temporary). The old permanent `bad:` flags are never read. */
     @Synchronized fun bad(k: CfKey) = sp.getString("off:${k.token.hashCode()}:${k.account}", null) == today()
     @Synchronized fun markBad(k: CfKey) { sp.edit().putString("off:${k.token.hashCode()}:${k.account}", today()).apply() }
-    /** Epoch ms until which a Gemini key waits after a 429 (0 = free); kept on disk so a restart respects it. */
-    @Synchronized fun coolUntil(k: CfKey) = sp.getLong("cool:${k.token.hashCode()}", 0)
-    @Synchronized fun cool(k: CfKey, untilMs: Long) { sp.edit().putLong("cool:${k.token.hashCode()}", untilMs).apply() }
+    /** Epoch ms until which a Gemini key waits on one model after a 429 (0 = free); the free tier counts per key AND per model, so another model is not affected. Kept on disk so a restart respects it. */
+    @Synchronized fun coolUntil(k: CfKey, model: String) = sp.getLong("cool:${k.token.hashCode()}:$model", 0)
+    @Synchronized fun cool(k: CfKey, model: String, untilMs: Long) { sp.edit().putLong("cool:${k.token.hashCode()}:$model", untilMs).apply() }
     /** The key answered a request once: "funciona" in Settings. Kept for good, a later refusal or cooldown outranks it. */
     @Synchronized fun worked(k: CfKey) = sp.getBoolean("ok:${k.token.hashCode()}", false)
     @Synchronized fun markWorked(k: CfKey) { if (!worked(k)) sp.edit().putBoolean("ok:${k.token.hashCode()}", true).apply() }
-    /** Epoch ms until which a Gemini key is refused (401/403/invalid), 0 = not: told apart from a daily quota, which also cools it. */
+    /** Epoch ms until which a Gemini key is refused (401/403/invalid) for every model, 0 = not. */
     @Synchronized fun refusedUntil(k: CfKey) = sp.getLong("refused:${k.token.hashCode()}", 0)
-    @Synchronized fun refuse(k: CfKey, untilMs: Long) { sp.edit().putLong("refused:${k.token.hashCode()}", untilMs).putLong("cool:${k.token.hashCode()}", untilMs).apply() }
+    @Synchronized fun refuse(k: CfKey, untilMs: Long) { sp.edit().putLong("refused:${k.token.hashCode()}", untilMs).apply() }
     /** Epoch ms at which the caller may send its next request to [k] and reserves the one [gapMs] after it: one clock for every call and re-transcription, kept on disk. */
     @Synchronized fun nextSlot(k: CfKey) = sp.getLong("next:${k.token.hashCode()}", 0)
     @Synchronized fun slot(k: CfKey, gapMs: Long): Long {
@@ -186,19 +187,20 @@ class Whisper(private val keys: List<CfKey>, private val ledger: Ledger, private
         val first = store.firstAt
         return parallel(framePieces(frames, rate), PARALLEL) { p ->
             val key = "${Math.round(p.startS)}_${Math.round(p.seconds)}"
-            store[key]?.let { used += "gemini:$GEMINI_MODEL"; return@parallel it }
+            store[key]?.let { used += "gemini:" + store["$key.model"].orEmpty(); return@parallel it } // a piece kept from an earlier pass: Gemini wrote it (the model is "" for a piece kept before 1.12)
+            fun keep(text: String, model: String) { store["$key.model"] = model; store[key] = text }
             val whole = adtsChunk(p.frames, rate, channels, objectType)
             fun chain() = cfChunk(whole).replace(Regex("\\s+"), " ").trim().let { if (it.isEmpty()) it else stamp(Math.round(p.startS).toInt()) + " " + it }
             fun say(m: String) = diag("tx piece ${Math.round(p.startS)}s/${Math.round(p.seconds)}s $m")
             fun lost(): Nothing = throw TxFail(TxFail.BUSY, "Gemini: nothing said in ${p.seconds.toInt()} s", bad = true)
-            fun nothing(): String = if (fallback) chain() else if (keepOld && p.seconds > 90) lost() else { used += "gemini:$GEMINI_MODEL"; store[key] = ""; "" }
+            fun nothing(model: String): String = if (fallback) chain() else if (keepOld && p.seconds > 90) lost() else { used += "gemini:$model"; keep("", model); "" }
             if (gemini == null) return@parallel chain()
             when (val g = gemini.transcribe(whole.bytes, p.seconds)) {
                 is Gem.Text -> {
-                    say("gemini ok"); used += "gemini:$GEMINI_MODEL"
-                    shiftStamps(tidy(g.text.trim()), p.startS).also { if (it.isBlank() && !fallback && keepOld && p.seconds > 90) lost(); store[key] = it }
+                    say("gemini ok ${g.model}"); used += "gemini:${g.model}"
+                    shiftStamps(tidy(g.text.trim()), p.startS).also { if (it.isBlank() && !fallback && keepOld && p.seconds > 90) lost(); keep(it, g.model) }
                 }
-                Gem.Empty -> { say("gemini empty, ${if (fallback) "whisper" else "kept empty"}"); nothing() }
+                is Gem.Empty -> { say("gemini empty, ${if (fallback) "whisper" else "kept empty"}"); nothing(g.model) }
                 is Gem.Out -> { say("gemini out until=${g.untilMs}, ${if (fallback) "whisper" else "stop"}"); if (fallback && (keys.isNotEmpty() || g.untilMs == 0L)) chain() else throw TxFail(if (g.untilMs > 0) TxFail.QUOTA else TxFail.KEY, "Gemini out", g.untilMs.takeIf { it > 0 }?.minus(System.currentTimeMillis())) }
                 is Gem.Later -> { // the reason without its tail: "line repeated: <text>" carries words of the call
                     val whisper = fallback && System.currentTimeMillis() - first >= giveUpMs
@@ -361,28 +363,30 @@ object Tx {
     /**
      * Every published recording without a text, newest first, one at a time in this process. Writes the text (temp file +
      * rename), indexes it and queues its backup. Then, with a Gemini key, every recording whose text Gemini did not make (all of them before 1.9.0; [byGemini]) or that was
-     * sent to [redo], newest first, as Gemini only: never Whisper, at most [RETX_DAILY] requests a day, yielding to a new recording at each boundary; the Gemini text replaces
-     * the old one ([replace]). Returns the failure that stopped the pass, null when nothing is left (or the day's share of re-transcription is used).
-     * Never touches the audio: it is only read.
+     * sent to [redo], newest first, as the lite Gemini models only: never Whisper, never the models whose daily quota new calls need, at most [RETX_DAILY] requests a day, yielding to a new recording at each boundary;
+     * the Gemini text replaces the old one ([replace]). Returns the failure that stopped the pass, null when nothing is left (or the day's share of re-transcription is used).
+     * With a server it only asks the server for the texts it made ([serverTexts]). Never touches the audio: it is only read.
      */
     @Synchronized fun runAll(c: Context, stopped: () -> Boolean = { false }): TxFail? {
         urgent = false
         val prefs = Prefs(c)
         val states = TxStates(c)
-        val ledger = Ledger(c.getSharedPreferences("ledger", Context.MODE_PRIVATE))
-        val gemini = prefs.geminiKeys.takeIf { it.isNotEmpty() }?.let { Gemini(it, ledger) }
-        val whisper = Whisper(prefs.cfKeys, ledger, CF_BUDGET, gemini = gemini)
         val recs = Library.list(c, 100_000)
-        diag("tx pass: recordings=${recs.size} withText=${recs.count { file(c, it.name).isFile }} geminiKeys=${prefs.geminiKeys.size}")
+        if (prefs.mode == Mode.Server) return prefs.backup?.let { serverTexts(c, it, prefs.device, recs, Uploads(c), states) }
+        val ledger = Ledger(c.getSharedPreferences("ledger", Context.MODE_PRIVATE))
+        val keys = prefs.geminiKeys
+        val gemini = keys.takeIf { it.isNotEmpty() }?.let { Gemini(it, ledger, prefs.languages) }
+        val lite = keys.takeIf { it.isNotEmpty() }?.let { Gemini(it, ledger, prefs.languages, GEMINI_LITE) }
+        val whisper = Whisper(prefs.cfKeys, ledger, CF_BUDGET, gemini = gemini)
+        diag("tx pass: recordings=${recs.size} withText=${recs.count { file(c, it.name).isFile }} geminiKeys=${keys.size}")
         for (r in recs) {
             if (file(c, r.name).isFile || r.key in Library.busy) continue
             running = r.key
             try {
-                val back = restored(c, prefs.backup, prefs.device, r)
-                val text = back ?: Library.frames(c, r.uri) { rate, ch, obj, frames -> whisper.transcribeRecording(frames, rate, ch, obj, FilePieces(pieces(c, r.key))) }
-                TxInfos(c)[r.key] = if (back != null) TxInfo(listOf("restored:server"), null, System.currentTimeMillis()) else info(whisper)
+                val text = Library.frames(c, r.uri) { rate, ch, obj, frames -> whisper.transcribeRecording(frames, rate, ch, obj, FilePieces(pieces(c, r.key))) }
+                TxInfos(c)[r.key] = info(whisper)
                 save(c, r.name, text)
-                diag("tx ${tag(r.key)} text saved (${if (back != null) "restored from server" else "transcribed"})")
+                diag("tx ${tag(r.key)} text saved (transcribed)")
                 pieces(c, r.key).deleteRecursively()
                 states[r.key] = null
             } catch (e: TxFail) {
@@ -397,12 +401,42 @@ object Tx {
                 GrabadorService.bump()
             }
         }
-        if (gemini == null) return null
-        return redoAll(c, recs, states, ledger, stopped, { gemini.requests.get() }, prefs.retxDaily) { r ->
+        if (lite == null) return null
+        val redoWhisper = Whisper(prefs.cfKeys, ledger, CF_BUDGET, gemini = lite)
+        return redoAll(c, recs, states, ledger, stopped, { lite.requests.get() }) { r ->
             val keepOld = text(c, r.name).orEmpty().isNotBlank()
-            val text = Library.frames(c, r.uri) { rate, ch, obj, frames -> whisper.transcribeRecording(frames, rate, ch, obj, FilePieces(pieces(c, r.key)), fallback = false, keepOld = keepOld) }
-            text to info(whisper)
+            val text = Library.frames(c, r.uri) { rate, ch, obj, frames -> redoWhisper.transcribeRecording(frames, rate, ch, obj, FilePieces(pieces(c, r.key)), fallback = false, keepOld = keepOld) }
+            text to info(redoWhisper)
         }
+    }
+
+    /**
+     * With a server the phone does not transcribe: each recording whose audio the server confirmed and that has no text asks for the text the server made (GET /texto, proving it holds
+     * the audio with the sha256 of its backup receipt). 404 = the server is still working on it: it waits for the next pass (the 15-minute watch, or the backup pass that follows an upload), nothing polls.
+     * Unreachable or refused = [TxFail.OFFLINE]. [kick] off in tests (no WorkManager).
+     */
+    internal fun serverTexts(c: Context, target: BackupConfig, device: String, recs: List<Library.Rec>, ups: Store, states: TxStates, kick: Boolean = true,
+                             fetch: (url: String, token: String, device: String, name: String, audioSha: String) -> String? = Setup::fetchText): TxFail? {
+        var saved = false
+        try {
+            for (r in recs) {
+                if (file(c, r.name).isFile || r.key in Library.busy) continue
+                val sha = confirmed(ups[r.key], target.url) ?: continue // not uploaded yet: the backup pass asks again when it is
+                val text = try { fetch(target.url, target.token, device, r.name, sha) } catch (e: IOException) {
+                    diag("tx ${tag(r.key)} server text offline ${e.javaClass.simpleName}")
+                    return TxFail(TxFail.OFFLINE, e.toString())
+                } ?: continue
+                TxInfos(c)[r.key] = TxInfo(listOf("server:"), null, System.currentTimeMillis())
+                save(c, r.name, text, false)
+                saved = true
+                diag("tx ${tag(r.key)} text saved (from the server)")
+                states[r.key] = null
+                GrabadorService.bump()
+            }
+        } finally {
+            if (saved && kick) Sync.kick(c) // one backup pass for all of them
+        }
+        return null
     }
 
     /** The automatic and by-hand re-transcription: [work] gives the new text and who made it, [requests] counts the Gemini requests sent so far. Separate from [runAll] so the loop is testable without MediaStore. */
@@ -448,17 +482,6 @@ object Tx {
     }
 
     private fun info(w: Whisper) = TxInfo(w.used.sorted(), w.langs.singleOrNull() ?: w.langs.sorted().joinToString("/").ifEmpty { null }, System.currentTimeMillis())
-
-    /**
-     * After a reinstall the recordings are back but their texts are not: before spending quota, ask the receiver for the text it holds in the phone's own
-     * folder. Whatever Sync's receipts say (after a reinstall its first pass writes the audio receipt from a HEAD match): only the receiver's 404 means
-     * there is none. Anything else that fails = wait (OFFLINE), never pay.
-     */
-    internal fun restored(c: Context, backup: BackupConfig?, device: String, r: Library.Rec): String? {
-        val target = backup ?: return null
-        val sha = digest({ c.contentResolver.openInputStream(r.uri)!! }).sha
-        return try { Setup.fetchText(target.url, target.token, device, r.name, sha) } catch (e: IOException) { throw TxFail(TxFail.OFFLINE, e.toString()) }
-    }
 
     fun save(c: Context, name: String, text: String, kick: Boolean = true) {
         val f = file(c, name)

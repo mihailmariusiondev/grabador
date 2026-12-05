@@ -3,7 +3,8 @@
 (files them under <GRABADOR_DIR>/<name>/{audio,texto}; one shared token for every phone; no header = 400) and a bearer token.
 HEAD on the same paths with the sha256 the caller holds in `X-Sha256`: 200 (that sha256 echoed) when the stored file has it, 409 when it has other bytes.
 The stored hash is never revealed: it is the proof GET /texto accepts, so only a caller that already holds the bytes learns anything.
-GET /config (same token) hands a phone its transcription keys (`cf` = "<account>:<token>" when both Cloudflare variables are set; `gemini_keys` = the list and `retx_daily` = this phone's share of the day's re-transcription requests, when Gemini keys are set; a 503 only with neither engine), read from the environment at request time.
+GET /config (same token) answers {"transcribes": true|false}: whether this server turns the audio it stores into texts (GRABADOR_TRANSCRIBE_CMD). It hands out no keys: the keys of the server's owner stay on the server.
+Each audio PUT may carry `X-Languages: es,ro` (up to 5 codes): the languages the phone's person speaks; they are kept next to the audio (<device>/lang/<name>.txt) and given to the transcription command.
 GET /texto/<name>.txt (same token, same `X-Device`) gives a phone back a transcript it lost in a reinstall, but only to a caller that proves it holds the audio:
 `X-Audio-Sha256` must be the sha256 of the stored audio/<name>.m4a next to it, else 404 (so the shared token alone reads nothing). No listing, no audio download.
 A text may be empty (a silent call) and at most TEXT_MAX; audio is 1 byte to MAX.
@@ -17,16 +18,20 @@ assembles them in incoming/, verifies the whole sha256 and publishes with link()
 Binds to GRABADOR_BIND (loopback by default; put a private HTTPS reverse proxy in front). The body goes to incoming/ (same volume), is verified and fsynced, then
 published with link(), which fails if the name exists: a stored file is never replaced and nothing is ever deleted.
 The answer body is the sha256 of the file the caller sent (200), or "conflict" (409: other bytes are stored under that name).
-Config: GRABADOR_TOKEN, GRABADOR_BIND, GRABADOR_DIR, all in the process environment; /config reads CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_WORKERS_AI_TOKEN (Workers AI only; never the broad CLOUDFLARE_API_TOKEN) and the
-variables named by TRANSCRIBE_GEMINI_KEYS (environment first, else the KEY=VALUE file ${XDG_CONFIG_HOME:-~/.config}/grabador/config; else just GEMINI_API_KEY; optional: left out of the answer when none); the keys themselves belong in the environment (for example a systemd EnvironmentFile), never in the config file.
+Passwords: GRABADOR_TOKEN (one for everybody) and/or the file ${XDG_CONFIG_HOME:-~/.config}/grabador/tokens, one `<label> <token>` per line (the label is a person or phone name), read at every request so deleting a line revokes that phone.
+`python3 receiver.py add-phone <label> --url https://...` adds a line with a new strong token and prints the grabador://config link that sets the phone up.
+Transcription (optional): with GRABADOR_TRANSCRIBE_CMD (split like a shell would, but run without one) every stored audio that has no text is passed to `<cmd> <audio path>` with GRABADOR_LANGUAGES=es,ro in its environment;
+its stdout (UTF-8) is the transcript and exit 0 means success; it becomes <device>/texto/<name>.txt like an uploaded text (never replacing one). One worker, a queue, GRABADOR_TRANSCRIBE_TIMEOUT seconds a run (3600),
+retries with growing waits after a failure, a rescan at start so a restart loses nothing. Nothing is ever deleted. The phone then fetches the text with GET /texto.
+Config: GRABADOR_TOKEN, GRABADOR_BIND, GRABADOR_DIR, GRABADOR_TRANSCRIBE_CMD, GRABADOR_TRANSCRIBE_TIMEOUT, all in the process environment.
 """
-import errno, hashlib, hmac, json, os, re, shutil, sys, threading, time
+import argparse, base64, errno, hashlib, hmac, json, os, queue, re, secrets, shlex, shutil, subprocess, sys, threading, time
+from urllib.parse import urlsplit
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 HOME = Path.home()
 BIND = os.environ.get("GRABADOR_BIND", "127.0.0.1:8080")
-CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or HOME / ".config") / "grabador" / "config"
 DATA = Path(os.environ.get("XDG_DATA_HOME") or HOME / ".local/share")
 ROOT = Path(os.environ.get("GRABADOR_DIR") or DATA / "grabador")
 INCOMING, PARTS = ROOT / "incoming", ROOT / "parts"
@@ -42,44 +47,50 @@ PART_MAX, PARTS_MAX, PART_TTL, PARTS_BUDGET = 8 << 20, 64, 7 * 86400, 4 << 30  #
 ASSEMBLY = threading.Lock()  # one assembly at a time: two requests that both complete a set must not both write it
 SUPERSEDE = threading.Lock()  # one text replacement at a time: two replacements of one name must each keep the version they find
 swept = [0.0]
-RETX_BASE, RETX_MIN, RETX_MAX = 300, 10, 1000  # requests a day per Gemini key for re-transcription; the least and the most one phone is told
+LANGS = re.compile(r"^[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8})*$")  # one language code, BCP 47 shaped; at most MAX_LANGS in a header
+MAX_LANGS = 5
+TOKEN_OK = re.compile(r"^[A-Za-z0-9._~+/=-]{8,512}$")  # what the app accepts as a password
+TX_TIMEOUT = int(os.environ.get("GRABADOR_TRANSCRIBE_TIMEOUT") or 3600)  # seconds one run of the transcription command may take
+TX_BACKOFF = (30, 120, 600, 3600)  # seconds waited after the 1st, 2nd... failure of one audio; then it waits for a restart or a new upload of that audio
 
 
-def token():
-    value = os.environ.get("GRABADOR_TOKEN")
-    if not value:
-        sys.exit("Set GRABADOR_TOKEN in the receiver environment")
-    return value
+def tokens_file():
+    return Path(os.environ.get("XDG_CONFIG_HOME") or HOME / ".config") / "grabador" / "tokens"
 
 
-def env_list(var):
-    """Values of the env vars that [var] names, comma separated (environment first, else the CONFIG file; unset names are skipped)."""
-    names = os.environ.get(var)
-    if names is None:
-        try:
-            for line in CONFIG.read_text().splitlines():
-                if line.startswith(var + "="):
-                    names = line.split("=", 1)[1].strip()
-        except OSError:
-            pass
-    return [v for n in (names or "").split(",") if (v := os.environ.get(n.strip()))]
+def tokens():
+    """Every password that opens the receiver right now: GRABADOR_TOKEN and the last word of each `<label> <token>` line of the tokens file (read each time: a deleted line is a revoked phone)."""
+    out = [os.environ["GRABADOR_TOKEN"]] if os.environ.get("GRABADOR_TOKEN") else []
+    try:
+        for line in tokens_file().read_text().splitlines():
+            label, _, tok = line.strip().rpartition(" ")
+            if label.strip() and not label.startswith("#") and TOKEN_OK.match(tok):
+                out.append(tok)
+    except OSError:
+        pass
+    return out
 
 
-def gemini_keys():
-    """TRANSCRIBE_GEMINI_KEYS' values; when it names none, just GEMINI_API_KEY."""
-    return env_list("TRANSCRIBE_GEMINI_KEYS") or ([os.environ["GEMINI_API_KEY"]] if os.environ.get("GEMINI_API_KEY") else [])
+def languages(value):
+    """The `X-Languages` header as "es,ro": None when absent, False when it is not up to MAX_LANGS language codes."""
+    if value is None:
+        return None
+    codes = [c.strip() for c in value.split(",")]
+    return ",".join(c.lower() for c in codes) if 1 <= len(codes) <= MAX_LANGS and all(LANGS.match(c) for c in codes) else False
 
 
-def phones_this_week():
-    """Device folders that received an upload in the last 7 days (their audio or texto folder changed)."""
-    since = time.time() - 7 * 86400
-    return sum(1 for d in ROOT.iterdir() if d.is_dir() and DEVICE.fullmatch(d.name) and d.name.lower() not in RESERVED
-               and any((d / k).is_dir() and (d / k).stat().st_mtime >= since for k in EXT))
+def lang_file(audio):
+    return audio.parent.parent / "lang" / f"{audio.stem}.txt"
 
 
-def retx_daily(keys):
-    """Gemini requests a day one phone may spend re-transcribing old texts: RETX_BASE per key (the free tier's share, the rest is for new calls), divided among the phones in use."""
-    return max(RETX_MIN, min(RETX_MAX, RETX_BASE * keys // max(1, phones_this_week())))
+def note_languages(audio, langs):
+    """Keep what the phone said its person speaks next to the audio, for the transcriber (temp file + rename)."""
+    if not langs:
+        return
+    lang_file(audio).parent.mkdir(mode=0o700, exist_ok=True)
+    tmp = INCOMING / f"{audio.name}.{threading.get_ident()}.lang"
+    tmp.write_text(langs)
+    os.replace(tmp, lang_file(audio))
 
 
 def sha_file(p):
@@ -146,7 +157,8 @@ class H(BaseHTTPRequestHandler):
             self.wfile.write(data)
 
     def authorized(self):
-        return hmac.compare_digest(self.headers.get("Authorization", "").encode(), ("Bearer " + self.server.token).encode())
+        got = self.headers.get("Authorization", "").encode()
+        return any([hmac.compare_digest(got, ("Bearer " + t).encode()) for t in tokens()])  # a list, not a generator: every password is compared
 
     def target(self, texto=False):
         m = re.fullmatch(r"/(audio|texto)/([^/]+)\.(m4a|txt)", self.path)
@@ -162,14 +174,7 @@ class H(BaseHTTPRequestHandler):
             return self.reply(401, "unauthorized")
         if self.path != "/config":  # no listing, no audio: the config, and a transcript to whoever proves it holds the audio
             return self.get_text()
-        acct, tok = os.environ.get("CLOUDFLARE_ACCOUNT_ID"), os.environ.get("CLOUDFLARE_WORKERS_AI_TOKEN")  # the phones get the narrow token only
-        out = {"cf": f"{acct}:{tok}"} if acct and tok else {}  # never half of the Cloudflare pair
-        if gem := gemini_keys():  # first engine of the phones; without it they go straight to Workers AI
-            out["gemini_keys"] = gem  # the phone rotates over these
-            out["retx_daily"] = retx_daily(len(gem))  # this phone's share of the day's re-transcription requests
-        if not ("cf" in out or gem):  # no engine at all
-            return self.reply(503, "config unavailable")
-        self.reply(200, json.dumps(out), ctype="application/json")
+        self.reply(200, json.dumps({"transcribes": self.server.transcriber is not None}), ctype="application/json")  # no keys, ever
 
     def get_text(self):
         final = self.target(texto=True)
@@ -223,6 +228,10 @@ class H(BaseHTTPRequestHandler):
                 or len(self.headers.get_all("Content-Length")) != 1 or not lo <= int(length) <= hi:
             self.close_connection = True  # the body was not read: do not parse it as the next request
             return self.reply(400 if not length.isdigit() or int(length) <= hi else 413, "bad request")
+        self.langs = languages(self.headers.get("X-Languages")) if final.parent.name == "audio" else None  # per request: a connection serves many
+        if self.langs is False:
+            self.close_connection = True
+            return self.reply(400, "bad request")
         part = self.part_header()
         replace = self.headers.get("X-Replace")
         if replace is not None and (replace != "1" or part or final.parent.name != "texto"):  # only a whole text can replace one
@@ -292,16 +301,20 @@ class H(BaseHTTPRequestHandler):
                 return self.reply(422, "short body")
             if got != want:
                 return self.reply(422, "sha256 mismatch")
+            if final.parent.name == "audio" and not final.exists():
+                note_languages(final, self.langs)
             try:
                 os.link(tmp, final)  # atomic, and never replaces: two racing uploads of one name cannot both win
             except FileExistsError:
                 if sha_file(final) == want:
+                    self.transcribe(final)  # a text that never came (a crash, a failed run) gets another go
                     return self.reply(200, want)
                 if not replace:
                     return self.reply(409, "conflict")
                 self.supersede(tmp, final)
                 return self.reply(200, want)
             sync_dirs(final.parent, final.parent.parent, ROOT)  # the file, its device folder and the folder that holds that one
+            self.transcribe(final)
             self.reply(200, want)
         except OSError as e:
             self.storage_error(e)
@@ -359,6 +372,7 @@ class H(BaseHTTPRequestHandler):
                         shutil.rmtree(d, ignore_errors=True)
                         return self.reply(413 if total > MAX else 422, "too big" if total > MAX else "sha256 mismatch")
                     try:
+                        note_languages(final, self.langs)
                         os.link(out, final)  # never replaces; a file that appeared meanwhile is compared below
                         sync_dirs(final.parent, final.parent.parent, ROOT)
                     except FileExistsError:
@@ -366,7 +380,15 @@ class H(BaseHTTPRequestHandler):
                 finally:
                     out.unlink(missing_ok=True)
             shutil.rmtree(d, ignore_errors=True)
-            self.reply(200, want) if sha_file(final) == want else self.reply(409, "conflict")
+            if sha_file(final) == want:
+                self.transcribe(final)
+                return self.reply(200, want)
+            self.reply(409, "conflict")
+
+    def transcribe(self, audio):
+        """Queue a stored audio for the server's transcription command, when it has one and the audio is an audio."""
+        if self.server.transcriber and audio.parent.name == "audio":
+            self.server.transcriber.add(audio)
 
     def rid(self):
         m = RID.search(getattr(self, "path", "") or "")
@@ -380,15 +402,100 @@ class H(BaseHTTPRequestHandler):
         sys.stderr.write(f"{self.command} error: {fmt}\n")
 
 
+class Transcriber:
+    """The server's own transcription: one thread runs [argv] + [audio path] for every stored audio without a text. See the module docstring for the contract."""
+
+    def __init__(self, argv):
+        self.argv, self.q, self.queued, self.lock, self.stopped = argv, queue.Queue(), set(), threading.Lock(), threading.Event()
+        threading.Thread(target=self.run, daemon=True).start()
+        for a in sorted(ROOT.glob("*/audio/*.m4a")):  # a restart loses no work: whatever has no text is queued again
+            if DEVICE.fullmatch(a.parent.parent.name) and a.parent.parent.name.lower() not in RESERVED and NAME.match(a.stem) and a.is_file() and not a.is_symlink():
+                self.add(a)
+
+    def add(self, audio, attempt=0):
+        with self.lock:
+            if attempt == 0 and audio in self.queued:
+                return
+            self.queued.add(audio)
+        self.q.put((audio, attempt))
+
+    def stop(self):
+        self.stopped.set()
+
+    def run(self):
+        while not self.stopped.is_set():
+            try:
+                audio, attempt = self.q.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            try:
+                ok = self.once(audio)
+            except Exception as e:  # nothing here may kill the worker; the name stays out of the log
+                sys.stderr.write(f"transcribe error {type(e).__name__} {rid(audio.name)}\n")
+                ok = False
+            if not ok and attempt < len(TX_BACKOFF):
+                t = threading.Timer(TX_BACKOFF[attempt], self.add, (audio, attempt + 1))
+                t.daemon = True
+                t.start()
+            else:
+                with self.lock:
+                    self.queued.discard(audio)
+
+    def once(self, audio):
+        """True when the audio now has a text (or already had one), False when this run failed."""
+        final = audio.parent.parent / "texto" / f"{audio.stem}.txt"
+        if final.exists():
+            return True
+        try:
+            langs = lang_file(audio).read_text().strip()
+        except OSError:
+            langs = ""
+        r = subprocess.run([*self.argv, str(audio)], env={**{k: v for k, v in os.environ.items() if k != "GRABADOR_TOKEN"}, "GRABADOR_LANGUAGES": langs if languages(langs) else ""},  # the passwords are the receiver's, not the command's
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=TX_TIMEOUT)  # run() kills the child on a timeout
+        if r.returncode != 0 or len(r.stdout) > TEXT_MAX:
+            sys.stderr.write(f"transcribe failed rc={r.returncode} {rid(audio.name)}\n")
+            return False
+        try:
+            r.stdout.decode("utf-8")
+        except UnicodeDecodeError:
+            sys.stderr.write(f"transcribe failed not-utf8 {rid(audio.name)}\n")
+            return False
+        tmp = INCOMING / f"{final.name}.{threading.get_ident()}.tx"
+        try:
+            final.parent.mkdir(mode=0o700, exist_ok=True)
+            with open(tmp, "wb") as f:
+                f.write(r.stdout); f.flush(); os.fsync(f.fileno())
+            try:
+                os.link(tmp, final)  # never replaces: the phone's own text, if it got here first, stays
+                sync_dirs(final.parent, final.parent.parent, ROOT)
+            except FileExistsError:
+                pass
+        finally:
+            tmp.unlink(missing_ok=True)
+        return True
+
+
+def rid(name):
+    m = RID.search(name)
+    return m[1] if m else "-"
+
+
 class Server(ThreadingHTTPServer):
     daemon_threads = True
+    transcriber = None
 
     def handle_error(self, request, client_address):  # the default traceback can hold the file name
         sys.stderr.write(f"handler error: {sys.exc_info()[0].__name__}\n")
 
+    def server_close(self):
+        if self.transcriber:
+            self.transcriber.stop()
+        super().server_close()
+
 
 def serve(bind):
-    receiver_token = token()
+    if not tokens():
+        sys.exit("Set GRABADOR_TOKEN in the receiver environment, or add a phone: python3 receiver.py add-phone <label> --url https://...")
     for d in (INCOMING, PARTS):
         d.mkdir(parents=True, exist_ok=True, mode=0o700)
     for p in INCOMING.iterdir():  # leftovers of a crash mid-upload (parts/ is kept: that is what resuming needs)
@@ -396,9 +503,54 @@ def serve(bind):
     sweep_parts()
     host, port = bind.rsplit(":", 1)
     srv = Server((host, int(port)), H)
-    srv.token = receiver_token
+    if argv := shlex.split(os.environ.get("GRABADOR_TRANSCRIBE_CMD", "")):
+        srv.transcriber = Transcriber(argv)
     return srv
 
 
+def https_origin(url):
+    """https://host[:port] of [url], or None when it is anything but a plain HTTPS address (what the app accepts)."""
+    u = urlsplit(url.strip())
+    try:
+        port = u.port
+    except ValueError:
+        return None
+    if u.scheme.lower() != "https" or not u.hostname or "@" in u.netloc or u.query or u.fragment or u.path not in ("", "/") or port == 0:
+        return None
+    return "https://" + u.netloc
+
+
+def add_phone(label, url):
+    """Append `<label> <new token>` to the tokens file (0600) and return the configuration link of that phone: server and password, no keys."""
+    origin, label = https_origin(url), label.strip()
+    if not origin:
+        sys.exit("--url must be a plain https address, like https://grabador.example.com")
+    if not label or label.startswith("#") or any(c in label for c in "\r\n\0"):
+        sys.exit("The label is the phone or person's name: one line, not starting with #")
+    path = tokens_file()
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        text = path.read_text()
+    except FileNotFoundError:
+        text = ""
+    if any(l.strip().rpartition(" ")[0].strip().lower() == label.lower() for l in text.splitlines()):
+        sys.exit(f"{label!r} already has a password: delete its line from {path} first")
+    token = secrets.token_urlsafe(32)
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    with os.fdopen(fd, "a") as f:
+        os.fchmod(f.fileno(), 0o600)
+        f.write(("\n" if text and not text.endswith("\n") else "") + f"{label} {token}\n")
+        f.flush(); os.fsync(f.fileno())
+    body = json.dumps({"v": 1, "server": {"url": origin, "token": token}, "gemini": [], "cf": []}, separators=(",", ":"))
+    return "grabador://config#" + base64.urlsafe_b64encode(body.encode()).rstrip(b"=").decode()
+
+
 if __name__ == "__main__":
-    serve(BIND).serve_forever()
+    if sys.argv[1:2] == ["add-phone"]:
+        a = argparse.ArgumentParser(prog="receiver.py add-phone", description="New password for one phone; prints the link that configures it.")
+        a.add_argument("label")
+        a.add_argument("--url", required=True, help="the https address the phone will use")
+        args = a.parse_args(sys.argv[2:])
+        print(add_phone(args.label, args.url))
+    else:
+        serve(BIND).serve_forever()

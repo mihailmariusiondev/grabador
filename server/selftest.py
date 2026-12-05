@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
 """Offline check of the receiver, no network beyond 127.0.0.1: python3 server/selftest.py
-Ephemeral port, temp dir; audio and text uploads, races, cut bodies, headers, 401, HEAD, X-Device folders, /config, chunked uploads.
+Ephemeral port, temp dir; audio and text uploads, races, cut bodies, headers, 401, HEAD, X-Device folders, /config, chunked uploads,
+the tokens file, add-phone, X-Languages and the transcription command (success, failure, timeout, restart).
 Every request carries X-Device (the phone always sends it) unless a test passes {"X-Device": None}."""
-import hashlib, http.client, json, os, re, shutil, socket, sys, tempfile, threading, time
+import base64, hashlib, http.client, json, os, re, shlex, shutil, socket, subprocess, sys, tempfile, threading, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 tmp = tempfile.TemporaryDirectory()
 os.umask(0o077)  # what the unit sets
-FAKE = dict(CLOUDFLARE_ACCOUNT_ID="acct1", CLOUDFLARE_WORKERS_AI_TOKEN="cftok", CLOUDFLARE_API_TOKEN="BROAD-NEVER-SERVED", GEMINI_API_KEY="gk1", TRANSCRIBE_GEMINI_KEYS="")  # names none: just GEMINI_API_KEY
+KEYS = dict(CLOUDFLARE_ACCOUNT_ID="acct1", CLOUDFLARE_WORKERS_AI_TOKEN="cftok", CLOUDFLARE_API_TOKEN="BROAD-NEVER-SERVED", GEMINI_API_KEY="gk1")  # the receiver must never serve these
 os.environ.clear()
-os.environ.update(GRABADOR_DIR=tmp.name, XDG_CONFIG_HOME=tmp.name, GRABADOR_TOKEN="t0k", **FAKE)
+os.environ.update(GRABADOR_DIR=tmp.name, XDG_CONFIG_HOME=tmp.name, GRABADOR_TOKEN="t0k", **KEYS)
 sys.path.insert(0, str(Path(__file__).parent))
 import receiver  # noqa: E402  (reads GRABADOR_DIR at import)
 
@@ -348,7 +349,7 @@ finally:
 assert r1[0] == 507 and r2[0] == 507, (r1, r2)
 assert not (AUDIO / dn2).exists() and not list(INCOMING.iterdir()) and req("PUT", dn2, data)[:2] == (200, sha)  # the same upload works once there is room
 
-# --- /config: bearer only, JSON with the fake env, keys named by TRANSCRIBE_GEMINI_KEYS (missing ones skipped, unlisted never) ---
+# --- /config: bearer only, no keys ever, only whether this server transcribes ---
 def get(path, auth="Bearer t0k"):
     c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
     c.request("GET", path, headers={"Authorization": auth} if auth else {})
@@ -358,58 +359,185 @@ def get(path, auth="Bearer t0k"):
     return out
 
 for a in (None, "Bearer no", "Bearer ñ", "t0k"):
-    st, _, b = get("/config", a)
-    assert st == 401 and not any(v in b for v in ("acct1", "cftok", "gk1")), (a, st)
+    assert get("/config", a)[0] == 401, a
 st, ct, b = get("/config")
-assert st == 200 and ct == "application/json" and "BROAD-NEVER-SERVED" not in b, (st, ct)
-def recent(*names):  # only these device folders uploaded in the last 7 days
-    for d in Path(tmp.name).iterdir():
-        for sub in ("audio", "texto"):
-            if d.is_dir() and d.name not in receiver.RESERVED and (d / sub).is_dir():
-                os.utime(d / sub, (1, 1))
-    for nm in names:
-        os.utime(Path(tmp.name, nm, "audio"), None)
-
-
-recent("dev0", "phone-t")  # two phones, one Gemini key: 300 requests a day shared between them
-b = get("/config")[2]
-assert json.loads(b) == {"cf": "acct1:cftok", "gemini_keys": ["gk1"], "retx_daily": 150}  # Gemini first, then the Workers AI free share
+assert st == 200 and ct == "application/json" and json.loads(b) == {"transcribes": False}, (st, ct, b)  # no command: it says so
+assert not any(v in b for v in ("acct1", "cftok", "gk1", "BROAD-NEVER-SERVED"))  # whatever is in the environment, nothing of it is handed out
 assert get("/config?x=1")[0] == 404 and get("/audio/")[0] == 404 and get("/")[0] == 404 and get(f"/audio/{n}")[0] == 404  # no listing, no download
 assert get("/audio/", None)[0] == 401
-saved = os.environ.pop("CLOUDFLARE_WORKERS_AI_TOKEN")  # without the narrow token the broad one is never a fallback: no `cf` at all, Gemini is still served
-st, _, b = get("/config")
-assert st == 200 and "cf" not in json.loads(b) and "cftok" not in b and json.loads(b)["gemini_keys"] == ["gk1"], st
-gk = os.environ.pop("GEMINI_API_KEY")  # neither engine: 503
-assert get("/config")[0] == 503
-os.environ["GEMINI_API_KEY"] = gk
-os.environ["CLOUDFLARE_WORKERS_AI_TOKEN"] = saved
-saved = os.environ.pop("CLOUDFLARE_ACCOUNT_ID")  # the same with the account id missing
-st, _, b = get("/config")
-assert st == 200 and "cf" not in json.loads(b) and "acct1" not in b, st
-os.environ["CLOUDFLARE_ACCOUNT_ID"] = saved
-os.environ.update(TRANSCRIBE_GEMINI_KEYS="FK_A,FK_MISSING,FK_B,FK_UNLISTED_NOT", FK_A="g1", FK_B="g2", FK_UNLISTED="never")  # several keys: the named ones that exist, in order
-st, _, b = get("/config")
-assert st == 200 and json.loads(b) == {"cf": "acct1:cftok", "gemini_keys": ["g1", "g2"], "retx_daily": 300} and "never" not in b and "gk1" not in b, st  # 2 keys x 300 / 2 phones
-recent("dev0")
-assert json.loads(get("/config")[2])["retx_daily"] == 600  # one phone alone gets both keys' share
-recent()
-assert json.loads(get("/config")[2])["retx_daily"] == 600  # nobody uploaded this week: counted as one phone
-os.environ.update(FK_C="g3", FK_D="g4", TRANSCRIBE_GEMINI_KEYS="FK_A,FK_B,FK_C,FK_D")
-assert json.loads(get("/config")[2])["retx_daily"] == 1000  # capped: never more than one project's day, five times over
-os.environ["TRANSCRIBE_GEMINI_KEYS"] = "FK_MISSING"  # names that all resolve to nothing: GEMINI_API_KEY, as before
-assert json.loads(get("/config")[2])["gemini_keys"] == ["gk1"]
-del os.environ["TRANSCRIBE_GEMINI_KEYS"]  # unset: the receiver's own config file names the variables
-cfg = Path(tmp.name, "grabador", "config")
-cfg.parent.mkdir()
-cfg.write_text("# comment\nTRANSCRIBE_GEMINI_KEYS=FK_C,FK_D\n")
-assert json.loads(get("/config")[2])["gemini_keys"] == ["g3", "g4"]
-cfg.unlink()
-os.environ["TRANSCRIBE_GEMINI_KEYS"] = ""
-saved = os.environ.pop("GEMINI_API_KEY")  # Gemini is optional: the rest is still served, and the fields are simply absent
-st, _, b = get("/config")
-assert st == 200 and json.loads(b) == {"cf": "acct1:cftok"}, st
-os.environ["GEMINI_API_KEY"] = saved
+
+# --- passwords: GRABADOR_TOKEN plus a tokens file read at every request ---
+TOKENS = Path(tmp.name, "grabador", "tokens")
+TOKENS.parent.mkdir(exist_ok=True)
+TOKENS.write_text("# phones\nalice tokenAlice-1234\nBob Two tokenBob-87654321\nshort short\nnolabelnotokenlonger\n  \n")
+def opens(tok):
+    return req("HEAD", n, auth="Bearer " + tok)[0] != 401
+assert opens("tokenAlice-1234") and opens("tokenBob-87654321") and opens("t0k")  # a label may have spaces; the environment token still works
+assert not opens("short") and not opens("nolabelnotokenlonger") and not opens("alice") and not opens("Two") and not opens("# phones") and not opens("tokenAlice-123")  # short tokens, labels, comments, prefixes
+assert get("/config", "Bearer tokenAlice-1234")[0] == 200
+TOKENS.write_text("alice tokenAlice-1234\n")  # Bob's line removed: revoked on the very next request, no restart
+assert opens("tokenAlice-1234") and not opens("tokenBob-87654321")
+TOKENS.unlink()
+assert not opens("tokenAlice-1234") and opens("t0k")  # no file: only the environment token
+
+# --- add-phone: a strong token appended (0600) and the link the app decodes, server only ---
+RECV = str(Path(receiver.__file__))
+ENV = {**os.environ}
+def add_phone(*args):
+    return subprocess.run([sys.executable, RECV, "add-phone", *args], env=ENV, capture_output=True, text=True)
+def decode(link):
+    assert link.startswith("grabador://config#")
+    data = link.split("#", 1)[1]
+    return json.loads(base64.urlsafe_b64decode(data + "=" * (-len(data) % 4)))  # the app's decoder is java.util.Base64.getUrlDecoder: padding optional
+r = add_phone("Carol phone", "--url", "https://grabador.example.invalid:8443/")
+assert r.returncode == 0, r.stderr
+cfg = decode(r.stdout.strip())
+assert cfg["v"] == 1 and cfg["server"]["url"] == "https://grabador.example.invalid:8443" and cfg.get("gemini", []) == [] and cfg.get("cf", []) == [] and set(cfg) <= {"v", "server", "gemini", "cf"}, cfg
+tok = cfg["server"]["token"]
+assert re.fullmatch(r"[A-Za-z0-9._~+/=-]{8,512}", tok) and len(tok) >= 40  # a token the app accepts, from 32 random bytes
+assert TOKENS.read_text() == f"Carol phone {tok}\n" and oct(TOKENS.stat().st_mode & 0o777) == "0o600" and oct(TOKENS.parent.stat().st_mode & 0o777) == "0o700"
+assert opens(tok) and tok not in r.stderr
+r2 = add_phone("Dave", "--url", "https://grabador.example.invalid")
+tok2 = decode(r2.stdout.strip())["server"]["token"]
+assert r2.returncode == 0 and tok2 != tok and TOKENS.read_text() == f"Carol phone {tok}\nDave {tok2}\n" and opens(tok) and opens(tok2)
+assert add_phone("carol PHONE", "--url", "https://grabador.example.invalid").returncode != 0  # a label has one password: delete its line to replace it
+for bad in ("http://grabador.example.invalid", "https://grabador.example.invalid/path", "https://u@grabador.example.invalid", "https://grabador.example.invalid?x=1", "grabador.example.invalid", "https://h:0", "https://h:99999"):
+    r = add_phone("Eve", "--url", bad)
+    assert r.returncode != 0 and not r.stdout.strip(), bad
+assert add_phone("", "--url", "https://grabador.example.invalid").returncode != 0 and add_phone("#x", "--url", "https://grabador.example.invalid").returncode != 0
+assert TOKENS.read_text() == f"Carol phone {tok}\nDave {tok2}\n"  # refused calls changed nothing
+TOKENS.write_text(TOKENS.read_text().rstrip("\n"))  # a file without its last newline still gets a clean new line
+assert add_phone("Frank", "--url", "https://grabador.example.invalid").returncode == 0 and len(TOKENS.read_text().splitlines()) == 3
+TOKENS.unlink()
 srv.shutdown()
+srv.server_close()
+
+# --- languages and the transcription command, in a root of their own ---
+shutil.rmtree(tmp.name + "/hook", ignore_errors=True)
+HOOK = Path(tmp.name, "hook"); HOOK.mkdir()
+receiver.ROOT, receiver.INCOMING, receiver.PARTS = HOOK, HOOK / "incoming", HOOK / "parts"
+script = Path(tmp.name, "fake-transcriber.py")
+script.write_text(r"""
+import os, sys, pathlib, time
+audio = pathlib.Path(sys.argv[-1]); mode = os.environ.get("HOOK_MODE", "ok")
+assert "GRABADOR_TOKEN" not in os.environ  # the command never sees the receiver's password
+with open(os.environ["HOOK_LOG"], "a") as f: f.write(audio.name + "\n")
+if mode == "ok": sys.stdout.buffer.write(("[00:00] hola ñ|%s|%d" % (os.environ["GRABADOR_LANGUAGES"], audio.stat().st_size)).encode())
+elif mode == "fail": sys.stdout.write("half a text"); sys.exit(3)
+elif mode == "flaky":
+    n = sum(1 for l in open(os.environ["HOOK_LOG"]) if l.strip() == audio.name)
+    if n < 3: sys.exit(1)
+    sys.stdout.write("third time")
+elif mode == "sleep": time.sleep(30)
+elif mode == "binary": sys.stdout.buffer.write(b"\xff\xfe")
+elif mode == "silent": pass
+""")
+LOG = Path(tmp.name, "hook.log"); LOG.write_text("")
+os.environ.update(HOOK_LOG=str(LOG), HOOK_MODE="ok")
+def runs(name=None):
+    return [l for l in LOG.read_text().splitlines() if name is None or l == name]
+
+plain = receiver.serve("127.0.0.1:0")  # no command: not transcribing, and it says so
+pp = plain.server_address[1]
+threading.Thread(target=plain.serve_forever, daemon=True).start()
+c = http.client.HTTPConnection("127.0.0.1", pp, timeout=10); c.request("GET", "/config", headers={"Authorization": "Bearer t0k"})
+assert json.loads(c.getresponse().read()) == {"transcribes": False}; c.close()
+plain.shutdown(); plain.server_close()
+
+os.environ["GRABADOR_TRANSCRIBE_CMD"] = f"{shlex.quote(sys.executable)} {shlex.quote(str(script))} 'an argument with spaces; not a shell'"  # argv split, no shell: the `;` is just text
+receiver.TX_BACKOFF, receiver.TX_TIMEOUT = (0.2, 0.2), 20
+srv = receiver.serve("127.0.0.1:0")
+port = srv.server_address[1]
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+assert json.loads(get("/config")[2]) == {"transcribes": True}
+HD = "phone-h"
+H1 = {"X-Device": HD}
+def up(name, body, headers=None):
+    return req("PUT", name, body, headers={**H1, **(headers or {})})
+def text_of(name):
+    return Path(HOOK, HD, "texto", name.replace(".m4a", ".txt"))
+def lang_of(name):
+    return Path(HOOK, HD, "lang", name.replace(".m4a", ".txt"))
+
+# X-Languages: validated on audio, lowercased, kept next to the audio, handed to the command
+for bad in ("", "e", "es,", ",es", "es;ro", "es,ro,fr,de,it,pt", "español", "es ro", "es,,ro", "e1", "a-b"):
+    assert up("2026-06-01_10-00-00_manual_0123456789a1.m4a", data, {"X-Languages": bad})[0] == 400, repr(bad)
+assert not Path(HOOK, HD).exists() or not list(Path(HOOK, HD, "audio").iterdir())  # refused before anything was stored
+a1 = "2026-06-01_10-00-01_manual_0123456789a2.m4a"
+assert up(a1, data, {"X-Languages": "ES,Ro-md"})[:2] == (200, sha)
+assert settle(lambda: text_of(a1).exists()), "no text"
+assert text_of(a1).read_text() == f"[00:00] hola ñ|es,ro-md|{len(data)}" and lang_of(a1).read_text() == "es,ro-md"  # stdout is the text, languages as sent
+assert oct(text_of(a1).stat().st_mode & 0o777) == "0o600" and runs(a1) == [a1] and (Path(HOOK, HD, "audio") / a1).read_bytes() == data  # one run, audio untouched
+assert get_text(a1.replace(".m4a", ".txt"), sha, HD)[:2] == (200, text_of(a1).read_bytes())  # the phone fetches it with the proof of the audio
+assert get_text(a1.replace(".m4a", ".txt"), "0" * 64, HD)[0] == 404
+assert up(a1.replace(".m4a", ".txt"), b"phone text")[0] == 409  # a text is never replaced, not even by a phone
+assert up(a1, data)[0] == 200 and runs(a1) == [a1]  # the same audio again: its text exists, the command is not run again
+a2 = "2026-06-01_10-00-02_manual_0123456789a3.m4a"  # no header: no language, and the command still works
+assert up(a2, data)[0] == 200 and settle(lambda: text_of(a2).exists()) and text_of(a2).read_text() == f"[00:00] hola ñ||{len(data)}" and not lang_of(a2).exists()
+five = "es,en,ro,fr,de"
+a3 = "2026-06-01_10-00-03_manual_0123456789a4.m4a"
+assert up(a3, data, {"X-Languages": five})[0] == 200 and settle(lambda: text_of(a3).exists()) and f"|{five}|" in text_of(a3).read_text()  # five is the limit
+# a text that exists first (the phone's own) is never overwritten, and the command is not even run
+a4 = "2026-06-01_10-00-04_manual_0123456789a5.m4a"
+assert up(a4.replace(".m4a", ".txt"), b"from the phone")[0] == 200 and up(a4, data)[0] == 200
+time.sleep(0.5); assert text_of(a4).read_bytes() == b"from the phone" and runs(a4) == []
+# chunked audio is transcribed once assembled, with its languages
+big = os.urandom(300_000)
+cut = [big[i:i + 100_000] for i in range(0, len(big), 100_000)]
+a5 = "2026-06-01_10-00-05_manual_0123456789a6.m4a"
+for i in (0, 1, 2):
+    assert put_part(a5, big, i, 3, cut[i], HD, extra={"X-Languages": "ro"})[0] == 200
+assert settle(lambda: text_of(a5).exists()) and text_of(a5).read_text() == f"[00:00] hola ñ|ro|{len(big)}" and runs(a5) == [a5]
+# a silent call: exit 0 and nothing printed is an empty text, like the phone's own
+os.environ["HOOK_MODE"] = "silent"
+a6 = "2026-06-01_10-00-06_manual_0123456789a7.m4a"
+assert up(a6, data)[0] == 200 and settle(lambda: text_of(a6).exists()) and text_of(a6).read_bytes() == b""
+# failure: a non-zero exit publishes nothing, however much it printed; retried with the backoff, then it waits for a restart
+os.environ["HOOK_MODE"] = "fail"
+a7 = "2026-06-01_10-00-07_manual_0123456789a8.m4a"
+assert up(a7, data)[0] == 200 and settle(lambda: len(runs(a7)) == 3)  # the first run and two retries
+time.sleep(0.8)
+assert len(runs(a7)) == 3 and not text_of(a7).exists() and not list(receiver.INCOMING.iterdir()) and (Path(HOOK, HD, "audio") / a7).exists()
+# recovery: fails twice, works the third time, with no help from outside
+os.environ["HOOK_MODE"] = "flaky"
+a8 = "2026-06-01_10-00-08_manual_0123456789a9.m4a"
+assert up(a8, data)[0] == 200 and settle(lambda: text_of(a8).exists()) and text_of(a8).read_text() == "third time" and len(runs(a8)) == 3
+# bytes that are not UTF-8 are not a transcript
+os.environ["HOOK_MODE"] = "binary"
+a9 = "2026-06-01_10-00-09_manual_0123456789aa.m4a"
+assert up(a9, data)[0] == 200 and settle(lambda: len(runs(a9)) == 3)
+time.sleep(0.8); assert not text_of(a9).exists()
+# timeout: the run is killed, nothing is published, and the worker is still alive for the next audio
+receiver.TX_TIMEOUT = 1
+os.environ["HOOK_MODE"] = "sleep"
+a10 = "2026-06-01_10-00-10_manual_0123456789ab.m4a"
+t0 = time.time()
+assert up(a10, data)[0] == 200 and settle(lambda: len(runs(a10)) >= 2) and time.time() - t0 < 25 and not text_of(a10).exists()
+os.environ["HOOK_MODE"] = "ok"
+a11 = "2026-06-01_10-00-11_manual_0123456789ac.m4a"
+assert up(a11, data)[0] == 200 and settle(lambda: text_of(a11).exists())
+receiver.TX_TIMEOUT = 20
+# restart: audio without a text (a crash, a failure that ran out of retries) is found again at start, never deleted
+srv.shutdown(); srv.server_close()
+assert not text_of(a7).exists() and not text_of(a9).exists()
+before = {p.name: p.read_bytes() for p in Path(HOOK, HD, "audio").iterdir()}
+orphan = "2026-06-01_10-00-12_manual_0123456789ad.m4a"
+(Path(HOOK, HD, "audio") / orphan).write_bytes(b"left over by a crash")
+srv = receiver.serve("127.0.0.1:0")
+port = srv.server_address[1]
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+assert settle(lambda: text_of(orphan).exists() and text_of(a7).exists() and text_of(a9).exists())  # a7 and a9 come back with a working command
+assert text_of(orphan).read_text().endswith(f"|{len(b'left over by a crash')}") and all((Path(HOOK, HD, "audio") / k).read_bytes() == v for k, v in before.items())
+assert settle(lambda: not list(receiver.INCOMING.iterdir())), list(receiver.INCOMING.iterdir())  # the temp file goes a moment after the text appears
+# a restart does not run the command again for audio that has a text
+before_runs = len(runs())
+srv.shutdown(); srv.server_close()
+srv = receiver.serve("127.0.0.1:0"); time.sleep(0.6); srv.server_close()
+assert len(runs()) == before_runs
+# the reserved folders of the root are never scanned as devices
+Path(HOOK, "audio").mkdir(); (Path(HOOK, "audio") / "2026-06-01_10-00-13_manual_0123456789ae.m4a").write_bytes(b"legacy")
+srv = receiver.serve("127.0.0.1:0"); time.sleep(0.6); srv.server_close()
+assert len(runs()) == before_runs and not Path(HOOK, "texto").exists()
 
 print("ok")
 tmp.cleanup()

@@ -71,7 +71,6 @@ import app.grabador.ui.SettingsActions
 import app.grabador.ui.SettingsScreen
 import app.grabador.ui.SettingsState
 import app.grabador.ui.Up
-import app.grabador.ui.banner
 import app.grabador.ui.callsFix
 import app.grabador.ui.needsSetup
 import app.grabador.ui.parseName
@@ -236,12 +235,13 @@ private fun App(link: Uri?, clearLink: () -> Unit) {
         tick++
         if (target != null) {
             Sync.kick(ctx)
-            scope.launch(Dispatchers.IO) { if (Setup.refresh(prefs)) Tx.kick(ctx) }
+            scope.launch(Dispatchers.IO) { Setup.refresh(prefs); Tx.kick(ctx) }
         }
+        Tx.kick(ctx) // who transcribes may have changed
     }
     /** Asks the server; a connection saves it (and its keys), and the answer is what the cards show. */
     suspend fun test(target: BackupConfig): ServerResult = when (val c = withContext(Dispatchers.IO) { Setup.check(target.url, target.token) }) {
-        is Setup.Check.Ok -> { applyServer(target); c.keys?.let { prefs.refreshBackupKeys(target, it) }; Tx.kick(ctx); check = ServerResult.Ok; ServerResult.Ok }
+        is Setup.Check.Ok -> { applyServer(target); prefs.rememberTranscribes(target, c.transcribes); Tx.kick(ctx); check = ServerResult.Ok; ServerResult.Ok }
         Setup.Check.Offline -> if (isOnline()) ServerResult.Unreachable else ServerResult.Offline
         Setup.Check.Denied -> ServerResult.Denied
         Setup.Check.NotReceiver -> ServerResult.NotReceiver
@@ -267,7 +267,11 @@ private fun App(link: Uri?, clearLink: () -> Unit) {
     }
     val ledger = remember { Ledger(ctx.getSharedPreferences("ledger", Context.MODE_PRIVATE)) }
     val keyTick by produceState(0, settings) { var n = 0; while (settings) { delay(5000); value = ++n } } // the ledger changes from workers without a prefs listener: statuses re-read while Settings is open
-    val engines = remember(tick) { Engines(prefs.geminiKeys.size, prefs.cfKeys.size) }
+    val engines = remember(tick) { Engines(prefs.geminiKeys.size, prefs.cfKeys.size, prefs.mode == Mode.Server, prefs.serverTx) }
+    val languages = remember(tick) { prefs.languages }
+    val keys = remember(tick, keyTick) {
+        prefs.geminiKeys.map { KeyRow(mask(it), "Gemini", geminiStatus(ledger, it)) } + prefs.cfKeys.map { KeyRow(mask(it.account), "Cloudflare", cloudflareStatus(ledger, it)) }
+    }
     val fromLink = remember(link) { link?.let { ConfigLink.decode(it.encodedFragment) } }
     val incoming = fromLink ?: pasted
     LaunchedEffect(link) { if (link != null && fromLink == null) { clearLink(); host.showSnackbar(ctx.getString(R.string.cfg_import_bad)) } }
@@ -304,22 +308,21 @@ private fun App(link: Uri?, clearLink: () -> Unit) {
                 backup = prefs.backup != null, engines = engines,
             )
         } else if (showSetup) SetupScreen(
-            SetupState(perms, storage, serverView),
+            SetupState(perms, storage, serverView, languages, keys.size),
             SetupActions(
                 close = { setupOpen = false; skipped = true },
                 perm = askPerm,
                 appSettings = { ctx.appSettings() },
-                choose = { prefs.storage = it; tick++ },
+                choose = { prefs.storage = it; tick++; Tx.kick(ctx) },
+                setLanguages = { prefs.languages = it; tick++ },
+                addKey = { addKey(prefs, it); tick++; Tx.kick(ctx) },
                 paste = paste, testServer = testServer, removeServer = { applyServer(null) },
             ),
         ) else if (settings) SettingsScreen(
             SettingsState(
-                perms, callsFix(accessibility, GrabadorService.connected, mic, phone, auto),
-                auto = auto, bubble = bubble,
-                server = serverView,
-                serverKeys = remember(tick) { prefs.useServerKeys },
-                gemini = remember(tick, keyTick) { keyRows(prefs.manualGemini, prefs.serverGemini, prefs.useServerKeys, ::mask) { geminiStatus(ledger, it) } },
-                cf = remember(tick, keyTick) { keyRows(prefs.manualCf, prefs.serverCf, prefs.useServerKeys, { mask(it.account) }) { cloudflareStatus(ledger, it) } },
+                perms, auto = auto, bubble = bubble, languages = languages, storage = storage,
+                server = serverView, serverTranscribes = prefs.serverTx,
+                keys = keys,
                 pending = remember(items) { pendingLines(items) },
             ),
             SettingsActions(
@@ -330,15 +333,18 @@ private fun App(link: Uri?, clearLink: () -> Unit) {
                 appSettings = { ctx.appSettings() },
                 setAuto = { auto = it; prefs.auto = it; tick++ },
                 setBubble = { bubble = it; prefs.bubble = it; GrabadorService.instance?.refresh() },
+                setLanguages = { prefs.languages = it; tick++ },
+                chooseStorage = { prefs.storage = it; tick++; Tx.kick(ctx) },
                 paste = paste, testServer = testServer,
                 removeServer = { applyServer(null) },
-                setServerKeys = { prefs.useServerKeys = it; tick++; Tx.kick(ctx) },
-                addGemini = { prefs.manualGemini = (prefs.manualGemini + it).distinct(); tick++; Tx.kick(ctx) },
-                removeGemini = { i -> prefs.manualGemini = prefs.manualGemini.filterIndexed { j, _ -> j != i }; tick++ },
-                addCf = { acc, tok -> prefs.manualCf = (prefs.manualCf + CfKey(acc, tok)).distinct(); tick++; Tx.kick(ctx) },
-                removeCf = { i -> prefs.manualCf = prefs.manualCf.filterIndexed { j, _ -> j != i }; tick++ },
-                shareConfig = { withKeys ->
-                    val shared = SharedConfig(prefs.backup, if (withKeys) prefs.manualGemini else emptyList(), if (withKeys) prefs.manualCf else emptyList())
+                addKey = { addKey(prefs, it); tick++; Tx.kick(ctx) },
+                removeKey = { i ->
+                    if (i < prefs.geminiKeys.size) prefs.geminiKeys = prefs.geminiKeys.filterIndexed { j, _ -> j != i }
+                    else prefs.cfKeys = prefs.cfKeys.filterIndexed { j, _ -> j != i - prefs.geminiKeys.size }
+                    tick++
+                },
+                shareConfig = {
+                    val shared = if (prefs.backup != null) SharedConfig(prefs.backup, emptyList(), emptyList()) else SharedConfig(null, prefs.geminiKeys, prefs.cfKeys)
                     ctx.send(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, ctx.getString(R.string.cfg_share_text, ConfigLink.encode(shared))), null))
                 },
             ),
@@ -346,7 +352,7 @@ private fun App(link: Uri?, clearLink: () -> Unit) {
             HomeState(
                 live, pulse, GrabadorService.error,
                 callsFix(accessibility, GrabadorService.connected, mic, phone, auto),
-                server, engines, online, items, query, results, free, banner(backup != null, storage, server),
+                server, engines, online, items, query, results, free,
             ),
             HomeActions(
                 start = {
@@ -386,9 +392,14 @@ private fun App(link: Uri?, clearLink: () -> Unit) {
     }
 }
 
-/** Rows of one engine: manual keys first (their index is the index in the manual list), the server's after them when it is used. */
-private fun <T> keyRows(manual: List<T>, server: List<T>, useServer: Boolean, label: (T) -> String, status: (T) -> KeyStatus) =
-    mergeKeys(manual, server, useServer).map { KeyRow(label(it), status(it), it !in manual) }
+/** Stores a pasted key under its provider, recognised from the format ([classifyKey]); anything else is ignored (the dialog does not let it through). */
+internal fun addKey(prefs: Prefs, text: String) {
+    when (val k = classifyKey(text)) {
+        is Pasted.Gemini -> prefs.geminiKeys = (prefs.geminiKeys + k.key).distinct()
+        is Pasted.Cloudflare -> prefs.cfKeys = (prefs.cfKeys + k.key).distinct()
+        null -> {}
+    }
+}
 
 // shortcut: only the 300 newest rows read their text for the preview (a few KB each time the list reloads); older rows show none, raise it if the list grows past that
 private const val PREVIEWS = 300

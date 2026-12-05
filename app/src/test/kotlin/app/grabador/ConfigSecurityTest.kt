@@ -9,7 +9,6 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.test.core.app.ApplicationProvider
-import app.grabador.ui.ID_KEYBOARD
 import app.grabador.ui.ImportDialog
 import app.grabador.ui.SECRET_KEYBOARD
 import java.net.ServerSocket
@@ -58,7 +57,7 @@ class ConfigSecurityTest {
         val p = Prefs(c)
         p.configureBackup(here)
         p.merge(link("https://evil.example.invalid", gemini = listOf(g1)))
-        assertEquals(here, p.backup); assertEquals(listOf(g1), p.manualGemini)
+        assertEquals(here, p.backup); assertEquals(listOf(g1), p.geminiKeys)
         p.configureBackup(null)
         p.merge(link("https://second.example.invalid")) // none configured: taken
         assertEquals("https://second.example.invalid", p.backup!!.url)
@@ -117,10 +116,9 @@ class ConfigSecurityTest {
 
     @Test fun secretsUseThePasswordKeyboardWithoutAutocorrect() {
         assertEquals(KeyboardType.Password, SECRET_KEYBOARD.keyboardType); assertEquals(false, SECRET_KEYBOARD.autoCorrectEnabled)
-        assertEquals(false, ID_KEYBOARD.autoCorrectEnabled)
     }
 
-    // --- P2: only a receiver without an engine may answer 503 ---
+    // --- P2: only a receiver answers {"transcribes": ...} ---
 
     /** One canned HTTP answer on a loopback socket (the JVM's own HttpServer is not on the Android classpath). */
     private fun check(status: Int, body: String): Setup.Check {
@@ -142,9 +140,12 @@ class ConfigSecurityTest {
     }
 
     @Test fun checkTellsReceiversFromEverythingElse() {
-        assertTrue((check(200, """{"gemini_keys":["k"]}""") as Setup.Check.Ok).keys!!.gemini == listOf("k"))
-        assertTrue(check(503, "config unavailable\n").let { it is Setup.Check.Ok && it.keys == null }) // a receiver with no engine
-        assertEquals(Setup.Check.NotReceiver, check(503, "Service Unavailable")) // any other 503 is some other server
+        assertTrue((check(200, """{"transcribes":true}""") as Setup.Check.Ok).transcribes)
+        assertFalse((check(200, """{"transcribes":false}\n""") as Setup.Check.Ok).transcribes) // a receiver that only stores
+        assertEquals(Setup.Check.NotReceiver, check(200, """{"gemini_keys":["k"]}""")) // an old receiver that hands out keys: not this one
+        assertEquals(Setup.Check.NotReceiver, check(200, """{"transcribes":"yes"}""")); assertEquals(Setup.Check.NotReceiver, check(200, "{}"))
+        assertEquals(Setup.Check.NotReceiver, check(503, "config unavailable\n")) // the 1.11 answer of a receiver with no engine: a receiver answers 200 now, so a 503 is some other server
+        assertEquals(Setup.Check.NotReceiver, check(503, "Service Unavailable"))
         assertEquals(Setup.Check.NotReceiver, check(503, ""))
         assertEquals(Setup.Check.NotReceiver, check(200, "<html>hello</html>"))
         assertEquals(Setup.Check.NotReceiver, check(404, "not found"))
