@@ -178,12 +178,14 @@ class Whisper(private val keys: List<CfKey>, private val ledger: Ledger, private
      * after the recording's first try, or at once when Gemini is out for the day or every key is refused or on its daily quota; only then the piece goes to Workers AI, with a stamp of its own
      * (Workers AI gives no times). Without a Gemini key every piece does. Without [fallback] (re-doing a text that exists) Whisper is never used and an empty piece is
      * Gemini's answer, unless the old text had words ([keepOld]) and the piece is over 90 s: that is a failed answer ([TxFail.bad]), the old text stays.
+     * A [silent] recording is not sent anywhere: its text is empty. shortcut: only a whole recording is judged (its peak, see [soundless]); a silent stretch inside a long call goes to Gemini and only the prompt guards it.
      * shortcut: a piece that fell back has one stamp per 10 min, not per 30 s; add Workers AI segments if it matters.
      */
     fun transcribeRecording(
-        frames: Sequence<Frame>, rate: Int, channels: Int, objectType: Int, store: PieceStore = MemPieces(), fallback: Boolean = true, giveUpMs: Long = GIVE_UP_MS, keepOld: Boolean = false,
+        frames: Sequence<Frame>, rate: Int, channels: Int, objectType: Int, store: PieceStore = MemPieces(), fallback: Boolean = true, giveUpMs: Long = GIVE_UP_MS, keepOld: Boolean = false, silent: Boolean = false,
     ): String {
         used.clear(); langs.clear()
+        if (silent) { used += "silence:"; return "" } // [silent]: the recording has no sound at all, and models invent speech for that (Gemini: «Las matemáticas son muy difíciles.»): no request
         val first = store.firstAt
         return parallel(framePieces(frames, rate), PARALLEL) { p ->
             val key = "${Math.round(p.startS)}_${Math.round(p.seconds)}"
@@ -383,7 +385,7 @@ object Tx {
             if (file(c, r.name).isFile || r.key in Library.busy) continue
             running = r.key
             try {
-                val text = Library.frames(c, r.uri) { rate, ch, obj, frames -> whisper.transcribeRecording(frames, rate, ch, obj, FilePieces(pieces(c, r.key))) }
+                val text = Library.frames(c, r.uri) { rate, ch, obj, frames -> whisper.transcribeRecording(frames, rate, ch, obj, FilePieces(pieces(c, r.key)), silent = soundless(c, r)) }
                 TxInfos(c)[r.key] = info(whisper)
                 save(c, r.name, text)
                 diag("tx ${tag(r.key)} text saved (transcribed)")
@@ -405,7 +407,7 @@ object Tx {
         val redoWhisper = Whisper(prefs.cfKeys, ledger, CF_BUDGET, gemini = lite)
         return redoAll(c, recs, states, ledger, stopped, { lite.requests.get() }) { r ->
             val keepOld = text(c, r.name).orEmpty().isNotBlank()
-            val text = Library.frames(c, r.uri) { rate, ch, obj, frames -> redoWhisper.transcribeRecording(frames, rate, ch, obj, FilePieces(pieces(c, r.key)), fallback = false, keepOld = keepOld) }
+            val text = Library.frames(c, r.uri) { rate, ch, obj, frames -> redoWhisper.transcribeRecording(frames, rate, ch, obj, FilePieces(pieces(c, r.key)), fallback = false, keepOld = keepOld, silent = soundless(c, r)) }
             text to info(redoWhisper)
         }
     }
@@ -480,6 +482,9 @@ object Tx {
         }
         return null
     }
+
+    /** The loudest sample recorded for [r] never rose above the noise floor ([silence] says SILENT_ALL); an unknown peak (-1: made before 1.5.0) is not silence. */
+    internal fun soundless(c: Context, r: Library.Rec) = Facts(c)[r.key]?.peak?.takeIf { it >= 0 }?.let { silence(r.durationMs, 0, it) == SILENT_ALL } == true
 
     private fun info(w: Whisper) = TxInfo(w.used.sorted(), w.langs.singleOrNull() ?: w.langs.sorted().joinToString("/").ifEmpty { null }, System.currentTimeMillis())
 

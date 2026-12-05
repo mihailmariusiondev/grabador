@@ -41,4 +41,5 @@ private fun englishNames(codes: List<String>): String {
 fun geminiPrompt(languages: List<String>): String =
     "Transcribe this entire phone call verbatim, from the first second to the last, in the original language(s) as spoken. " +
         "Start a new line at least every 30 seconds with a timestamp [mm:ss]. Do not skip, summarize or translate anything; continue until the audio ends. " +
+        "If there is no intelligible speech, output nothing at all; never invent text for silence, music or noise. " +
         "The speakers use ${englishNames(languages)}" + (if (languages.size > 1) ", possibly mixed in the same sentence." else ".")

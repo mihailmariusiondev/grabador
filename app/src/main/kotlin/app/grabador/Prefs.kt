@@ -172,8 +172,8 @@ class TxInfo(val used: List<String>, val lang: String?, val at: Long)
 /** Whisper (Workers AI; Groq in texts before 1.9.2) wrote some of the text: it may hold invented phrases. */
 val TxInfo.whisper get() = used.any { it.startsWith("cloudflare:") || it.startsWith("groq:") }
 
-/** Every piece of the text came from Gemini, or the text is the one the server's own command made. No record (made before 1.7), a text restored from a server copy (its engine is unknown) or Whisper in it = not, so it is queued for Gemini. */
-fun TxInfo?.byGemini() = this != null && used.isNotEmpty() && used.all { it.startsWith("gemini:") || it.startsWith("server:") }
+/** Every piece of the text came from Gemini, or the text is the one the server's own command made, or there was no sound to transcribe. No record (made before 1.7), a text restored from a server copy (its engine is unknown) or Whisper in it = not, so it is queued for Gemini. */
+fun TxInfo?.byGemini() = this != null && used.isNotEmpty() && used.all { it.startsWith("gemini:") || it.startsWith("server:") || it.startsWith("silence:") }
 
 class TxInfos(c: Context) {
     private val sp = c.getSharedPreferences("txinfo", Context.MODE_PRIVATE)

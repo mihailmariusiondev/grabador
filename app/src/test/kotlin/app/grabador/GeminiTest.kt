@@ -322,6 +322,28 @@ class GeminiTest {
         assertEquals("[00:00] sí se oye algo", recording(whisper(api2, gem(api2, ledger())), 1))
     }
 
+    @Test fun aRecordingWithNoSoundAsksNobodyAndIsKeptAsEmptyAndGeminiLike() {
+        val api = fake { r -> if (isGemini(r)) reply("[00:00] Las matemáticas son muy difíciles.") else cfOk("Gracias por ver") }
+        val w = whisper(api, gem(api, ledger()))
+        assertEquals("", w.transcribeRecording(frames(0, 5), rate, 1, 2, silent = true))
+        assertTrue(seen.isEmpty()) // not Gemini, not Workers AI
+        assertEquals(setOf("silence:"), w.used)
+        assertTrue(TxInfo(w.used.toList(), null, 0).byGemini()) // never queued for a re-transcription
+        assertEquals("[00:00] Las matemáticas son muy difíciles.", recording(w, 0, 5)) // the same audio, not marked silent: asked as before
+        assertEquals(1, seen.count(isGemini))
+    }
+
+    @Test fun soundlessIsTheRecordedPeakAtTheNoiseFloorForThreeSecondsOrMore() {
+        fun rec(key: String, ms: Long) = Library.Rec(android.net.Uri.parse("content://x/$key"), "2026-12-05_10-00-00_manual_$key", 0, ms)
+        val f = Facts(c)
+        f.put("aaaaaaaaaaaa", Fact("MIC", "direct", peak = 0)); assertTrue(Tx.soundless(c, rec("aaaaaaaaaaaa", 5_000))) // digital silence
+        f.put("bbbbbbbbbbbb", Fact("MIC", "direct", peak = QUIET_PEAK)); assertTrue(Tx.soundless(c, rec("bbbbbbbbbbbb", 5_000)))
+        f.put("cccccccccccc", Fact("MIC", "direct", peak = QUIET_PEAK + 1)); assertFalse(Tx.soundless(c, rec("cccccccccccc", 5_000)))
+        f.put("dddddddddddd", Fact("MIC", "direct", peak = 0)); assertFalse(Tx.soundless(c, rec("dddddddddddd", 2_000))) // too short to judge
+        f.put("eeeeeeeeeeee", Fact("MIC", "direct")); assertFalse(Tx.soundless(c, rec("eeeeeeeeeeee", 5_000))) // peak unknown (-1)
+        assertFalse(Tx.soundless(c, rec("ffffffffffff", 5_000))) // no facts at all
+    }
+
     @Test fun anInvalidAnswerGetsASecondTryThatMayWork() {
         var n = 0
         val api = fake { r -> if (isGemini(r)) (if (++n == 1) reply(lines(0, 100) + "\n[30:00] x") else reply(full)) else cfOk("cf") }
@@ -455,7 +477,8 @@ class GeminiTest {
         val text = JSONObject(seen.single().body.decodeToString()).getJSONArray("contents").getJSONObject(0).getJSONArray("parts").getJSONObject(1).getString("text")
         assertTrue(text, text.endsWith("The speakers use Catalan, Spanish and English, possibly mixed in the same sentence."))
         assertEquals("Transcribe this entire phone call verbatim, from the first second to the last, in the original language(s) as spoken. " +
-            "Start a new line at least every 30 seconds with a timestamp [mm:ss]. Do not skip, summarize or translate anything; continue until the audio ends. The speakers use Romanian.", geminiPrompt(listOf("ro")))
+            "Start a new line at least every 30 seconds with a timestamp [mm:ss]. Do not skip, summarize or translate anything; continue until the audio ends. " +
+            "If there is no intelligible speech, output nothing at all; never invent text for silence, music or noise. The speakers use Romanian.", geminiPrompt(listOf("ro")))
     }
 
     // --- pacing and the old path ---

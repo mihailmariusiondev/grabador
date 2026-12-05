@@ -103,6 +103,7 @@ fun providerName(p: String): String {
     return when (engine) {
         "restored" -> "texto recuperado de la copia del servidor (sin gastar cuota)"
         "server" -> "transcrito por tu servidor"
+        "silence" -> "sin sonido: no se pidió texto"
         "gemini" -> (listOf("Gemini") + p.substringAfter(':', "").removePrefix("gemini-").split('-').filter(String::isNotEmpty).map { it.replaceFirstChar(Char::uppercase) }).joinToString(" ") // gemini-3.5-flash-lite = Gemini 3.5 Flash Lite
         else -> (if (engine == "cloudflare") "Cloudflare Workers AI" else if (engine == "groq") "Groq" else engine) + " (" + p.substringAfter(':') + ")"
     }

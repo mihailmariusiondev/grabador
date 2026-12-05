@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.12.2
+
+- Transcription on the phone: a recording with no sound at all (its loudest sample at the microphone's noise floor, 3 s or more) is saved with an empty text and no request is sent; before, Gemini wrote an invented sentence for 5 s of digital silence. The Gemini prompt also says to output nothing when there is no intelligible speech and never to invent text for silence, music or noise. A silent stretch inside a long call is still sent and only the prompt guards it.
+
 ## 1.12.1
 
 - Server: a phone that asks for a text it does not have (`GET /texto/<name>.txt` with the proof of the audio) queues that audio again when the transcription command had given up on it, as a single run (no new retry chain) at most once an hour per audio; before, a failure that outlasted the retries left the audio without text until a restart. A silent call (empty output, exit 0) is stored as an empty text, now tested.

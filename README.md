@@ -1,6 +1,6 @@
 # Grabador
 
-Grabador 1.12.1 is an Android app for recording calls and microphone audio, playing recordings and searching transcripts. The interface is in Spanish and anyone can use it with their own settings. Recordings stay on the device until you connect an optional server in the app.
+Grabador 1.12.2 is an Android app for recording calls and microphone audio, playing recordings and searching transcripts. The interface is in Spanish and anyone can use it with their own settings. Recordings stay on the device until you connect an optional server in the app.
 
 ## Build
 
