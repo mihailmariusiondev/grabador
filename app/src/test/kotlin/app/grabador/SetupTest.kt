@@ -69,6 +69,9 @@ class SetupTest {
         assertEquals(listOf("gk1"), g.gemini) // a 1.8 receiver's single string is a list of one
         Setup.apply(p, g); assertEquals(listOf("gk1"), p.geminiKeys)
         Setup.apply(p, k); assertEquals(listOf("gk1"), p.geminiKeys) // an answer without the field never wipes a working key
+        val only = parseKeys("""{"gemini":"g5","gemini_keys":["g5"],"retx_daily":300}""")!! // a receiver with Gemini only: no cf field
+        assertTrue(only.cf.isEmpty()); assertEquals(listOf("g5"), only.gemini)
+        Setup.apply(p, only); assertEquals(listOf("g5"), p.geminiKeys); assertEquals(listOf(CfKey("acct1", "cftok")), p.cfKeys); assertEquals(300, p.retxDaily) // stored Workers AI keys stay
         val m = parseKeys("""{"cf":"acct1:cftok","gemini":"g1","gemini_keys":[" g1 ","g2",""]}""")!! // a 1.9 receiver: the list wins, blanks dropped
         assertEquals(listOf("g1", "g2"), m.gemini)
         Setup.apply(p, m); assertEquals(listOf("g1", "g2"), p.geminiKeys)

@@ -3,7 +3,7 @@
 (files them under <GRABADOR_DIR>/<name>/{audio,texto}; one shared token for every phone; no header = 400) and a bearer token.
 HEAD on the same paths with the sha256 the caller holds in `X-Sha256`: 200 (that sha256 echoed) when the stored file has it, 409 when it has other bytes.
 The stored hash is never revealed: it is the proof GET /texto accepts, so only a caller that already holds the bytes learns anything.
-GET /config (same token) hands a phone its transcription keys (Workers AI; Gemini when set: `gemini` = the first key as a string for 1.8.0 phones, `gemini_keys` = the list, and `retx_daily` = this phone's share of the day's re-transcription requests; Groq only for phones before 1.9.2, when set), read from the environment at request time.
+GET /config (same token) hands a phone its transcription keys (Workers AI when both Cloudflare variables are set; Gemini when set, a 503 only with neither; Gemini fields: `gemini` = the first key as a string for 1.8.0 phones, `gemini_keys` = the list, and `retx_daily` = this phone's share of the day's re-transcription requests; Groq only for phones before 1.9.2, when set), read from the environment at request time.
 GET /texto/<name>.txt (same token, same `X-Device`) gives a phone back a transcript it lost in a reinstall, but only to a caller that proves it holds the audio:
 `X-Audio-Sha256` must be the sha256 of the stored audio/<name>.m4a next to it, else 404 (so the shared token alone reads nothing). No listing, no audio download.
 A text may be empty (a silent call) and at most TEXT_MAX; audio is 1 byte to MAX.
@@ -163,15 +163,15 @@ class H(BaseHTTPRequestHandler):
         if self.path != "/config":  # no listing, no audio: the config, and a transcript to whoever proves it holds the audio
             return self.get_text()
         acct, tok = os.environ.get("CLOUDFLARE_ACCOUNT_ID"), os.environ.get("CLOUDFLARE_WORKERS_AI_TOKEN")  # the phones get the narrow token only
-        if not (acct and tok):  # never a half config
-            return self.reply(503, "config unavailable")
-        out = {"cf": f"{acct}:{tok}"}
+        out = {"cf": f"{acct}:{tok}"} if acct and tok else {}  # never half of the Cloudflare pair
         if groq := env_list("TRANSCRIBE_GROQ_KEYS"):  # only phones before 1.9.2 use these; later ones ignore the field
             out["groq"] = groq
         if gem := gemini_keys():  # first engine of the phones; without it they go straight to Workers AI
             out["gemini"] = gem[0]  # a string, what 1.8.0 phones read: a list there would be stored as one key
             out["gemini_keys"] = gem  # 1.9.0 and later rotate over these
             out["retx_daily"] = retx_daily(len(gem))  # 1.9.2 and later: this phone's share of the day's re-transcription requests
+        if not ("cf" in out or gem):  # no engine at all
+            return self.reply(503, "config unavailable")
         self.reply(200, json.dumps(out), ctype="application/json")
 
     def get_text(self):

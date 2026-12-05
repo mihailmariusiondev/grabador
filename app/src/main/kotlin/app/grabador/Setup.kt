@@ -24,7 +24,7 @@ fun backupConfig(address: String?, secret: String?): BackupConfig? {
 /** What the receiver hands out. */
 class Keys(val cf: List<CfKey>, val gemini: List<String> = emptyList(), val retxDaily: Int? = null)
 
-/** `{"cf": "<account>:<token>", "gemini": "<first key>", "gemini_keys": ["<key>", ..], "retx_daily": 150}` (both gemini fields and retx_daily optional; `gemini` alone, as 1.8 receivers send, is a list of one; a `groq` list from an older receiver is ignored); null when it is not that. */
+/** `{"cf": "<account>:<token>" (absent when the receiver has no Workers AI), "gemini": "<first key>", "gemini_keys": ["<key>", ..], "retx_daily": 150}` (both gemini fields and retx_daily optional; `gemini` alone, as 1.8 receivers send, is a list of one; a `groq` list from an older receiver is ignored); null when it is not that. */
 fun parseKeys(body: String): Keys? = runCatching {
     val o = JSONObject(body)
     Keys(
@@ -41,7 +41,7 @@ fun deviceName(model: String?, id: String): String {
 }
 
 object Setup {
-    /** Stores [k] on the phone. An empty list never erases a working one (the receiver serves all of it or a 503, but a bad answer must cost nothing). */
+    /** Stores [k] on the phone. An empty list never erases a working one (the receiver may serve only the engines it has, and a bad answer must cost nothing). */
     fun apply(prefs: Prefs, k: Keys) {
         if (k.cf.isNotEmpty()) prefs.cfKeys = k.cf
         if (k.gemini.isNotEmpty()) prefs.geminiKeys = k.gemini

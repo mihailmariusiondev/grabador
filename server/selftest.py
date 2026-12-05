@@ -376,9 +376,17 @@ b = get("/config")[2]
 assert json.loads(b) == {"cf": "acct1:cftok", "groq": ["ga", "gb"], "gemini": "gk1", "gemini_keys": ["gk1"], "retx_daily": 150}  # Gemini first, then the Workers AI free share (Groq only for phones before 1.9.2)
 assert get("/config?x=1")[0] == 404 and get("/audio/")[0] == 404 and get("/")[0] == 404 and get(f"/audio/{n}")[0] == 404  # no listing, no download
 assert get("/audio/", None)[0] == 401
-saved = os.environ.pop("CLOUDFLARE_WORKERS_AI_TOKEN")  # without the narrow token the broad one is never a fallback: 503, half a config is never served
+saved = os.environ.pop("CLOUDFLARE_WORKERS_AI_TOKEN")  # without the narrow token the broad one is never a fallback: no `cf` at all, Gemini is still served
+st, _, b = get("/config")
+assert st == 200 and "cf" not in json.loads(b) and "cftok" not in b and json.loads(b)["gemini_keys"] == ["gk1"], st
+gk = os.environ.pop("GEMINI_API_KEY")  # neither engine: 503
 assert get("/config")[0] == 503
+os.environ["GEMINI_API_KEY"] = gk
 os.environ["CLOUDFLARE_WORKERS_AI_TOKEN"] = saved
+saved = os.environ.pop("CLOUDFLARE_ACCOUNT_ID")  # the same with the account id missing
+st, _, b = get("/config")
+assert st == 200 and "cf" not in json.loads(b) and "acct1" not in b, st
+os.environ["CLOUDFLARE_ACCOUNT_ID"] = saved
 saved = os.environ.pop("TRANSCRIBE_GROQ_KEYS")  # Groq is optional: left out of the answer, the rest is served
 st, _, b = get("/config")
 assert st == 200 and "groq" not in json.loads(b) and json.loads(b)["gemini_keys"] == ["gk1"], st

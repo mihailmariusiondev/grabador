@@ -79,8 +79,8 @@ class TxFail(val kind: String, msg: String, /** earlier retry than the next UTC 
              /** BUSY because Gemini's answers fail the checks, not because it is unreachable: asking again today would give the same */ val bad: Boolean = false) : Exception(msg) {
     companion object {
         const val OFFLINE = "offline"  // no route to Cloudflare: retried when the network is back
-        const val QUOTA = "quota"      // every key used its daily budget or got 3036 (Workers AI), or Gemini is out for the day: retried after 00:00 UTC or when Gemini is back
-        const val KEY = "key"          // no key, or every key refused (401/403)
+        const val QUOTA = "quota"      // every key used its daily budget, got 3036 or was refused (Workers AI), or Gemini is out for the day: retried after 00:00 UTC or when Gemini is back
+        const val KEY = "key"          // no key at all
         const val ERROR = "error"      // anything else (5xx, 429 busy, bad answer): retried with backoff
         const val BUSY = "busy"        // Gemini failed (503, network, invalid answer) through every wait of the pass: the pass ends, WorkManager retries with backoff
     }
@@ -98,8 +98,9 @@ class Ledger(private val sp: SharedPreferences,
     @Synchronized fun add(account: String, n: Double) { sp.edit().putFloat("n:$account:${today()}", (used(account) + n).toFloat()).apply() }
     @Synchronized fun blocked(account: String) = sp.getString("blocked:$account", null) == today()
     @Synchronized fun block(account: String) { sp.edit().putString("blocked:$account", today()).apply() }
-    @Synchronized fun bad(k: CfKey) = sp.getBoolean("bad:${k.token.hashCode()}:${k.account}", false)
-    @Synchronized fun markBad(k: CfKey) { sp.edit().putBoolean("bad:${k.token.hashCode()}:${k.account}", true).apply() }
+    /** A Workers AI token refused today (UTC day, retried tomorrow: a 403 can be temporary). The old permanent `bad:` flags are never read. */
+    @Synchronized fun bad(k: CfKey) = sp.getString("off:${k.token.hashCode()}:${k.account}", null) == today()
+    @Synchronized fun markBad(k: CfKey) { sp.edit().putString("off:${k.token.hashCode()}:${k.account}", today()).apply() }
     /** Epoch ms until which a Gemini key waits after a 429 (0 = free); kept on disk so a restart respects it. */
     @Synchronized fun coolUntil(k: CfKey) = sp.getLong("cool:${k.token.hashCode()}", 0)
     @Synchronized fun cool(k: CfKey, untilMs: Long) { sp.edit().putLong("cool:${k.token.hashCode()}", untilMs).apply() }
@@ -151,7 +152,7 @@ const val GIVE_UP_MS = 24L * 3600 * 1000
 
 /**
  * Gemini first, piece by piece ([PARALLEL] at a time); the last resort for a piece is Workers AI, the whole piece as one request, rotating keys while the free share
- * ([budget] neurons a day) lasts. A key that answered 3036 is skipped until the next UTC day, a refused key (401/403) for good. Text or a [TxFail].
+ * ([budget] neurons a day) lasts. A key that answered 3036 is skipped until the next UTC day, a refused key (401/403) too (a 403 can be temporary). Text or a [TxFail].
  */
 class Whisper(private val keys: List<CfKey>, private val ledger: Ledger, private val budget: Double, private val api: String = CF_API, private val gemini: Gemini? = null) {
     /** Engines ("<provider>:<model>") and languages the providers reported for the recording last passed to [transcribeRecording] (only those that wrote words). */
@@ -167,7 +168,7 @@ class Whisper(private val keys: List<CfKey>, private val ledger: Ledger, private
     /**
      * A whole recording in pieces of 10 min, [PARALLEL] at a time, joined by newlines. A piece already in [store] is not asked again. A piece Gemini cannot give is NOT
      * sent to Whisper (it invents phrases on quiet audio): with [fallback] it ends the pass with [TxFail.BUSY] (retried later, the pieces done are kept) until [giveUpMs]
-     * after the recording's first try, or at once when Gemini is out for the day or its key is retired; only then the piece goes to Workers AI, with a stamp of its own
+     * after the recording's first try, or at once when Gemini is out for the day or every key is refused or on its daily quota; only then the piece goes to Workers AI, with a stamp of its own
      * (Workers AI gives no times). Without a Gemini key every piece does. Without [fallback] (re-doing a text that exists) Whisper is never used and an empty piece is
      * Gemini's answer, unless the old text had words ([keepOld]) and the piece is over 90 s: that is a failed answer ([TxFail.bad]), the old text stays.
      * shortcut: a piece that fell back has one stamp per 10 min, not per 30 s; add Workers AI segments if it matters.
@@ -225,7 +226,8 @@ class Whisper(private val keys: List<CfKey>, private val ledger: Ledger, private
     }
 
     private fun pick(estimate: Double): CfKey = synchronized(ledger) {
-        if (keys.isEmpty() || keys.all(ledger::bad)) throw TxFail(TxFail.KEY, "no usable Cloudflare key")
+        if (keys.isEmpty()) throw TxFail(TxFail.KEY, "no usable Cloudflare key")
+        if (keys.all(ledger::bad)) throw TxFail(TxFail.QUOTA, "every Cloudflare key refused today") // tried again after 00:00 UTC
         val ok = keys.filter { !ledger.bad(it) && !ledger.blocked(it.account) }
         val k = ok.firstOrNull { ledger.used(it.account) + estimate <= budget } ?: throw TxFail(TxFail.QUOTA, "free share used on every key")
         ledger.add(k.account, estimate) // reserved before the upload, corrected with the answer's usage

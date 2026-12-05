@@ -106,19 +106,24 @@ sealed interface Gem {
     data object Empty : Gem
     /** Busy, network error, short cooldown or an invalid answer, after every wait of this pass: ask again later, never use another engine for it yet. */
     class Later(val why: String, /** the answers fail [geminiProblem] (not busy, not offline): asking again today gives the same */ val bad: Boolean = false) : Gem
-    /** Not before tomorrow: the key is retired ([untilMs] 0) or its daily quota is used (until midnight Pacific). */
+    /** Not before [untilMs]: every key is on its daily quota or was refused (401/403/invalid), until midnight Pacific; [untilMs] 0 = no key at all. */
     class Out(val untilMs: Long) : Gem
 }
 
 /** A cooldown longer than this is a daily quota, not a minute's: [Gem.Out]. shortcut: a retryDelay over 30 min would read as daily, Gemini has none that long. */
 private const val DAILY_FROM_MS = 30 * 60_000L
+/** Gemini's next day (quota reset at midnight Pacific) plus 5 minutes of margin. */
+fun nextPacificMidnightMs(now: Long): Long {
+    val la = ZoneId.of("America/Los_Angeles")
+    return java.time.Instant.ofEpochMilli(now).atZone(la).toLocalDate().plusDays(1).atStartOfDay(la).toInstant().toEpochMilli() + 5 * 60_000
+}
 /** A short cooldown longer than this (default) is not waited out inside a pass (a Worker may run 10 min at most): [Gem.Later]. */
 private const val MAX_COOL_WAIT_MS = 3 * 60_000L
 
 /**
  * The Gemini keys. [transcribe] gives the result of one piece ([Gem]); each request goes to the usable key whose next free slot comes first. A key's state is kept in [ledger]:
  * requests start at least [gapMs] apart per key across every call and re-transcription (the free tier allows 15 a minute), a 429 cools that key (its retryDelay, or until
- * midnight Pacific for a daily quota) and the same turn goes on with another key at once, 401/403/invalid key retires it. A 5xx, 408, other 4xx, a network error or an
+ * midnight Pacific for a daily quota) and the same turn goes on with another key at once, 401/403/invalid key cools it the same way (that may be account-level and temporary: tomorrow it is tried again). A 5xx, 408, other 4xx, a network error or an
  * answer that fails [geminiProblem] is model-wide (503 "high demand" is not a key's fault): it is not spread over the keys but tried again after each of [waitsMs] (plus
  * jitter), so a 503 burst is waited out instead of handed to another engine; still failing = [Gem.Later]. Waits are short (a WorkManager worker may run 10 min,
  * https://developer.android.com/develop/background-work/background-tasks/persistent/how-to/long-running): the caller's WorkManager backoff does the long waiting.
@@ -136,17 +141,16 @@ class Gemini(keys: List<String>, private val ledger: Ledger, private val api: St
         val b64 = Base64.getEncoder().encode(aac)
         var why = "no try"
         var bad = false // the last try got an answer that failed the checks
+        if (ks.isEmpty()) return Gem.Out(0)
         for (w in listOf(0L) + waitsMs) {
             if (w > 0) Thread.sleep(w + (Math.random() * w / 4).toLong())
             var limited = 0
             turn@ while (true) {
-                val live = ks.filter { !ledger.bad(it) }
-                if (live.isEmpty()) return Gem.Out(0)
                 val now = System.currentTimeMillis()
                 // choosing and reserving the slot in one step: pieces run in parallel and must not all pick the same key
-                val (k, at) = synchronized(ledger) { live.filter { ledger.coolUntil(it) <= now }.minByOrNull { ledger.nextSlot(it) }?.let { it to ledger.slot(it, gapMs) } } ?: (null to 0L)
-                if (k == null) { // every live key is cooling
-                    val soon = live.minOf { ledger.coolUntil(it) }
+                val (k, at) = synchronized(ledger) { ks.filter { ledger.coolUntil(it) <= now }.minByOrNull { ledger.nextSlot(it) }?.let { it to ledger.slot(it, gapMs) } } ?: (null to 0L)
+                if (k == null) { // every key is cooling
+                    val soon = ks.minOf { ledger.coolUntil(it) }
                     if (soon - now > DAILY_FROM_MS) return Gem.Out(soon)
                     if (soon - now > coolWaitMs) return Gem.Later("cooling ${(soon - now) / 1000} s")
                     Thread.sleep(soon - now); continue@turn
@@ -166,14 +170,12 @@ class Gemini(keys: List<String>, private val ledger: Ledger, private val api: St
                         break@turn
                     }
                     code == 429 -> { cool(k, body, header); why = "HTTP 429"; onProblem(why); if (++limited % ks.size == 0) break@turn } // another key now; every key limited once: next wait
-                    code == 401 || code == 403 || (code == 400 && "API_KEY_INVALID" in body) -> { ledger.markBad(k); onProblem("HTTP $code") }
+                    code == 401 || code == 403 || (code == 400 && "API_KEY_INVALID" in body) -> { ledger.cool(k, nextPacificMidnightMs(System.currentTimeMillis())); onProblem("HTTP $code") } // not retried today: 403 can be a project or billing state
                     else -> { why = "HTTP $code"; onProblem("HTTP $code ${body.take(200)}"); break@turn }
                 }
             }
         }
-        val live = ks.filter { !ledger.bad(it) }
-        if (live.isEmpty()) return Gem.Out(0)
-        val soon = live.minOf { ledger.coolUntil(it) }
+        val soon = ks.minOf { ledger.coolUntil(it) }
         return if (soon - System.currentTimeMillis() > DAILY_FROM_MS) Gem.Out(soon) else Gem.Later(why, bad) // every key on a daily 429 after the last try
     }
 
@@ -182,7 +184,7 @@ class Gemini(keys: List<String>, private val ledger: Ledger, private val api: St
             ?.let { d -> (0 until d.length()).firstNotNullOfOrNull { d.getJSONObject(it).optString("retryDelay").removeSuffix("s").toDoubleOrNull() } }
         val now = System.currentTimeMillis()
         val until = if ("PerDay" in body) { // requests per day reset at midnight Pacific
-            java.time.Instant.ofEpochMilli(now).atZone(ZoneId.of("America/Los_Angeles")).toLocalDate().plusDays(1).atStartOfDay(ZoneId.of("America/Los_Angeles")).toInstant().toEpochMilli() + 5 * 60_000
+            nextPacificMidnightMs(now)
         } else now + (((delay ?: retryAfter ?: GEMINI_COOL_S) * 1000).toLong() + 1000)
         ledger.cool(k, until)
     }

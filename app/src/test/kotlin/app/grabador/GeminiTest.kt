@@ -271,18 +271,19 @@ class GeminiTest {
         assertEquals(TxFail.QUOTA, e.kind); assertTrue(e.retryMs!! > 60 * 60_000); assertEquals(0, seen.size) // no request at all, Whisper not used
     }
 
-    @Test fun refusedKeyIsRetiredNewCallsFallBackAndRedosStop() {
+    @Test fun refusedKeyIsCooledUntilTomorrowNewCallsFallBackAndRedosStop() {
         val l = ledger()
         val api = fake { r -> if (isGemini(r)) 400 to """{"error":{"code":400,"message":"API key not valid","details":[{"reason":"API_KEY_INVALID"}]}}""" else cfOk("cf") }
         assertEquals("[00:00] cf", recording(whisper(api, gem(api, l), l), 1)) // no Gemini at all for this recording: Whisper, and its text will be re-done
-        assertTrue(l.bad(CfKey("gemini", "gk")))
+        assertTrue(l.coolUntil(CfKey("gemini", "gk")) > System.currentTimeMillis() + 60_000) // until midnight Pacific, not for good
         assertEquals(1, seen.count(isGemini))
-        assertEquals(TxFail.KEY, failure { recording(whisper(api, gem(api, l), l), 1, fallback = false) }!!.kind)
+        assertEquals(TxFail.QUOTA, failure { recording(whisper(api, gem(api, l), l), 1, fallback = false) }!!.kind) // retried after the cooldown
+        assertEquals(1, seen.count(isGemini))
         seen.clear(); server?.close()
         val bad = fake { r -> if (isGemini(r)) 400 to """{"error":{"code":400,"message":"bad request"}}""" else cfOk("cf") }
         val l2 = ledger()
         assertEquals(TxFail.BUSY, failure { recording(whisper(bad, gem(bad, l2), l2), 1) }!!.kind) // a 400 that is not the key: tried again, key kept, no Whisper
-        assertFalse(l2.bad(CfKey("gemini", "gk"))); assertEquals(3, seen.count(isGemini))
+        assertEquals(0L, l2.coolUntil(CfKey("gemini", "gk"))); assertEquals(3, seen.count(isGemini))
     }
 
     @Test fun silenceIsEmptyOnlyWhenWorkersAiAgreesForNewCallsAndGeminisAnswerForRedos() {
@@ -328,11 +329,11 @@ class GeminiTest {
         assertEquals(listOf("k2"), seen.map(tokenOf)) // k1 cools: not tried
     }
 
-    @Test fun aRetiredKeyIsSkippedForGoodAndTheOthersWork() {
+    @Test fun aRefusedKeyIsSkippedUntilTomorrowAndTheOthersWork() {
         val l = ledger()
         val api = fake { r -> if (tokenOf(r) == "k1") 403 to """{"error":{"code":403}}""" else reply(full) }
         assertEquals(full, recording(whisper(api, gem(api, l, keys = listOf("k1", "k2"))), 9, 58))
-        assertTrue(l.bad(CfKey("gemini", "k1")) && !l.bad(CfKey("gemini", "k2")))
+        assertTrue(l.coolUntil(CfKey("gemini", "k1")) > System.currentTimeMillis() && l.coolUntil(CfKey("gemini", "k2")) == 0L)
         seen.clear()
         assertEquals(full, recording(whisper(api, gem(api, l, keys = listOf("k1", "k2"))), 9, 58))
         assertEquals(listOf("k2"), seen.map(tokenOf))

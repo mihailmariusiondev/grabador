@@ -131,13 +131,23 @@ class TranscribeTest {
         assertTrue(seen.isEmpty()) // refused before any upload
     }
 
-    @Test fun refusedKeyIsSkippedForGood() {
+    @Test fun refusedKeyIsSkippedForTheDayNotForGood() {
         val l = ledger()
         val api = fake { acc -> if (acc == "acc1") cfError(401, 10000) else ok("bien") }
         assertEquals("bien", Whisper(listOf(k1, k2), l, 10_000.0, api).transcribe(chunk()))
         assertTrue(l.bad(k1))
-        expect(TxFail.KEY) { Whisper(listOf(k1), l, 10_000.0, api).transcribe(chunk()) }
+        expect(TxFail.QUOTA) { Whisper(listOf(k1), l, 10_000.0, api).transcribe(chunk()) } // retried after 00:00 UTC
         expect(TxFail.KEY) { Whisper(emptyList(), l, 10_000.0, api).transcribe(chunk()) }
+    }
+
+    @Test fun aRefusalExpiresAtTheNextUtcDayAndOldPermanentFlagsAreIgnored() {
+        val sp = c.getSharedPreferences("l${System.nanoTime()}", Context.MODE_PRIVATE)
+        sp.edit().putBoolean("bad:${k2.token.hashCode()}:${k2.account}", true).apply() // what the old version stored: dead forever
+        val today = Ledger(sp) { "2026-12-01" }
+        assertFalse(today.bad(k2))
+        today.markBad(k1)
+        assertTrue(today.bad(k1))
+        assertFalse(Ledger(sp) { "2026-12-02" }.bad(k1)) // the next UTC day: tried again
     }
 
     @Test fun noNetworkAndServerErrorsStayPending() {
