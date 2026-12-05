@@ -240,7 +240,7 @@ class SetupFlowTest {
         show(settings(storage = STORAGE_SERVER, server = server), SettingsActions(shareConfig = { shared++ }))
         rule.onNodeWithText("Compartir configuración").performClick()
         assertEquals(1, rule.count("contraseña de tu servidor", sub = true)); assertEquals(0, rule.count("Incluir", sub = true)) // no checkbox for keys: the server is all there is
-        assertEquals(1, rule.count("receiver.py add-phone", sub = true)) // each phone should get its own link from the server's owner
+        assertEquals(1, rule.count("pídele a quien gestiona el servidor un enlace para este móvil", sub = true)); assertEquals(0, rule.count("receiver.py", sub = true)) // no command shown to an ordinary reader; each phone should get its own link from the server's owner
         rule.onNodeWithText("Compartir").assertIsNotEnabled() // the person's own password is not shared by a single tap
         rule.onNodeWithText("Quiero compartir mi contraseña igualmente").performClick()
         rule.onNodeWithText("Compartir").assertIsEnabled().performClick()
@@ -251,7 +251,7 @@ class SetupFlowTest {
         show(settings(keys = keys))
         rule.onNodeWithText("Compartir configuración").performClick()
         assertEquals(1, rule.count("recibirá tus claves de transcripción", sub = true))
-        assertEquals(0, rule.count("receiver.py add-phone", sub = true)); rule.onNodeWithText("Compartir").assertIsEnabled() // the phone alone shares as before, no tick
+        assertEquals(0, rule.count("pídele a quien gestiona", sub = true)); rule.onNodeWithText("Compartir").assertIsEnabled() // the phone alone shares as before, no tick
     }
 
     @Test fun sharingIsOffWithNothingToShare() {

@@ -439,7 +439,7 @@ audio = pathlib.Path(sys.argv[-1]); mode = os.environ.get("HOOK_MODE", "ok")
 assert "GRABADOR_TOKEN" not in os.environ  # the command never sees the receiver's password
 with open(os.environ["HOOK_LOG"], "a") as f: f.write(audio.name + "\n")
 if mode == "ok": sys.stdout.buffer.write(("[00:00] hola ñ|%s|%d" % (os.environ["GRABADOR_LANGUAGES"], audio.stat().st_size)).encode())
-elif mode == "fail": sys.stdout.write("half a text"); sys.stderr.write("x" * 400 + " boom on %s for 34600123456 TAIL\n" % audio); sys.exit(3)
+elif mode == "fail": sys.stdout.write("half a text"); sys.stderr.write("".join("noise %d\n" % i for i in range(60)) + "Gemini answer discarded: line repeated: hola que tal esta llamada privada\nboom on %s for 34600123456 TAIL\nerror \"palabras secretas\" 'y estas' END\n" % audio); sys.exit(3)
 elif mode == "flaky":
     n = sum(1 for l in open(os.environ["HOOK_LOG"]) if l.strip() == audio.name)
     if n < 3: sys.exit(1)
@@ -519,21 +519,25 @@ try:
 finally:
     sys.stderr = log
 assert len(runs(a7)) == 3 and not text_of(a7).exists() and not list(receiver.INCOMING.iterdir()) and (Path(HOOK, HD, "audio") / a7).exists()
-# the command's last 300 characters of stderr reach the log, without the audio's path or name or the number
-assert "rc=3" in logged and "boom on <audio> for # TAIL" in logged and "x" * 301 not in logged, logged
+# the command's stderr reaches the log as reasons only: lines cut at the first colon, quoted spans and the audio's path, name and number gone, at most 300 characters of it
+assert "rc=3" in logged and "Gemini answer discarded" in logged and "boom on <audio> for # TAIL" in logged and "noise 0 " not in logged, logged
+for spoken in ("line repeated", "hola que tal", "llamada privada", "palabras secretas", "y estas"):
+    assert spoken not in logged, (spoken, logged)
+assert max(len(l.split("stderr: ", 1)[1]) for l in logged.splitlines() if "stderr: " in l) <= 300 and "error END" in logged, logged
 assert a7 not in logged and str(Path(HOOK, HD, "audio")) not in logged and "34600123456" not in logged, logged
-# a phone that proves the audio and has no text wakes the worker after it gave up, once per TX_REQUEUE; a poll within the window does nothing; when the command works, the text arrives
+# a phone that proves the audio and has no text wakes the worker after it gave up: ONE run (no new retry chain), at most once per TX_REQUEUE; a poll within the window does nothing; when the command works, the text arrives
 receiver.TX_REQUEUE = 5
 tx7 = a7.replace(".m4a", ".txt")
-assert get_text(tx7, sha, HD)[0] == 404 and settle(lambda: len(runs(a7)) == 6)
+assert get_text(tx7, sha, HD)[0] == 404 and settle(lambda: len(runs(a7)) == 4)
+time.sleep(1.0); assert len(runs(a7)) == 4, runs(a7)  # still failing: no retries after that single run (the backoff here is 0.2 s)
 assert get_text(tx7, sha, HD)[0] == 404 and get_text(tx7, "0" * 64, HD)[0] == 404  # inside the window; a wrong proof never queues anything
-time.sleep(0.8); assert len(runs(a7)) == 6
-os.environ["HOOK_MODE"] = "flaky"  # 3 runs seen already for this audio in the log: the next run works
+time.sleep(0.8); assert len(runs(a7)) == 4
+os.environ["HOOK_MODE"] = "flaky"  # 4 runs seen already for this audio in the log: the next run works
 for _ in range(100):
     if get_text(tx7, sha, HD)[0] == 200:
         break
     time.sleep(0.1)
-assert get_text(tx7, sha, HD)[:2] == (200, b"third time") and len(runs(a7)) == 7, runs(a7)
+assert get_text(tx7, sha, HD)[:2] == (200, b"third time") and len(runs(a7)) == 5, runs(a7)
 receiver.TX_REQUEUE = 3600
 # recovery: fails twice, works the third time, with no help from outside
 os.environ["HOOK_MODE"] = "flaky"

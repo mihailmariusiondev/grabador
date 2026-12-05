@@ -264,7 +264,7 @@
     <string name="cfg_warning">Aviso: el enlace lleva la contraseña de tu servidor. Quien lo abra podrá usarlo. Envíalo solo a alguien de confianza y bórralo del chat después.</string>
     <string name="cfg_warning_keys">Aviso: el enlace lleva tus claves. Quien lo abra podrá usarlas. Envíalo solo a alguien de confianza y bórralo del chat después.</string>
     <string name="cfg_share_go">Compartir</string>
-    <string name="cfg_own_link">Lo ideal es que cada móvil tenga su propia contraseña: pídele a quien administra el servidor un enlace para ese móvil (se crea con «receiver.py add-phone»). Así se puede quitar el acceso a un móvil sin tocar los demás.</string>
+    <string name="cfg_own_link">Lo ideal es que cada móvil tenga su propia contraseña: pídele a quien gestiona el servidor un enlace para este móvil. Así se puede quitar el acceso a un móvil sin tocar los demás.</string>
     <string name="cfg_own_confirm">Quiero compartir mi contraseña igualmente</string>
     <string name="cfg_share_text">Configuración de Grabador. En el otro móvil, toca el enlace, o cópialo y usa «Pegar configuración» en Grabador:\n%1$s</string>
     <string name="cfg_import_title">¿Guardar esta configuración?</string>

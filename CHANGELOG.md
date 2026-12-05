@@ -2,8 +2,8 @@
 
 ## 1.12.1
 
-- Server: a phone that asks for a text it does not have (`GET /texto/<name>.txt` with the proof of the audio) queues that audio again when the transcription command had given up on it, at most once an hour per audio; before, a failure that outlasted the retries left the audio without text until a restart. A silent call (empty output, exit 0) is stored as an empty text, now tested.
-- Server: a failed transcription run logs the last 300 characters of the command's standard error, with the audio's path and name and any run of six or more digits removed. `GET /texto` and `HEAD` keep the sha256 of a stored audio by (path, inode, size, modification time) instead of reading it again on every poll.
+- Server: a phone that asks for a text it does not have (`GET /texto/<name>.txt` with the proof of the audio) queues that audio again when the transcription command had given up on it, as a single run (no new retry chain) at most once an hour per audio; before, a failure that outlasted the retries left the audio without text until a restart. A silent call (empty output, exit 0) is stored as an empty text, now tested.
+- Server: a failed transcription run logs a reason from the command's standard error only (each line up to its first colon, quoted spans, the audio's path and name and any run of six or more digits removed, 300 characters at most), so words of a call never reach the log. `GET /texto` and `HEAD` keep the sha256 of a stored audio by (path, inode, size, modification time) instead of reading it again on every poll.
 - A phone updated from 1.11.0 (or a fresh one) has not chosen its languages: the main screen asks once, **¿En qué idiomas son tus llamadas?**, and the guide waits for the answer; until then the phone's language is sent.
 - Gemini pacing is per key and model: 12 s between requests on the four 5-a-minute models, 4 s on the two lite ones (15 a minute); before, 4 s on all of them.
 - `[beep]`, `[Beep]`, `<BEEP>` and `(pitido)` are removed from texts like the other non-speech tags; bracketed words that are not on the list stay.

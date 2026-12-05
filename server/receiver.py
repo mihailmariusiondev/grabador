@@ -23,8 +23,8 @@ Passwords: GRABADOR_TOKEN (one for everybody) and/or the file ${XDG_CONFIG_HOME:
 Transcription (optional): with GRABADOR_TRANSCRIBE_CMD (split like a shell would, but run without one) every stored audio that has no text is passed to `<cmd> <audio path>` with GRABADOR_LANGUAGES=es,ro in its environment;
 its stdout (UTF-8) is the transcript and exit 0 means success; it becomes <device>/texto/<name>.txt like an uploaded text (never replacing one). One worker, a queue, GRABADOR_TRANSCRIBE_TIMEOUT seconds a run (3600),
 retries with growing waits after a failure, a rescan at start so a restart loses nothing. Nothing is ever deleted. The phone then fetches the text with GET /texto;
-a GET /texto that proves the audio (404: no text yet) queues it again when the worker gave up on it, at most once an hour per audio (TX_REQUEUE), so a transcription that failed for a day still arrives.
-A failed run logs the last 300 characters of the command's stderr, with the audio's path and name and every run of 6+ digits (a phone number) removed.
+a GET /texto that proves the audio (404: no text yet) queues it again for one run (no retry chain) when the worker gave up on it, at most once an hour per audio (TX_REQUEUE), so a transcription that failed for a day still arrives.
+A failed run logs the reason from the command's stderr: each line up to its first colon, quoted spans, the audio's path and name and every run of 6+ digits (a phone number) removed, the last 300 characters.
 Config: GRABADOR_TOKEN, GRABADOR_BIND, GRABADOR_DIR, GRABADOR_TRANSCRIBE_CMD, GRABADOR_TRANSCRIBE_TIMEOUT, all in the process environment.
 """
 import argparse, base64, errno, hashlib, hmac, json, os, queue, re, secrets, shlex, shutil, subprocess, sys, threading, time
@@ -442,7 +442,7 @@ class Transcriber:
             if audio in self.queued or now - self.asked.get(audio, -TX_REQUEUE) < TX_REQUEUE:
                 return
             self.asked[audio] = now
-        self.add(audio)
+        self.add(audio, len(TX_BACKOFF))  # a single run: no retry chain, so an audio that always fails costs one run an hour at most, and only while a phone keeps asking
 
     def stop(self):
         self.stopped.set()
@@ -501,9 +501,13 @@ class Transcriber:
 
 
 def stderr_tail(raw, audio):
-    """The last 300 characters of a command's stderr on one line, without the audio's path or name or any run of 6+ digits (phone numbers): cleaned first, then cut, so a cut never leaves half a name."""
+    """The reason a command failed, safe to log: each stderr line cut at its first colon (what follows may be words of the call: "...: line repeated: <text>"), quoted spans and the audio's path or name removed,
+    runs of 6+ digits (phone numbers) hidden, the last 300 characters. Cleaned first, then cut, so a cut never leaves half a name.
+    shortcut: a line with no colon and no quotes is kept as it is (80 characters at most); a command must not print the call to stderr."""
     text = raw[-4096:].decode("utf-8", "replace").replace(str(audio), "<audio>").replace(audio.name, "<audio>")
-    return re.sub(r"\d{6,}", "#", " ".join(text.split()))[-300:]
+    text = re.sub(r"\"[^\"]*\"|'[^']*'|«[^»]*»", "", text)
+    reasons = (" ".join(line.split(":", 1)[0].split())[:80] for line in text.splitlines())
+    return re.sub(r"\d{6,}", "#", " | ".join(r for r in reasons if r))[-300:]
 
 
 def rid(name):
