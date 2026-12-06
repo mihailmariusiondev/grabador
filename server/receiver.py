@@ -28,7 +28,7 @@ a GET /texto that proves the audio (404: no text yet) queues it again for one ru
 A failed run logs the reason from the command's stderr: each line up to its first colon, quoted spans, the audio's path and name and every run of 6+ digits (a phone number) removed, the last 300 characters.
 Config: GRABADOR_TOKEN, GRABADOR_BIND, GRABADOR_DIR, GRABADOR_TRANSCRIBE_CMD, GRABADOR_TRANSCRIBE_TIMEOUT, all in the process environment.
 """
-import argparse, base64, errno, hashlib, hmac, json, os, queue, re, secrets, shlex, shutil, signal, subprocess, sys, threading, time
+import argparse, base64, errno, hashlib, hmac, json, os, queue, re, secrets, shlex, shutil, signal, subprocess, sys, tempfile, threading, time
 from urllib.parse import urlsplit
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -493,13 +493,18 @@ class Transcriber:
         except OSError:
             langs = ""
         # Own session: on a timeout the whole group dies, not only the command's first process (a shell wrapper would leave the real work running and holding its locks).
-        with subprocess.Popen([*self.argv, str(audio)], env={**{k: v for k, v in os.environ.items() if k != "GRABADOR_TOKEN"}, "GRABADOR_LANGUAGES": langs if languages(langs) else ""},  # the passwords are the receiver's, not the command's
-                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True) as p:  # leaving the block waits for the killed child
-            try:
-                out, err = p.communicate(timeout=TX_TIMEOUT)
-            except subprocess.TimeoutExpired:
-                os.killpg(p.pid, signal.SIGKILL)
-                raise
+        # Own TMPDIR, removed after the run: a killed command cannot clean up its copies of the call.
+        tmp = tempfile.mkdtemp(prefix="grabador-tx.")
+        try:
+            with subprocess.Popen([*self.argv, str(audio)], env={**{k: v for k, v in os.environ.items() if k != "GRABADOR_TOKEN"}, "GRABADOR_LANGUAGES": langs if languages(langs) else "", "TMPDIR": tmp},  # the passwords are the receiver's, not the command's
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True) as p:  # leaving the block waits for the killed child
+                try:
+                    out, err = p.communicate(timeout=TX_TIMEOUT)
+                except subprocess.TimeoutExpired:
+                    os.killpg(p.pid, signal.SIGKILL)
+                    raise
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
         if p.returncode != 0 or len(out) > TEXT_MAX:
             sys.stderr.write(f"transcribe failed rc={p.returncode} {rid(audio.name)} stderr: {stderr_tail(err, audio)}\n")
             return False
