@@ -445,6 +445,10 @@ elif mode == "flaky":
     if n < 3: sys.exit(1)
     sys.stdout.write("third time")
 elif mode == "sleep": time.sleep(30)
+elif mode == "orphan":  # a grandchild, as a shell wrapper would start: its pid goes to a file
+    import subprocess
+    with open(os.environ["HOOK_PIDS"], "a") as f: f.write("%d\n" % subprocess.Popen(["sleep", "30"]).pid)
+    time.sleep(30)
 elif mode == "slow": time.sleep(float(os.environ["HOOK_DELAY"])); sys.stdout.write("late text")
 elif mode == "binary": sys.stdout.buffer.write(b"\xff\xfe")
 elif mode == "silent": pass
@@ -555,6 +559,13 @@ os.environ["HOOK_MODE"] = "sleep"
 a10 = "2026-06-01_10-00-10_manual_0123456789ab.m4a"
 t0 = time.time()
 assert up(a10, data)[0] == 200 and settle(lambda: len(runs(a10)) >= 2) and time.time() - t0 < 25 and not text_of(a10).exists()
+# timeout: the whole process group dies, a grandchild of the command included
+os.environ.update(HOOK_MODE="orphan", HOOK_PIDS=str(Path(tmp.name, "pids")))
+a10b = "2026-06-01_10-00-10_manual_0123456789ff.m4a"
+assert up(a10b, data)[0] == 200 and settle(lambda: len(runs(a10b)) == 3, 200)  # first run + two retries, each killed after 1 s
+time.sleep(1.5)
+pids = [int(x) for x in Path(os.environ["HOOK_PIDS"]).read_text().split()]
+assert len(pids) >= 3 and not any(os.path.exists(f"/proc/{p}") and Path(f"/proc/{p}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z" for p in pids), pids  # sleep 30 would still run: killed, or a zombie waiting for init
 os.environ["HOOK_MODE"] = "ok"
 a11 = "2026-06-01_10-00-11_manual_0123456789ac.m4a"
 assert up(a11, data)[0] == 200 and settle(lambda: text_of(a11).exists())
