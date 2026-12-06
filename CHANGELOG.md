@@ -2,7 +2,7 @@
 
 ## 1.13.0
 
-- Server mode: the text of a call shows up on the phone seconds after the server finishes it, not at the next 15-minute pass. After a backup pass confirms an upload to a server that transcribes, the phone asks `GET /texto` with `X-Wait: 240` (one worker, `srvtext`, expedited when Android allows) and the receiver holds that request while the audio is queued or being transcribed, until its text appears, the run fails for good or 240 s pass. The worker queues itself again while a recording uploaded less than 20 minutes ago still has no text (a minute later when the server answered 404 at once); after that the 15-minute watch is the fallback.
+- Server mode: the text of a call shows up on the phone seconds after the server finishes it, not at the next 15-minute pass. After a backup pass confirms an upload to a server that transcribes, the phone asks `GET /texto` with `X-Wait: 55` (one worker, `srvtext`, expedited when Android allows) and the receiver holds that request while the audio is queued or being transcribed, until its text appears, the run fails for good or 55 s pass. The worker queues itself again while a recording uploaded less than 20 minutes ago still has no text (a minute later when the server answered 404 at once); after that the 15-minute watch is the fallback.
 - Server: `GET /texto` accepts `X-Wait: <seconds>` (at most 240); without it the answer is immediate as before. The held request uses its own thread, so other requests are not blocked.
 
 ## 1.12.2

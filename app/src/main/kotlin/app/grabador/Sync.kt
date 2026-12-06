@@ -112,7 +112,7 @@ class SyncWorker(private val c: Context, p: WorkerParameters) : Worker(c, p) {
  * while a recording uploaded less than [WINDOW_MS] ago still has no text it queues itself again. After that the 15-minute watch is the fallback.
  */
 object SrvText {
-    const val WAIT_S = 90
+    const val WAIT_S = 55 // under the 1 minute Android guarantees an expedited job and a Cloudflare proxy's 100 s
     const val WINDOW_MS = 20 * 60_000L
     private const val QUICK_MS = 30_000L // a 404 sooner than this was not a held wait: the server is not working on that audio
     private const val RETRY_MS = 60_000L
@@ -152,7 +152,11 @@ class SrvTextWorker(private val c: Context, p: WorkerParameters) : Worker(c, p) 
         val first = pending().firstOrNull()?.first ?: return Result.success()
         val t0 = System.currentTimeMillis()
         // the Tx lock: a watch pass asking for the same text at the same moment would write the same temp file
-        val fail = synchronized(Tx) { Tx.serverTexts(c, target, prefs.device, listOf(first), ups, TxStates(c), fetch = { u, t, d, n, s -> Setup.fetchText(u, t, d, n, s, SrvText.WAIT_S) }) }
+        // then the others without waiting: a stuck oldest one must not keep back texts the server already made
+        val fail = synchronized(Tx) {
+            Tx.serverTexts(c, target, prefs.device, listOf(first), ups, TxStates(c), fetch = { u, t, d, n, s -> Setup.fetchText(u, t, d, n, s, SrvText.WAIT_S) })
+                ?: Tx.serverTexts(c, target, prefs.device, pending().map { it.first }, ups, TxStates(c))
+        }
         if (fail != null) return Result.retry() // unreachable or refused: backed off by WorkManager until the window ends (pending() is empty then)
         val left = pending()
         SrvText.next(left.isNotEmpty(), left.any { it.first.key == first.key }, System.currentTimeMillis() - t0)?.let { SrvText.kick(c, it) }

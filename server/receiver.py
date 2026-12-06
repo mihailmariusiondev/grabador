@@ -154,7 +154,7 @@ def sweep_parts():
 
 def wait_seconds(header):
     """The seconds an `X-Wait` header asks for: 0 when absent or not a plain number, never more than TX_WAIT_MAX."""
-    return min(int(header), TX_WAIT_MAX) if header and header.isdigit() else 0
+    return min(int(header), TX_WAIT_MAX) if header and len(header) <= 4 and header.isascii() and header.isdigit() else 0
 
 
 class H(BaseHTTPRequestHandler):
