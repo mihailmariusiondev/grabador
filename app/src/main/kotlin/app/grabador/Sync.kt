@@ -112,7 +112,7 @@ class SyncWorker(private val c: Context, p: WorkerParameters) : Worker(c, p) {
  * while a recording uploaded less than [WINDOW_MS] ago still has no text it queues itself again. After that the 15-minute watch is the fallback.
  */
 object SrvText {
-    const val WAIT_S = 240
+    const val WAIT_S = 90
     const val WINDOW_MS = 20 * 60_000L
     private const val QUICK_MS = 30_000L // a 404 sooner than this was not a held wait: the server is not working on that audio
     private const val RETRY_MS = 60_000L
