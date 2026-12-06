@@ -619,5 +619,7 @@ Path(HOOK, "audio").mkdir(); (Path(HOOK, "audio") / "2026-06-01_10-00-13_manual_
 srv = receiver.serve("127.0.0.1:0"); time.sleep(0.6); srv.server_close()
 assert len(runs()) == before_runs and not Path(HOOK, "texto").exists()
 
+subprocess.run([sys.executable, str(Path(__file__).parent / "e2e.py"), "--selftest"], check=True, stdout=subprocess.DEVNULL)  # stderr shows on failure  # the pre-publish check's word matching
+
 print("ok")
 tmp.cleanup()

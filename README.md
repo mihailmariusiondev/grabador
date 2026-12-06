@@ -48,6 +48,6 @@ Run the receiver contract tests with `python3 server/selftest.py`. They use synt
 
 ## Development
 
-Run `python3 scripts/command-inventory.py --check` to verify the generated Gradle task list. Run it without `--check` to regenerate the block. The [changelog](CHANGELOG.md) records the release configuration changes. See [SECURITY.md](SECURITY.md) for private vulnerability reporting.
+Run `python3 scripts/command-inventory.py --check` to verify the generated Gradle task list. Run it without `--check` to regenerate the block. Before publishing, `python3 server/e2e.py` makes one unique Spanish speech clip, uploads it to a real receiver as a test device and checks that the transcript comes back with the spoken words (settings in `~/.config/grabador/e2e`, see the script's header). It spends one real transcription, so run it on publication, never on a timer. The [changelog](CHANGELOG.md) records the release configuration changes. See [SECURITY.md](SECURITY.md) for private vulnerability reporting.
 
 App and receiver code are available under the [MIT license](LICENSE). The bundled [Newsreader](licenses/Newsreader-OFL.txt) and [Public Sans](licenses/PublicSans-OFL.txt) fonts use the SIL Open Font License.
