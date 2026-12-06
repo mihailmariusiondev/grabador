@@ -184,6 +184,20 @@ class ReceiverTest {
         assertEquals(TxFail.OFFLINE, Tx.serverTexts(ctx, BackupConfig("https://127.0.0.1:1", "t0k"), prefs.device, listOf(lost), Uploads(ctx), TxStates(ctx), kick = false)!!.kind)
     }
 
+    /** X-Wait against the real receiver: the held request returns as the server's command finishes, not after the whole wait; without waiting it is a 404 at once. */
+    @Test fun aHeldTextRequestReturnsAsSoonAsTheServerFinishes() {
+        val hook = File(dir, "slow.py").apply { writeText("import time\ntime.sleep(1.5)\nprint('done', end='')") }
+        val u = launch(mapOf("GRABADOR_TRANSCRIBE_CMD" to "python3 ${hook.path}"))
+        val audio = Random(11).nextBytes(5_000)
+        val name = "2026-12-04_10-00-00_manual_7a1b2c3d4e5f"
+        assertEquals("ok", runPass(listOf(Job("7a1b2c3d4e5f", "audio/$name.m4a") { ByteArrayInputStream(audio) }), MapStore(), u, HttpWire(u, "t0k"), "p-w")!!.last)
+        val t0 = System.currentTimeMillis()
+        assertNull(Setup.fetchText(u, "t0k", "p-w", name, sha(audio))) // no wait: at once
+        assertTrue(System.currentTimeMillis() - t0 < 1_000)
+        assertEquals("done", Setup.fetchText(u, "t0k", "p-w", name, sha(audio), waitS = 30))
+        assertTrue(System.currentTimeMillis() - t0 < 15_000)
+    }
+
     @Test fun addPhoneMakesALinkTheAppDecodesAndTheReceiverAcceptsItAtOnce() {
         val p = ProcessBuilder("python3", script.path, "add-phone", "Test phone", "--url", "https://grabador.example.invalid:8443").apply {
             environment()["XDG_CONFIG_HOME"] = dir.path; environment()["GRABADOR_DIR"] = File(dir, "none").path

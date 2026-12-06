@@ -414,7 +414,7 @@ object Tx {
 
     /**
      * With a server the phone does not transcribe: each recording whose audio the server confirmed and that has no text asks for the text the server made (GET /texto, proving it holds
-     * the audio with the sha256 of its backup receipt). 404 = the server is still working on it: it waits for the next pass (the 15-minute watch, or the backup pass that follows an upload), nothing polls.
+     * the audio with the sha256 of its backup receipt). 404 = the server is still working on it: it waits for the next pass (the 15-minute watch, or the backup pass that follows an upload) or for [SrvTextWorker], which holds the request open right after an upload ([SrvText]).
      * Unreachable or refused = [TxFail.OFFLINE]. [kick] off in tests (no WorkManager).
      */
     internal fun serverTexts(c: Context, target: BackupConfig, device: String, recs: List<Library.Rec>, ups: Store, states: TxStates, kick: Boolean = true,

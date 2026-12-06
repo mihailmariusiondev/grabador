@@ -50,8 +50,8 @@ def status(s):
     return int(data.split()[1])
 
 
-def settle(cond):
-    for _ in range(50):
+def settle(cond, n=50):
+    for _ in range(n):
         if cond():
             return True
         time.sleep(0.05)
@@ -269,9 +269,9 @@ assert not old.exists() and len(list(PARTS.iterdir())) == 1
 assert req("PUT", rn, rbig, headers={"X-Device": "parts"})[0] == 400  # "parts" is the staging folder, never a device
 
 # --- GET /texto: a lost transcript comes back only to a caller that holds the audio (its sha256), same phone folder, same token ---
-def get_text(name, proof, dev=None, auth="Bearer t0k"):
-    c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
-    h = {**({"Authorization": auth} if auth else {}), **({"X-Audio-Sha256": proof} if proof else {}), "X-Device": dev or DEV}
+def get_text(name, proof, dev=None, auth="Bearer t0k", wait=None):
+    c = http.client.HTTPConnection("127.0.0.1", port, timeout=40)
+    h = {**({"Authorization": auth} if auth else {}), **({"X-Audio-Sha256": proof} if proof else {}), "X-Device": dev or DEV, **({"X-Wait": str(wait)} if wait else {})}
     c.request("GET", f"/texto/{name}", headers=h)
     r = c.getresponse()
     out = r.status, r.read(), r.getheader("X-Sha256")
@@ -445,6 +445,7 @@ elif mode == "flaky":
     if n < 3: sys.exit(1)
     sys.stdout.write("third time")
 elif mode == "sleep": time.sleep(30)
+elif mode == "slow": time.sleep(float(os.environ["HOOK_DELAY"])); sys.stdout.write("late text")
 elif mode == "binary": sys.stdout.buffer.write(b"\xff\xfe")
 elif mode == "silent": pass
 """)
@@ -558,6 +559,33 @@ os.environ["HOOK_MODE"] = "ok"
 a11 = "2026-06-01_10-00-11_manual_0123456789ac.m4a"
 assert up(a11, data)[0] == 200 and settle(lambda: text_of(a11).exists())
 receiver.TX_TIMEOUT = 20
+# X-Wait (long poll): held while the audio is queued or running, released the moment the text lands, at the cap or when the run fails for good; no header answers at once; other requests are not blocked
+assert [receiver.wait_seconds(h) for h in (None, "", "x", "-5", "1.5", "30", "9999")] == [0, 0, 0, 0, 0, 30, receiver.TX_WAIT_MAX]
+os.environ.update(HOOK_MODE="slow", HOOK_DELAY="1.5")
+a12 = "2026-06-01_10-00-14_manual_0123456789af.m4a"; tx12 = a12.replace(".m4a", ".txt")
+assert up(a12, data)[0] == 200
+t0 = time.time(); r = get_text(tx12, sha, HD, wait=30); t = time.time() - t0
+assert r[:2] == (200, b"late text") and 0.5 < t < 8, (r, t)  # not the 30 s: it ends as the text lands
+os.environ["HOOK_DELAY"] = "4"
+a13 = "2026-06-01_10-00-15_manual_0123456789b0.m4a"; tx13 = a13.replace(".m4a", ".txt")
+assert up(a13, data)[0] == 200
+held = []
+th = threading.Thread(target=lambda: held.append((time.time(), get_text(tx13, sha, HD, wait=1), time.time())))
+th.start(); time.sleep(0.3)
+t0 = time.time(); assert get_text(tx13, sha, HD)[0] == 404 and json.loads(get("/config")[2]) == {"transcribes": True} and time.time() - t0 < 0.8  # no header: at once, and the held one blocks nobody
+th.join(); t0, r, t1 = held[0]; assert r[0] == 404 and 0.8 < t1 - t0 < 3, (r, t1 - t0)  # the wait ended before the text: 404 as today
+assert settle(lambda: text_of(a13).exists(), 200) and get_text(tx13, sha, HD)[:2] == (200, b"late text")
+os.environ["HOOK_MODE"] = "fail"
+a14 = "2026-06-01_10-00-16_manual_0123456789b1.m4a"
+log, sys.stderr = sys.stderr, io.StringIO()
+try:
+    assert up(a14, data)[0] == 200 and settle(lambda: len(runs(a14)) == 3)
+    time.sleep(0.8)
+    t0 = time.time(); assert get_text(a14.replace(".m4a", ".txt"), sha, HD, wait=30)[0] == 404; t = time.time() - t0  # the one requeued run fails too: the hold ends with it, not at 30 s
+finally:
+    sys.stderr = log
+assert t < 5, t
+os.environ["HOOK_MODE"] = "ok"
 # restart: audio without a text (a crash, a failure that ran out of retries) is found again at start, never deleted
 srv.shutdown(); srv.server_close()
 assert not text_of(a9).exists()
@@ -567,7 +595,7 @@ orphan = "2026-06-01_10-00-12_manual_0123456789ad.m4a"
 srv = receiver.serve("127.0.0.1:0")
 port = srv.server_address[1]
 threading.Thread(target=srv.serve_forever, daemon=True).start()
-assert settle(lambda: text_of(orphan).exists() and text_of(a9).exists())  # a9 comes back with a working command
+assert settle(lambda: text_of(orphan).exists() and text_of(a9).exists() and text_of(a14).exists())  # a9 and a14 come back with a working command
 assert text_of(orphan).read_text().endswith(f"|{len(b'left over by a crash')}") and all((Path(HOOK, HD, "audio") / k).read_bytes() == v for k, v in before.items())
 assert settle(lambda: not list(receiver.INCOMING.iterdir())), list(receiver.INCOMING.iterdir())  # the temp file goes a moment after the text appears
 # a restart does not run the command again for audio that has a text

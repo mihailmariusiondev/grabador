@@ -14,6 +14,7 @@ import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.OutOfQuotaPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
@@ -44,7 +45,7 @@ class Uploads(c: Context) : Store {
 }
 
 object Sync {
-    private val net = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
+    internal val net = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
 
     /**
      * Queue one backup pass (passes run one after another; a new one never cancels the one uploading) and keep the
@@ -85,7 +86,8 @@ class SyncWorker(private val c: Context, p: WorkerParameters) : Worker(c, p) {
         val target = prefs.backup ?: return Result.success()
         val url = target.url
         val up = Uploads(c)
-        val jobs = Library.list(c, 100_000).flatMap { r ->
+        val recs = Library.list(c, 100_000)
+        val jobs = recs.flatMap { r ->
             val text = Tx.file(c, r.name)
             listOfNotNull(
                 Job(r.key, "audio/${r.name}.m4a") { c.contentResolver.openInputStream(r.uri) ?: throw java.io.IOException("cannot open") },
@@ -96,8 +98,65 @@ class SyncWorker(private val c: Context, p: WorkerParameters) : Worker(c, p) {
             stopped = { isStopped || prefs.backup != target }, languages = languagesHeader(prefs.languages)) ?: return Result.retry()
         diag("sync pass jobs=${jobs.size} end=${end.last} retry=${end.retry}")
         up[Uploads.LAST] = "${end.last} $url"
-        if (end.last == "ok" || end.last == "error") Tx.kick(c) // what was just copied may already have its text on the server
+        if (end.last == "ok" || end.last == "error") {
+            Tx.kick(c) // what was just copied may already have its text on the server
+            if (prefs.serverTx == true && SrvText.pending(recs, up, url, System.currentTimeMillis()) { Tx.file(c, it.name).isFile }.isNotEmpty()) SrvText.kick(c) // and if not yet, the server tells the phone the moment it has
+        }
         return if (end.retry) Result.retry() else Result.success()
+    }
+}
+
+/**
+ * A server that transcribes finishes a call in seconds to minutes, and the 15-minute watch would show the text that much late. So after an upload to it the phone asks for the text
+ * with `X-Wait` ([Setup.fetchText]): the receiver holds the request until the text exists. One worker at a time ("srvtext"), at most [WAIT_S] seconds a run (WorkManager stops a worker at 10 minutes);
+ * while a recording uploaded less than [WINDOW_MS] ago still has no text it queues itself again. After that the 15-minute watch is the fallback.
+ */
+object SrvText {
+    const val WAIT_S = 240
+    const val WINDOW_MS = 20 * 60_000L
+    private const val QUICK_MS = 30_000L // a 404 sooner than this was not a held wait: the server is not working on that audio
+    private const val RETRY_MS = 60_000L
+
+    /** Recordings the server confirmed less than [WINDOW_MS] before [now] that have no text, oldest upload first (the server's queue order) with the time of their receipt. */
+    internal fun pending(recs: List<Library.Rec>, ups: Store, url: String, now: Long, hasText: (Library.Rec) -> Boolean) =
+        recs.mapNotNull { r -> confirmedAt(ups[r.key], url)?.takeIf { now - it < WINDOW_MS && !hasText(r) && r.key !in Library.busy }?.let { r to it } }.sortedBy { it.second }
+
+    /** The delay before the next run, null = stop. A recording still without text after a wait shorter than [QUICK_MS] is not being worked on: a minute's rest, no hot loop against a server that answers 404 at once. */
+    internal fun next(anyPending: Boolean, stuck: Boolean, waitedMs: Long): Long? = when {
+        !anyPending -> null
+        stuck && waitedMs < QUICK_MS -> RETRY_MS
+        else -> 0
+    }
+
+    /** Queues a run unless one is already waiting (the same rule as [Sync.kick]); the first one of an upload is expedited, a delayed one cannot be. */
+    fun kick(c: Context, delayMs: Long = 0) {
+        val wm = WorkManager.getInstance(c)
+        val states = wm.getWorkInfosForUniqueWork("srvtext")
+        states.addListener({
+            if (Sync.needsPass(states.get().map { it.state })) wm.enqueueUniqueWork("srvtext", ExistingWorkPolicy.APPEND_OR_REPLACE,
+                OneTimeWorkRequestBuilder<SrvTextWorker>().setConstraints(Sync.net).apply {
+                    if (delayMs > 0) setInitialDelay(delayMs, TimeUnit.MILLISECONDS) else setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+                }.build())
+        }, Runnable::run)
+    }
+}
+
+/** Asks for the text of the oldest recent upload without one, holding up to [SrvText.WAIT_S] seconds; then [SrvText.next] decides about another run. */
+class SrvTextWorker(private val c: Context, p: WorkerParameters) : Worker(c, p) {
+    override fun doWork(): Result {
+        val prefs = Prefs(c)
+        val target = prefs.backup ?: return Result.success()
+        if (prefs.serverTx != true) return Result.success()
+        val ups = Uploads(c)
+        fun pending() = SrvText.pending(Library.list(c, 100_000), ups, target.url, System.currentTimeMillis()) { Tx.file(c, it.name).isFile }
+        val first = pending().firstOrNull()?.first ?: return Result.success()
+        val t0 = System.currentTimeMillis()
+        // the Tx lock: a watch pass asking for the same text at the same moment would write the same temp file
+        val fail = synchronized(Tx) { Tx.serverTexts(c, target, prefs.device, listOf(first), ups, TxStates(c), fetch = { u, t, d, n, s -> Setup.fetchText(u, t, d, n, s, SrvText.WAIT_S) }) }
+        if (fail != null) return Result.retry() // unreachable or refused: backed off by WorkManager until the window ends (pending() is empty then)
+        val left = pending()
+        SrvText.next(left.isNotEmpty(), left.any { it.first.key == first.key }, System.currentTimeMillis() - t0)?.let { SrvText.kick(c, it) }
+        return Result.success()
     }
 }
 

@@ -24,6 +24,7 @@ Transcription (optional): with GRABADOR_TRANSCRIBE_CMD (split like a shell would
 its stdout (UTF-8) is the transcript and exit 0 means success; it becomes <device>/texto/<name>.txt like an uploaded text (never replacing one). One worker, a queue, GRABADOR_TRANSCRIBE_TIMEOUT seconds a run (3600),
 retries with growing waits after a failure, a rescan at start so a restart loses nothing. Nothing is ever deleted. The phone then fetches the text with GET /texto;
 a GET /texto that proves the audio (404: no text yet) queues it again for one run (no retry chain) when the worker gave up on it, at most once an hour per audio (TX_REQUEUE), so a transcription that failed for a day still arrives.
+`X-Wait: <seconds>` (at most TX_WAIT_MAX) on that GET holds it while the audio is queued or being transcribed here, until its text appears, the run fails for good or the time ends; then 200 with the text or 404 as always. No header: the answer is immediate.
 A failed run logs the reason from the command's stderr: each line up to its first colon, quoted spans, the audio's path and name and every run of 6+ digits (a phone number) removed, the last 300 characters.
 Config: GRABADOR_TOKEN, GRABADOR_BIND, GRABADOR_DIR, GRABADOR_TRANSCRIBE_CMD, GRABADOR_TRANSCRIBE_TIMEOUT, all in the process environment.
 """
@@ -54,6 +55,7 @@ MAX_LANGS = 5
 TOKEN_OK = re.compile(r"^[A-Za-z0-9._~+/=-]{8,512}$")  # what the app accepts as a password
 TX_TIMEOUT = int(os.environ.get("GRABADOR_TRANSCRIBE_TIMEOUT") or 3600)  # seconds one run of the transcription command may take
 TX_BACKOFF = (30, 120, 600, 3600)  # seconds waited after the 1st, 2nd... failure of one audio; then it waits for a restart, a new upload of that audio or a phone asking for its text
+TX_WAIT_MAX = 240  # seconds a GET /texto with X-Wait may be held
 TX_REQUEUE = 3600  # seconds between two queueings of one audio that a phone's GET /texto asked for
 SHAS = {}  # (path, inode, size, mtime_ns) -> sha256 of a stored audio: it is never replaced, so the same stat is the same bytes; GET and HEAD stop re-reading hours of audio on every poll
 
@@ -150,6 +152,11 @@ def sweep_parts():
             shutil.rmtree(d, ignore_errors=True)
 
 
+def wait_seconds(header):
+    """The seconds an `X-Wait` header asks for: 0 when absent or not a plain number, never more than TX_WAIT_MAX."""
+    return min(int(header), TX_WAIT_MAX) if header and header.isdigit() else 0
+
+
 class H(BaseHTTPRequestHandler):
     timeout = 60  # a stalled client must not hold a thread forever (per read; the total deadline is in store)
     server_version, sys_version = "grabador", ""  # no Python version in the Server header
@@ -196,6 +203,7 @@ class H(BaseHTTPRequestHandler):
             proven = bool(final and HEX.match(proof) and audio.is_file() and hmac.compare_digest(sha_file(audio), proof))
             if proven and not final.is_file() and self.server.transcriber:
                 self.server.transcriber.again(audio)  # the phone holds the audio and has no text: a worker that gave up gets another go
+                self.server.transcriber.wait(audio, final, wait_seconds(self.headers.get("X-Wait")))
             if not (proven and final.is_file()):
                 return self.reply(404, "not found")  # one answer for every reason: no oracle for names
             fd = os.open(final, os.O_RDONLY | os.O_NOFOLLOW)
@@ -443,6 +451,15 @@ class Transcriber:
                 return
             self.asked[audio] = now
         self.add(audio, len(TX_BACKOFF))  # a single run: no retry chain, so an audio that always fails costs one run an hour at most, and only while a phone keeps asking
+
+    def wait(self, audio, final, seconds):
+        """Holds the caller's thread (the server is threaded) until [final] exists, [audio] is neither queued nor running any more, or [seconds] pass. Polled: a stat every 0.2 s per held phone."""
+        end = time.monotonic() + seconds
+        while not final.is_file() and not self.stopped.is_set() and time.monotonic() < end:
+            with self.lock:
+                if audio not in self.queued:
+                    return
+            self.stopped.wait(0.2)
 
     def stop(self):
         self.stopped.set()

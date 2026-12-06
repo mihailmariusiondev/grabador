@@ -73,10 +73,12 @@ object Setup {
      * The transcript the receiver still holds for a recording ([name] without extension), for a phone that was reinstalled and lost its texts: GET
      * /texto/<name>.txt, proving it holds the audio with [audioSha]. Null = the receiver answered 404: it has no text for this phone and audio. Anything else
      * that is not a text matching its hash (unreachable, 401, 429, 5xx, a damaged body) throws IOException, so the caller waits instead of paying for a new transcription.
+     * [waitS] > 0 = `X-Wait`: the receiver holds the request up to that long while it is still transcribing this audio, so the read timeout is that plus the usual 20 s.
      */
-    fun fetchText(url: String, token: String, device: String, name: String, audioSha: String): String? {
-        val c = request("$url/texto/$name.txt", token, 20_000)
+    fun fetchText(url: String, token: String, device: String, name: String, audioSha: String, waitS: Int = 0): String? {
+        val c = request("$url/texto/$name.txt", token, 20_000 + waitS * 1000)
         try {
+            if (waitS > 0) c.setRequestProperty("X-Wait", waitS.toString())
             c.setRequestProperty("X-Audio-Sha256", audioSha)
             c.setRequestProperty("X-Device", device)
             if (c.responseCode == 404) return null
