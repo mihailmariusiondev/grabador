@@ -100,7 +100,7 @@ class SyncWorker(private val c: Context, p: WorkerParameters) : Worker(c, p) {
         val wire = HttpWire(url, target.token) { conn = it }
         val stop = { isStopped || prefs.backup != target }
         diag("sync pass start host=${url.removePrefix("https://")} recordings=${recs.size}")
-        val end = runPass(jobs, up, url, wire, prefs.device, stopped = stop, languages = languagesHeader(prefs.languages)) ?: return@traced Result.retry()
+        val end = runPass(jobs, up, url, wire, prefs.device, stopped = stop) ?: return@traced Result.retry()
         diag("sync pass jobs=${jobs.size} end=${end.last} retry=${end.retry}")
         up[Uploads.LAST] = "${end.last} $url"
         if (end.last == "ok" || end.last == "error") sendLogs(c, up, url, wire, prefs.device, stop)

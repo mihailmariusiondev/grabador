@@ -124,14 +124,6 @@ class ReceiverTest {
         assertEquals("", text("p-e", silent).readText())
     }
 
-    /** The languages of the person travel with the audio; the receiver keeps them for the command of a server that transcribes (phones that update later still rely on it). */
-    @Test fun theLanguagesTravelWithTheAudio() {
-        val audio = Random(9).nextBytes(12_000)
-        val name = "2026-12-03_10-00-00_manual_8a1b2c3d4e5f"
-        assertEquals("ok", runPass(listOf(Job("8a1b2c3d4e5f", "audio/$name.m4a") { ByteArrayInputStream(audio) }), MapStore(), url, HttpWire(url, "t0k"), "p-l", languages = languagesHeader(listOf("es", "ro")))!!.last)
-        assertEquals("es,ro", File(data(), "p-l/lang/$name.txt").readText())
-    }
-
     /** The phone's log files are mirrored: the changed file replaces the server's copy, nothing is archived, an unchanged one is not sent again, and a failing log never turns a pass into a failure. */
     @Test fun theLogIsMirroredNotArchived() {
         val up = MapStore()

@@ -6,8 +6,3 @@ GRABADOR_BIND=127.0.0.1:8080
 # GRABADOR_TOKEN=
 # ... and/or one per phone: ${XDG_CONFIG_HOME:-~/.config}/grabador/tokens, lines "<label> <token>", read at every request.
 # Create one with: python3 receiver.py add-phone "<label>" --url https://grabador.example.com
-
-# Optional transcription on the server: a command run as `<command> <audio path>` with GRABADOR_LANGUAGES=es,ro in its environment.
-# Its stdout (UTF-8) is the transcript, exit 0 means success. Split like a shell would, run without a shell.
-# GRABADOR_TRANSCRIBE_CMD=/usr/local/bin/my-transcriber --fast
-# GRABADOR_TRANSCRIBE_TIMEOUT=3600
