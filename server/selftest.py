@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Offline check of the receiver, no network beyond 127.0.0.1: python3 server/selftest.py
 Ephemeral port, temp dir; audio and text uploads, races, cut bodies, headers, 401, HEAD, X-Device folders, /config, chunked uploads,
-the tokens file, add-phone, X-Languages and the transcription command (success, failure, timeout, restart).
+the tokens file, add-phone, X-Languages, the transcription command (success, failure, timeout, restart) and the phone's log files (replaced in place, never archived or read back).
 Every request carries X-Device (the phone always sends it) unless a test passes {"X-Device": None}."""
 import base64, hashlib, http.client, io, json, os, re, shlex, shutil, socket, subprocess, sys, tempfile, threading, time
 from concurrent.futures import ThreadPoolExecutor
@@ -27,7 +27,7 @@ def req(method, name, data=b"", sha=None, auth="Bearer t0k", headers=None):
     c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
     h = {"X-Sha256": sha or hashlib.sha256(data).hexdigest(), "X-Device": DEV, **({"Authorization": auth} if auth else {}), **(headers or {})}
     h = {k: v for k, v in h.items() if v is not None}
-    folder = "texto" if name.endswith((".txt", ".md")) else "audio"
+    folder = "texto" if name.endswith((".txt", ".md")) else "log" if name.endswith(".log") else "audio"
     try:
         c.request(method, f"/{folder}/{name}", body=data if method == "PUT" else None, headers=h)
     except (BrokenPipeError, ConnectionResetError):  # an early refusal (413) may close before the whole body is sent; the answer is still readable
@@ -349,6 +349,29 @@ for i in range(2):
 assert dupf.read_bytes() == b"new d" and [p.read_bytes() for p in OLD.iterdir() if p.name.startswith(tn + "d.")] == [b"old d"]
 # a text is one request (the phone sends it whole): parts could add up past what GET serves
 assert req("PUT", tn + "m.txt", b"x", headers={**PT, "X-Part": "0", "X-Parts": "2", "X-Part-Sha256": hashlib.sha256(b"x").hexdigest()})[0] == 400
+
+# --- the phone's log files are a mirror: the current file takes the name, nothing is archived, no part uploads, GET never serves one ---
+LOG = Path(tmp.name, "phone-t", "log")
+def sha_of(b):
+    return hashlib.sha256(b).hexdigest()
+l1, l2 = b"2026-12-07 10:00:00.000 app start\n" * 50, b"2026-12-07 10:05:00.000 worker sync start\n"
+assert req("PUT", "grabador.log", l1, headers=PT)[:2] == (200, sha_of(l1)) and (LOG / "grabador.log").read_bytes() == l1
+assert req("PUT", "grabador.log", l2, headers=PT)[0] == 409 and (LOG / "grabador.log").read_bytes() == l1  # without the flag nothing is replaced
+assert req("PUT", "grabador.log", l2, headers={**PT, "X-Replace": "1"})[:2] == (200, sha_of(l2)) and (LOG / "grabador.log").read_bytes() == l2
+assert [p.name for p in LOG.iterdir()] == ["grabador.log"]  # no old/ folder, no leftover temp file
+assert req("HEAD", "grabador.log", headers=PT, sha=sha_of(l2))[0] == 200 and req("HEAD", "grabador.log", headers=PT, sha=sha_of(l1))[0] == 409  # HEAD knows the current bytes only
+assert req("PUT", "grabador.1.log", l1, headers=PT)[0] == 200 and sorted(p.name for p in LOG.iterdir()) == ["grabador.1.log", "grabador.log"]  # rotated names are just names
+assert req("PUT", "grabador.log", l1, headers={**PT, "X-Part": "0", "X-Parts": "2", "X-Part-Sha256": "0" * 64})[0] == 400  # a log is one request
+assert req("PUT", "grabador.log", l2, headers={**PT, "X-Replace": "1"}, auth=None)[0] == 401
+assert req("PUT", "grabador.log", b"x" * ((8 << 20) + 1), headers={**PT, "X-Replace": "1"})[0] == 413 and (LOG / "grabador.log").read_bytes() == l2
+c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+c.request("GET", "/log/grabador.log", headers={"Authorization": "Bearer t0k", "X-Device": "phone-t", "X-Audio-Sha256": sha_of(l2)})
+assert c.getresponse().status == 404  # no route reads a log back
+c.close()
+c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)  # a log name cannot reach the audio or text folders, nor the other way round
+c.request("PUT", "/log/x.m4a", body=b"x", headers={"Authorization": "Bearer t0k", "X-Device": "phone-t", "X-Sha256": sha_of(b"x")})
+assert c.getresponse().status == 400
+c.close()
 
 # --- server disk full: 507, nothing published, no leftovers; the phone retries later ---
 import errno

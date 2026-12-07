@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Grabador receiver, the phone's backup drawer: PUT /audio/<name>.m4a and PUT /texto/<name>.txt with `X-Sha256`, `X-Device: <name>`
 (files them under <GRABADOR_DIR>/<name>/{audio,texto}; one shared token for every phone; no header = 400) and a bearer token.
+The phone transcribes by itself and only copies here; the transcription command below is for phones of earlier versions.
+PUT /log/<name>.log (the phone's own log files, at most LOG_MAX bytes, `X-Replace: 1` on a PUT over other bytes) is the one path that is a mirror, not an archive: the phone's current file takes the name
+(<device>/log/<name>.log, replaced atomically, nothing kept). GET never serves a log.
 HEAD on the same paths with the sha256 the caller holds in `X-Sha256`: 200 (that sha256 echoed) when the stored file has it, 409 when it has other bytes.
 The stored hash is never revealed: it is the proof GET /texto accepts, so only a caller that already holds the bytes learns anything.
 GET /config (same token) answers {"transcribes": true|false}: whether this server turns the audio it stores into texts (GRABADOR_TRANSCRIBE_CMD). It hands out no keys: the keys of the server's owner stay on the server.
@@ -38,8 +41,8 @@ BIND = os.environ.get("GRABADOR_BIND", "127.0.0.1:8080")
 DATA = Path(os.environ.get("XDG_DATA_HOME") or HOME / ".local/share")
 ROOT = Path(os.environ.get("GRABADOR_DIR") or DATA / "grabador")
 INCOMING, PARTS = ROOT / "incoming", ROOT / "parts"
-EXT = {"audio": "m4a", "texto": "txt"}
-MAX, TEXT_MAX = 500 * 1024 * 1024, 1 << 20
+EXT = {"audio": "m4a", "texto": "txt", "log": "log"}
+MAX, TEXT_MAX, LOG_MAX = 500 * 1024 * 1024, 1 << 20, 8 << 20
 NAME = re.compile(r"^[0-9A-Za-z_+-][0-9A-Za-z_+.-]{0,119}$")  # no leading dot
 DEVICE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 RESERVED = {".", "..", "audio", "texto", "incoming", "state", "parts"}  # the root's own folders (the old legacy ones included) can never be a device
@@ -180,7 +183,7 @@ class H(BaseHTTPRequestHandler):
         return any([hmac.compare_digest(got, ("Bearer " + t).encode()) for t in tokens()])  # a list, not a generator: every password is compared
 
     def target(self, texto=False):
-        m = re.fullmatch(r"/(audio|texto)/([^/]+)\.(m4a|txt)", self.path)
+        m = re.fullmatch(r"/(audio|texto|log)/([^/]+)\.(m4a|txt|log)", self.path)
         if not m or EXT[m[1]] != m[3] or not NAME.match(m[2]) or (texto and m[1] != "texto"):
             return None
         dev = self.headers.get("X-Device", "")
@@ -246,7 +249,7 @@ class H(BaseHTTPRequestHandler):
             self.close_connection = True  # the body was not read: do not parse it as the next request
             return self.reply(401, "unauthorized")
         final, want, length = self.target(), self.headers.get("X-Sha256", "").lower(), self.headers.get("Content-Length", "")
-        lo, hi = (0, TEXT_MAX) if final and final.parent.name == "texto" else (1, MAX)  # a silent call's transcript is empty; audio never is
+        lo, hi = {"texto": (0, TEXT_MAX), "log": (0, LOG_MAX)}.get(final.parent.name, (1, MAX)) if final else (1, MAX)  # a silent call's transcript is empty; audio never is
         if not final or not HEX.match(want) or not length.isdigit() or self.headers.get("Transfer-Encoding") \
                 or len(self.headers.get_all("Content-Length")) != 1 or not lo <= int(length) <= hi:
             self.close_connection = True  # the body was not read: do not parse it as the next request
@@ -257,12 +260,12 @@ class H(BaseHTTPRequestHandler):
             return self.reply(400, "bad request")
         part = self.part_header()
         replace = self.headers.get("X-Replace")
-        if replace is not None and (replace != "1" or part or final.parent.name != "texto"):  # only a whole text can replace one
+        if replace is not None and (replace != "1" or part or final.parent.name == "audio"):  # only a whole text or log can replace one
             self.close_connection = True
             return self.reply(400, "bad request")
-        if part is False or (part and (final.parent.name == "texto" or not 0 < int(length) <= PART_MAX)):  # a text is one request: parts could add up past what GET serves
+        if part is False or (part and (final.parent.name != "audio" or not 0 < int(length) <= PART_MAX)):  # a text or a log is one request: parts could add up past what GET serves
             self.close_connection = True
-            return self.reply(400 if part is False or final.parent.name == "texto" or not int(length) else 413, "bad request")
+            return self.reply(400 if part is False or final.parent.name != "audio" or not int(length) else 413, "bad request")
         if not SLOTS.acquire(blocking=False):
             self.close_connection = True
             return self.reply(503, "busy")
@@ -303,7 +306,11 @@ class H(BaseHTTPRequestHandler):
             pass
 
     def supersede(self, tmp, final):
-        """Other text under this name and a caller that asked to replace it: the old bytes get their own name first (link, never a delete), then the new ones take the name."""
+        """Other text under this name and a caller that asked to replace it: the old bytes get their own name first (link, never a delete), then the new ones take the name. A log is the phone's current file: it just takes the name."""
+        if final.parent.name == "log":
+            os.replace(tmp, final)
+            sync_dirs(final.parent, final.parent.parent, ROOT)
+            return
         with SUPERSEDE:
             if sha_file(final) == sha_file(tmp):  # an identical replacement got here first: nothing more to keep
                 return
