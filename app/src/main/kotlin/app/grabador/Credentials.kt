@@ -6,15 +6,15 @@ import java.util.Base64
 
 // The transcription keys the person manages in Settings, and the link that moves them (with the server) to another phone.
 
-// Loose on purpose: a typo is caught, a new key length is not refused. Gemini keys start with AIza and run to ~39 characters; a Cloudflare account id is 32 hex.
-private val GEMINI_KEY = Regex("AIza[0-9A-Za-z_-]{20,60}")
+// Loose on purpose: a typo is caught, a new key length is not refused. Gemini keys start with AIza (~39 characters) or, the newer kind, AQ. (~53); a Cloudflare account id is 32 hex.
+private val GEMINI_KEY = Regex("AIza[0-9A-Za-z_-]{20,60}|AQ\\.[0-9A-Za-z_.-]{20,80}")
 private val CF_ACCOUNT = Regex("[0-9a-fA-F]{32}")
 private val CF_TOKEN = Regex("[0-9A-Za-z_-]{20,120}")
 
 fun validGemini(key: String) = GEMINI_KEY.matches(key)
 fun validCf(account: String, token: String) = CF_ACCOUNT.matches(account) && CF_TOKEN.matches(token)
 
-/** A key as the person pastes it, its provider recognised from the format: Gemini `AIza…`, Cloudflare `<account id>:<access key>`; null when it is neither. */
+/** A key as the person pastes it, its provider recognised from the format: Gemini `AIza…` or `AQ.…`, Cloudflare `<account id>:<access key>`; null when it is neither. */
 sealed interface Pasted {
     class Gemini(val key: String) : Pasted
     class Cloudflare(val key: CfKey) : Pasted

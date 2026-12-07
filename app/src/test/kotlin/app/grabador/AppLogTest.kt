@@ -36,6 +36,12 @@ class AppLogTest {
         assertTrue(lines.any { it.endsWith("tx pass: recordings=3") } && lines.any { "E tx failed" in it && "java.io.IOException: boom" in it } && lines.any { "AppLogTest" in it })
     }
 
+    @Test fun newerAqKeysAreMaskedToo() {
+        val aq = "AQ." + "Ab1_-.".repeat(8)
+        diag("rejected $aq")
+        assertFalse(aq in all()); assertFalse("Ab1_-.Ab1_-." in all())
+    }
+
     @Test fun keysAndTokensAreMaskedInEveryLine() {
         diag("gemini key=$key http=200")
         diag("request failed Authorization: Bearer abcdefghijklmnop123456 to https://api.cloudflare.com/client/v4/accounts/0123456789abcdef0123456789abcdef/ai/run")

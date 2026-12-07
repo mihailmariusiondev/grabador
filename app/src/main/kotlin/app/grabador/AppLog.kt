@@ -34,7 +34,7 @@ object AppLog {
         out.outputStream().use { o -> files(c).forEach { f -> f.inputStream().use { it.copyTo(o) } } }
     }
 
-    private val GEMINI = Regex("AIza[0-9A-Za-z_-]{20,60}")
+    private val GEMINI = Regex("AIza[0-9A-Za-z_-]{20,60}|AQ\\.[0-9A-Za-z_.-]{20,80}")
     private val BEARER = Regex("(?i)bearer\\s+[A-Za-z0-9._~+/=-]{8,}")
     private val ACCOUNT = Regex("accounts/[0-9a-fA-F]{32}")
     private val LINK = Regex("grabador://config#[A-Za-z0-9_-]+")

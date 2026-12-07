@@ -7,6 +7,7 @@ import app.grabador.ui.TxState
 import app.grabador.ui.engineName
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -124,6 +125,7 @@ class CredentialsTest {
     @Test fun keysAreMaskedAndFormatsCheckedLoosely() {
         assertEquals("AIza…aaaa", mask(g1)); assertEquals("0123…cdef", mask(acc)); assertEquals("…", mask("short"))
         assertTrue(validGemini(g1)); assertTrue(validGemini("AIza" + "x_-".repeat(10)))
+        assertTrue(validGemini("AQ." + "Ab1_-.".repeat(8))); assertNotNull(classifyKey("AQ." + "Ab1_-.".repeat(8)) as? Pasted.Gemini)
         for (bad in listOf("", "AIza", "BIza" + "a".repeat(35), "AIza" + "a".repeat(34) + " ", "AIza" + "a".repeat(80))) assertFalse(bad, validGemini(bad))
         assertTrue(validCf(acc, tok)); assertTrue(validCf(acc.uppercase(), tok))
         assertFalse(validCf(acc.drop(1), tok)); assertFalse(validCf(acc.replace('0', 'g'), tok)); assertFalse(validCf(acc, "short"))

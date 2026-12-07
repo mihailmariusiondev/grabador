@@ -321,6 +321,6 @@
     </plurals>
     <string name="key_add_title">Añadir clave</string>
     <string name="key_label">Clave</string>
-    <string name="key_hint">Pega una clave de Gemini (empieza por AIza). Una cuenta de Cloudflare se escribe cuenta:clave.</string>
+    <string name="key_hint">Pega una clave de Gemini (empieza por AIza o AQ.). Una cuenta de Cloudflare se escribe cuenta:clave.</string>
 
 </resources>

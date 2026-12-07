@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.14.1
+
+- Gemini keys of the newer `AQ.` kind are accepted (typed, pasted or in a configuration link) and masked in the log; before, only `AIza…` keys were.
+
 ## 1.14.0
 
 - The phone always transcribes, with its own keys (Gemini first, Cloudflare Whisper behind), and never waits for a server. A server is only an optional place the phone copies the audio, the text and the log to; it no longer transcribes for the phone, so a server that is down or blocked (a failed connection, a blocked address) can no longer leave recordings on "Transcripción pendiente". Removed: **Solo en este móvil** / **En un servidor** in the guide and in Ajustes, the phone's fetching of texts from the server (`GET /texto`, `X-Wait`) with its worker, and the server's `transcribes` answer on the phone side.
