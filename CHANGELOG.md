@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.15.1
+
+- Fixed: typing in the search field of the main screen closed the keyboard on the first key. The list items above the field (the status line, which hides while searching) changed its position and rebuilt it; the items now have stable keys, so the field keeps its focus while the list switches to results.
+
 ## 1.15.0
 
 - A real player. Pressing play on a recording, in the list or in its detail, plays it in the app (the list no longer hands it to another app) with one player: a bar to drag (the sound jumps when the finger lifts), the time as "now / total", back 10 s, pause/resume and forward 10 s. In the list the player is pinned under the recordings while one is loaded, with its name and a close button, and the playing row shows pause. Playing another recording replaces the first; leaving the app pauses it. In a detail, tapping a `[mm:ss]` stamp of the text plays from there.

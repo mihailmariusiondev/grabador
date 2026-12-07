@@ -155,26 +155,27 @@ fun HomeScreen(s: HomeState, a: HomeActions, today: LocalDate = LocalDate.now())
     val soundOn = s.playing?.takeIf { it.ui.playing }?.name // the row whose play button says pause: a row only gets a yes or no, so the list does not follow the position
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).systemBarsPadding()) {
         LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 24.dp)) {
-            item {
+            // keyed: the items above the field come and go while searching, and an index-keyed field would be rebuilt (closing the keyboard) on the first key
+            item(key = "title") {
                 Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 4.dp).height(56.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(stringResource(R.string.app_name), Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.headlineMedium)
                     IconButton(a.settings) { Icon(Icons.Rounded.Settings, stringResource(R.string.settings)) }
                 }
             }
-            if (s.live == null && s.results == null) item { StatusLine(s, a) }
-            item { SearchField(s.query, a.search) }
-            if (s.live != null) item { LivePanel(s.live, s.pulse, a.stop) }
+            if (s.live == null && s.results == null) item(key = "status") { StatusLine(s, a) }
+            item(key = "search") { SearchField(s.query, a.search) }
+            if (s.live != null) item(key = "live") { LivePanel(s.live, s.pulse, a.stop) }
             if (s.results != null) {
-                if (s.results.isEmpty()) item {
+                if (s.results.isEmpty()) item(key = "none") {
                     EmptyState(Icons.Rounded.SearchOff, stringResource(R.string.search_none_title), stringResource(R.string.search_none_body), Modifier.padding(top = 48.dp))
                 }
                 items(s.results, key = { "hit" + it.name }) { RecRow(it, s.online, hasServer, it.name == soundOn, a) }
                 return@LazyColumn
             }
             // One recording at a time: the top is either the idle panel or the live one, never both, never a start option while recording.
-            if (s.live == null) item { IdlePanel(s, a) }
+            if (s.live == null) item(key = "idle") { IdlePanel(s, a) }
 
-            if (s.items.isEmpty()) item {
+            if (s.items.isEmpty()) item(key = "empty") {
                 EmptyState(Icons.Rounded.Mic, stringResource(R.string.empty_title), stringResource(R.string.empty_body), Modifier.padding(top = 48.dp))
             }
             for ((day, rows) in s.items.groupBy { it.at.toLocalDate() }) {
