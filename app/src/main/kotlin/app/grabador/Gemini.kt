@@ -130,8 +130,9 @@ private const val MAX_COOL_WAIT_MS = 3 * 60_000L
  * The Gemini keys over the [models] chain. [transcribe] gives the result of one piece ([Gem]); each request goes to the first model with a usable key, and among its keys to the one whose next free slot comes first.
  * What a key knows is kept in [ledger]: requests start at least [gapMs] of the model apart per (key, model) across every call and re-transcription (the free tier counts requests a minute per model, [geminiGapMs]); a 429 cools that (key, model) (its retryDelay, or until
  * midnight Pacific for a daily quota) and the same turn goes on with another key or the next model at once, and the key stays free for the other models; a model that does not exist (404) is left for the day the same way;
- * 401/403/invalid key refuses the key itself for every model (that may be account-level and temporary: tomorrow it is tried again). A 5xx, 408, other 4xx, a network error or an
- * answer that fails [geminiProblem] is model-wide (503 "high demand" is not a key's fault): it is not spread over the keys but tried again after each of [waitsMs] (plus
+ * 401/403/invalid key refuses the key itself for every model (that may be account-level and temporary: tomorrow it is tried again). A 5xx (503 "high demand") leaves that (key, model) alone for the rest of the turn (nothing is stored)
+ * and the same turn goes on with the next key at once, like a 429; once every (key, model) pair has failed that way in a turn, and after 408, other 4xx, a network error or an
+ * answer that fails [geminiProblem] (those are model-wide, not a key's fault), the turn ends and the request is tried again after each of [waitsMs] (plus
  * jitter), so a 503 burst is waited out instead of handed to another engine; still failing = [Gem.Later]. Waits are short (a WorkManager worker may run 10 min,
  * https://developer.android.com/develop/background-work/background-tasks/persistent/how-to/long-running): the caller's WorkManager backoff does the long waiting.
  * Several keys of one Google project share its limits (https://ai.google.dev/gemini-api/docs/rate-limits.md.txt): rotation only helps with keys of different projects.
@@ -152,18 +153,21 @@ class Gemini(keys: List<String>, private val ledger: Ledger, private val languag
         var why = "no try"
         var bad = false // the last try got an answer that failed the checks
         if (ks.isEmpty()) return Gem.Out(0)
+        val busy = mutableSetOf<Pair<CfKey, String>>() // (key, model) pairs that answered 5xx in this turn: not asked again before the wait
         for (w in listOf(0L) + waitsMs) {
             if (w > 0) Thread.sleep(w + (Math.random() * w / 4).toLong())
+            busy.clear()
             var limited = 0
             turn@ while (true) {
                 val now = System.currentTimeMillis()
                 // choosing and reserving the slot in one step: pieces run in parallel and must not all pick the same key
                 val pick = synchronized(ledger) {
                     models.firstNotNullOfOrNull { m ->
-                        ks.filter { ledger.refusedUntil(it) <= now && ledger.coolUntil(it, m) <= now }.minByOrNull { ledger.nextSlot(it, m) }?.let { Triple(it, m, ledger.slot(it, m, gapMs(m))) }
+                        ks.filter { ledger.refusedUntil(it) <= now && ledger.coolUntil(it, m) <= now && (it to m) !in busy }.minByOrNull { ledger.nextSlot(it, m) }?.let { Triple(it, m, ledger.slot(it, m, gapMs(m))) }
                     }
                 }
                 if (pick == null) { // every key is cooling or refused on every model
+                    if (busy.isNotEmpty()) break@turn // what was left said 5xx: the wait
                     val soon = backAt()
                     if (soon - now > DAILY_FROM_MS) return Gem.Out(soon)
                     if (soon - now > coolWaitMs) return Gem.Later("cooling ${(soon - now) / 1000} s")
@@ -194,6 +198,10 @@ class Gemini(keys: List<String>, private val ledger: Ledger, private val languag
                     code == 429 -> { cool(k, model, body, header); why = "HTTP 429"; onProblem(why); if (++limited >= ks.size * models.size) break@turn } // another key or model now; every pair limited once: next wait
                     code == 401 || code == 403 || (code == 400 && "API_KEY_INVALID" in body) -> { ledger.refuse(k, nextPacificMidnightMs(System.currentTimeMillis())); onProblem("HTTP $code") } // not retried today: 403 can be a project or billing state
                     code == 404 -> { ledger.cool(k, model, nextPacificMidnightMs(System.currentTimeMillis())); onProblem("HTTP 404 $model") } // no such model for this key: the next one, and again tomorrow
+                    code >= 500 -> { // 503 "high demand": the next key is asked at once (it answered in 12 s in a real log), the model order unchanged; every pair tried once: next wait
+                        busy += k to model; why = "HTTP $code"; onProblem("HTTP $code ${body.take(200)}")
+                        if (++limited >= ks.size * models.size) break@turn
+                    }
                     else -> { why = "HTTP $code"; onProblem("HTTP $code ${body.take(200)}"); break@turn }
                 }
             }

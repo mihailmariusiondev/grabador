@@ -384,11 +384,32 @@ class GeminiTest {
         assertEquals(listOf("k2"), seen.map(tokenOf))
     }
 
-    @Test fun aBusyModelIsNotSpreadOverTheKeys() {
-        val api = fake { busy() } // 503 is the model's, not a key's: a second key would hit the same wall
+    @Test fun aBusyModelIsAskedOnEveryKeyOnceInATurnThenTheWaitStarts() {
+        val api = fake { busy() }
         val e = failure { recording(whisper(api, gem(api, ledger(), keys = listOf("k1", "k2", "k3"))), 1) }!!
         assertEquals(TxFail.BUSY, e.kind)
-        assertEquals(3, seen.size) // three tries (the waits), not nine
+        assertEquals(List(3) { listOf("k1", "k2", "k3") }.flatten(), seen.map(tokenOf)) // every key once in a turn, three turns (the waits)
+    }
+
+    /** A 503 from one key does not cost the wait: the next key is asked at once (a real log: 503 on key 1, then 37 s later a 200 on key 2 in 12 s). */
+    @Test fun aBusyKeyIsFollowedByTheNextKeyAtOnceNotAfterTheWait() {
+        val api = fake { r -> if (tokenOf(r) == "k1") busy() else reply(full) }
+        val l = ledger()
+        val g = Gemini(listOf("k1", "k2"), l, LANGS, listOf(M), "$api/v1beta", { 0L }, listOf(60_000L), 0L) // a wait of a minute: sleeping once would fail the test
+        val t0 = System.currentTimeMillis()
+        val r = g.transcribe(ByteArray(10), 598.0)
+        assertTrue(System.currentTimeMillis() - t0 < 10_000)
+        assertTrue(r is Gem.Text && r.model == M)
+        assertEquals(listOf("k1", "k2"), seen.map(tokenOf))
+        assertEquals(0L, l.coolUntil(CfKey("gemini", "k1"), M)) // nothing is stored: k1 is free again at the next piece
+    }
+
+    @Test fun theModelOrderIsKeptWhenAKeyIsBusy() {
+        val asked = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val api = fake { r -> asked += modelOf(r) + ":" + tokenOf(r); if (tokenOf(r) == "k1" && modelOf(r) == GEMINI_MODELS[0]) busy() else reply(full) }
+        val g = Gemini(listOf("k1", "k2"), ledger(), LANGS, GEMINI_MODELS, "$api/v1beta", { 0L }, listOf(60_000L), 0L)
+        assertTrue(g.transcribe(ByteArray(10), 598.0) is Gem.Text)
+        assertEquals(listOf("${GEMINI_MODELS[0]}:k1", "${GEMINI_MODELS[0]}:k2"), asked) // the top model's second key before any other model
     }
 
     @Test fun piecesSpreadOverTheKeysAndEveryKeyOutForTheDayMeansWhisperForNewCalls() {
