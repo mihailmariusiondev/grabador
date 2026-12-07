@@ -15,7 +15,8 @@ import java.time.format.DateTimeFormatter
 /**
  * The app's own log, readable without a cable: `filesDir/logs/grabador.log`, one timestamped line per event, rotated at [MAX] bytes into grabador.1.log .. grabador.[KEEP].log
  * (about 4 MB in all). Never keys, tokens, call texts or phone numbers: callers mask what they know ([mask]) and [scrub] masks what looks like a secret in any line.
- * Written through [diag]; before [init] (plain JVM tests) a line only goes to logcat.
+ * Written through [diag]; before [init] (plain JVM tests) a line only goes to logcat. Lines are appended by one background thread, so a call from the screen never waits for the disk;
+ * [flush] (also done by [files]) waits for what was queued.
  */
 object AppLog {
     const val NAME = "grabador.log"
@@ -23,11 +24,15 @@ object AppLog {
     private const val KEEP = 3
     private val STAMP = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS")
     @Volatile private var dir: File? = null
+    private val io = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "grabador-log").apply { isDaemon = true } }
+
+    /** Waits (at most 5 s) until every line queued so far is on disk: before the files are read or the process is about to die. */
+    fun flush(seconds: Long = 5) { runCatching { io.submit {}.get(seconds, java.util.concurrent.TimeUnit.SECONDS) } }
 
     fun init(c: Context) { dir = File(c.filesDir, "logs") }
 
     /** The log files of [c], oldest first: what the server mirrors and what Compartir registro joins. */
-    fun files(c: Context): List<File> = File(c.filesDir, "logs").let { d -> (KEEP downTo 1).map { File(d, "grabador.$it.log") } + File(d, NAME) }.filter { it.isFile }
+    fun files(c: Context): List<File> { flush(60); val d = File(c.filesDir, "logs"); return ((KEEP downTo 1).map { File(d, "grabador.$it.log") } + File(d, NAME)).filter { it.isFile } }
 
     /** All of it as one file for the share sheet (the FileProvider shares `logs/`), oldest line first. */
     fun combined(c: Context): File = File(File(c.filesDir, "logs").apply { mkdirs() }, "grabador-registro.txt").also { out ->
@@ -52,7 +57,9 @@ object AppLog {
     /** One line: [t] and each cause with class and message (an SSL failure says CertPathValidatorException only in its cause). */
     fun why(t: Throwable): String = scrub(generateSequence(t) { it.cause }.take(5).joinToString(" <- ") { it.javaClass.name + (it.message?.let { m -> ": $m" } ?: "") }, digits = true)
 
-    @Synchronized fun write(line: String, now: Long = System.currentTimeMillis()) {
+    fun write(line: String, now: Long = System.currentTimeMillis()) { if (dir != null) io.execute { append(line, now) } }
+
+    @Synchronized private fun append(line: String, now: Long) {
         val d = dir ?: return
         runCatching {
             d.mkdirs()
@@ -106,7 +113,7 @@ class GrabadorApp : Application() {
         super.onCreate()
         AppLog.init(this)
         val previous = Thread.getDefaultUncaughtExceptionHandler()
-        Thread.setDefaultUncaughtExceptionHandler { t, e -> diag("uncaught in thread ${t.name}", e); previous?.uncaughtException(t, e) }
+        Thread.setDefaultUncaughtExceptionHandler { t, e -> diag("uncaught in thread ${t.name}", e); AppLog.flush(); previous?.uncaughtException(t, e) }
         val version = runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull()
         diag("app start v=$version sdk=${android.os.Build.VERSION.SDK_INT} model=${android.os.Build.MODEL}")
         diagState(this, "start", force = true)

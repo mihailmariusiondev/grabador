@@ -4,97 +4,34 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.systemBarsPadding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Call
-import androidx.compose.material.icons.rounded.CallMade
-import androidx.compose.material.icons.rounded.CallReceived
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.CloudDone
-import androidx.compose.material.icons.rounded.CloudOff
-import androidx.compose.material.icons.rounded.Headphones
-import androidx.compose.material.icons.rounded.Mic
-import androidx.compose.material.icons.rounded.PhoneAndroid
-import androidx.compose.material.icons.rounded.MicOff
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Restore
-import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.Stop
-import androidx.compose.material.icons.rounded.Warning
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.State
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.material.icons.automirrored.rounded.Notes
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.ProgressBarRangeInfo
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.progressBarRangeInfo
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.*
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import app.grabador.Live
+import app.grabador.*
 import app.grabador.R
-import app.grabador.whisper
-import app.grabador.HIT_OFF
-import app.grabador.HIT_ON
-import app.grabador.LOW_SPACE
-import app.grabador.SILENT_ALL
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.Hearing
-import androidx.compose.material.icons.automirrored.rounded.Notes
-import androidx.compose.material.icons.rounded.SdCardAlert
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.SearchOff
-import androidx.compose.material3.TextField
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.withStyle
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -153,34 +90,35 @@ private val ES = Locale.forLanguageTag("es-ES")
 fun HomeScreen(s: HomeState, a: HomeActions, today: LocalDate = LocalDate.now()) {
     val hasServer = s.server.kind != ServerKind.Unset // no server, no upload state on any row
     val soundOn = s.playing?.takeIf { it.ui.playing }?.name // the row whose play button says pause: a row only gets a yes or no, so the list does not follow the position
-    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).systemBarsPadding()) {
-        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 24.dp)) {
+    val days = remember(s.items) { s.items.groupBy { it.at.toLocalDate() } }
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).imePadding()) {
+        LazyColumn(Modifier.weight(1f), contentPadding = barsPadding(bottomBar = s.playing == null)) {
             // keyed: the items above the field come and go while searching, and an index-keyed field would be rebuilt (closing the keyboard) on the first key
-            item(key = "title") {
+            item(key = "title", contentType = "title") {
                 Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 4.dp).height(56.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(stringResource(R.string.app_name), Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.headlineMedium)
                     IconButton(a.settings) { Icon(Icons.Rounded.Settings, stringResource(R.string.settings)) }
                 }
             }
-            if (s.live == null && s.results == null) item(key = "status") { StatusLine(s, a) }
-            item(key = "search") { SearchField(s.query, a.search) }
-            if (s.live != null) item(key = "live") { LivePanel(s.live, s.pulse, a.stop) }
+            val searching = s.results != null
+            if (s.live == null && !searching) item(key = "status", contentType = "status") { StatusLine(s, a) }
+            // One recording at a time: the top is either the idle panel or the live one, never both, never a start option while recording.
+            if (s.live != null) item(key = "live", contentType = "panel") { LivePanel(s.live, s.pulse, a.stop) }
+            else if (!searching) item(key = "idle", contentType = "panel") { IdlePanel(s, a) }
+            item(key = "search", contentType = "search") { SearchField(s.query, a.search) }
             if (s.results != null) {
-                if (s.results.isEmpty()) item(key = "none") {
+                if (s.results.isEmpty()) item(key = "none", contentType = "empty") {
                     EmptyState(Icons.Rounded.SearchOff, stringResource(R.string.search_none_title), stringResource(R.string.search_none_body), Modifier.padding(top = 48.dp))
                 }
-                items(s.results, key = { "hit" + it.name }) { RecRow(it, s.online, hasServer, it.name == soundOn, a) }
+                items(s.results, key = { "hit" + it.name }, contentType = { "row" }) { RecRow(it, s.online, hasServer, it.name == soundOn, a) }
                 return@LazyColumn
             }
-            // One recording at a time: the top is either the idle panel or the live one, never both, never a start option while recording.
-            if (s.live == null) item(key = "idle") { IdlePanel(s, a) }
-
-            if (s.items.isEmpty()) item(key = "empty") {
+            if (s.items.isEmpty()) item(key = "empty", contentType = "empty") {
                 EmptyState(Icons.Rounded.Mic, stringResource(R.string.empty_title), stringResource(R.string.empty_body), Modifier.padding(top = 48.dp))
             }
-            for ((day, rows) in s.items.groupBy { it.at.toLocalDate() }) {
-                item(key = "day$day") { DayHeader(day, today) }
-                items(rows, key = { it.uri?.toString() ?: "failed${it.at}" }) { RecRow(it, s.online, hasServer, it.name == soundOn, a) }
+            for ((day, rows) in days) {
+                item(key = "day$day", contentType = "day") { DayHeader(day, today) }
+                items(rows, key = { it.uri?.toString() ?: "failed${it.at}" }, contentType = { "row" }) { RecRow(it, s.online, hasServer, it.name == soundOn, a) }
             }
         }
         s.playing?.let { p -> PlayerCard(p, s.items.firstOrNull { it.name == p.name }, a) }
@@ -191,7 +129,7 @@ fun HomeScreen(s: HomeState, a: HomeActions, today: LocalDate = LocalDate.now())
 @Composable
 private fun PlayerCard(p: Playing, r: Item?, a: HomeActions) {
     Surface(Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surfaceContainer, tonalElevation = 3.dp) {
-        Column(Modifier.padding(start = 20.dp, end = 4.dp, bottom = 8.dp)) {
+        Column(Modifier.navigationBarsPadding().padding(start = 20.dp, end = 4.dp, bottom = 8.dp)) {
             Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(r?.let { itemTitle(it, false) } ?: stringResource(R.string.unknown_rec), Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 IconButton(a.closePlayer) { Icon(Icons.Rounded.Close, stringResource(R.string.player_close)) }
@@ -203,9 +141,7 @@ private fun PlayerCard(p: Playing, r: Item?, a: HomeActions) {
 
 @Composable
 private fun IdlePanel(s: HomeState, a: HomeActions) {
-    Column(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(timer(0), style = MaterialTheme.typography.displayMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(Modifier.height(16.dp))
+    Column(Modifier.fillMaxWidth().padding(bottom = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         RecordButton(live = false, level = 0f, onClick = a.start)
         Text(stringResource(R.string.rec_start), Modifier.padding(top = 4.dp), style = MaterialTheme.typography.titleMedium)
         Text(stringResource(R.string.rec_manual_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -263,10 +199,11 @@ private fun timer(ms: Long): String {
 @Composable
 private fun RecordButton(live: Boolean, level: Float, enabled: Boolean = true, onClick: () -> Unit) {
     val halo by animateFloatAsState(1f + 0.3f * level, tween(120), label = "halo")
+    val haptic = LocalHapticFeedback.current
     Box(Modifier.size(136.dp), contentAlignment = Alignment.Center) {
         if (live) Box(Modifier.size(96.dp).scale(halo).clip(CircleShape).background(MaterialTheme.colorScheme.primaryContainer))
         Surface(
-            onClick, Modifier.size(96.dp).semantics { role = Role.Button }, enabled = enabled, shape = CircleShape,
+            { haptic.performHapticFeedback(HapticFeedbackType.LongPress); onClick() }, Modifier.size(96.dp).semantics { role = Role.Button }, enabled = enabled, shape = CircleShape,
             color = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
             contentColor = if (enabled) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
         ) {
@@ -372,7 +309,7 @@ private fun itemTitle(r: Item, failed: Boolean): String {
     val kind = stringResource(kindRes(r.kind))
     return when {
         r.kind == "manual" || r.kind == null || failed -> kind
-        else -> r.number?.let(::formatNumber) ?: stringResource(R.string.number_hidden)
+        else -> r.who ?: r.number?.let(::formatNumber) ?: stringResource(R.string.number_hidden)
     }
 }
 
@@ -388,7 +325,7 @@ private fun RecRow(r: Item, online: Boolean, hasServer: Boolean, on: Boolean, a:
     val title = itemTitle(r, failed)
     // the direction is the icon (described to TalkBack); the word stays only where the icon is generic
     val meta = listOfNotNull(
-        "%02d:%02d".format(r.at.hour, r.at.minute), r.durationMs.takeIf { it > 0 }?.let(::mmss), kind.takeIf { r.kind == "llamada" && !failed },
+        r.number?.takeIf { r.who != null }?.let(::formatNumber), "%02d:%02d".format(r.at.hour, r.at.minute), r.durationMs.takeIf { it > 0 }?.let(::mmss), kind.takeIf { r.kind == "llamada" && !failed },
     ).joinToString(" · ")
     Row(Modifier.fillMaxWidth().clickable(enabled = !failed) { a.open(r) }.padding(start = Spacing.lg, end = Spacing.xs, top = Spacing.md, bottom = Spacing.md)) {
         Box(Modifier.padding(top = Spacing.xs)) { KindBadge(r.kind, failed) }

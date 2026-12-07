@@ -5,16 +5,7 @@ import android.content.SharedPreferences
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
-import androidx.work.BackoffPolicy
-import androidx.work.Constraints
-import androidx.work.ExistingWorkPolicy
-import androidx.work.NetworkType
-import androidx.work.OneTimeWorkRequestBuilder
-import androidx.work.WorkManager
-import androidx.work.Worker
-import androidx.work.WorkerParameters
-import org.json.JSONArray
-import org.json.JSONObject
+import androidx.work.*
 import java.io.File
 import java.io.IOException
 import java.net.ConnectException
@@ -25,6 +16,8 @@ import java.time.ZoneOffset
 import java.util.Base64
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import org.json.JSONArray
+import org.json.JSONObject
 
 // Transcription always happens on the phone, with the person's own keys: Gemini first (Gemini.kt), Cloudflare Workers AI (model @cf/openai/whisper-large-v3-turbo) as the last resort for a piece.
 // A server, when there is one, only receives the audio, the text and the log: it never transcribes for the phone and the phone never waits for it.

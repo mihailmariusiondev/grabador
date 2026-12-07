@@ -1,38 +1,31 @@
 package app.grabador.ui
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import app.grabador.LANGUAGE_CHOICES
-import app.grabador.MAX_LANGUAGES
+import app.grabador.*
 import app.grabador.R
-import app.grabador.classifyKey
-import app.grabador.languageName
 
-// Dialogs shared by Settings and the setup guide.
+// Dialogs shared by Settings, the setup guide and the detail.
+
+/** A question with its consequence and the one button that does it ([danger] = in the error colour), or Cancelar. */
+@Composable
+fun ConfirmDialog(title: Int, body: Int, confirm: Int, close: () -> Unit, danger: Boolean = false, go: () -> Unit) = AlertDialog(
+    onDismissRequest = close,
+    title = { Text(stringResource(title)) }, text = { Text(stringResource(body)) },
+    confirmButton = { TextButton({ go(); close() }) { Text(stringResource(confirm), color = if (danger) MaterialTheme.colorScheme.error else Color.Unspecified) } },
+    dismissButton = { TextButton(close) { Text(stringResource(R.string.cancel)) } },
+)
 
 /** "Añadir clave": one field, the provider is recognised from what is pasted (Gemini `AIza…`, Cloudflare `<account>:<key>`); the hint says where to get one. */
 @Composable

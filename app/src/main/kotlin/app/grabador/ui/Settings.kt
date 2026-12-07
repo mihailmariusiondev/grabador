@@ -1,17 +1,7 @@
 package app.grabador.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
@@ -20,37 +10,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Notes
-import androidx.compose.material.icons.rounded.AutoMode
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.ContentPaste
-import androidx.compose.material.icons.rounded.Dns
-import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.Key
-import androidx.compose.material.icons.rounded.Language
-import androidx.compose.material.icons.rounded.Mic
-import androidx.compose.material.icons.rounded.PictureInPictureAlt
-import androidx.compose.material.icons.rounded.RocketLaunch
-import androidx.compose.material.icons.rounded.Security
-import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.Warning
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -63,18 +25,11 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import app.grabador.*
+import app.grabador.R
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
-import app.grabador.BackupConfig
-import app.grabador.KeyStatus
-import app.grabador.R
-import app.grabador.SharedConfig
-import app.grabador.changes
-import app.grabador.conflicts
-import app.grabador.forCurrent
-import app.grabador.languagesText
-import app.grabador.mask
 
 /** Passwords and keys: the password keyboard (no suggestions, no learning) and no autocorrect, so a secret never reaches the keyboard's dictionary. */
 internal val SECRET_KEYBOARD = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false)
@@ -130,20 +85,13 @@ fun SettingsScreen(s: SettingsState, a: SettingsActions) {
     val missing = s.perms.missing()
     if (adding) KeyDialog({ adding = false }) { a.addKey(it) }
     if (picking) LanguagesDialog(s.languages, { picking = false }) { a.setLanguages(it) }
-    removing?.let { go ->
-        AlertDialog(
-            onDismissRequest = { removing = null },
-            title = { Text(stringResource(R.string.tx_remove)) }, text = { Text(stringResource(R.string.tx_remove_body)) },
-            confirmButton = { TextButton({ go(); removing = null }) { Text(stringResource(R.string.tx_remove)) } },
-            dismissButton = { TextButton({ removing = null }) { Text(stringResource(R.string.cancel)) } },
-        )
-    }
+    removing?.let { go -> ConfirmDialog(R.string.tx_remove, R.string.tx_remove_body, R.string.tx_remove, { removing = null }, go = go) }
     if (sharing) ShareDialog(s.server != null, { sharing = false }) { a.shareConfig(); sharing = false }
     if (typing) ServerDialog(s.server?.origin, a.testServer) { typing = false }
-    if (disconnecting) DisconnectDialog({ disconnecting = false }, a.removeServer)
+    if (disconnecting) ConfirmDialog(R.string.disconnect_title, R.string.disconnect_body, R.string.server_disconnect, { disconnecting = false }, go = a.removeServer)
     LazyColumn(
-        Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).systemBarsPadding(),
-        contentPadding = PaddingValues(bottom = 24.dp),
+        Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
+        contentPadding = barsPadding(),
     ) {
         item {
             Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 4.dp, end = 20.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -194,7 +142,7 @@ fun SettingsScreen(s: SettingsState, a: SettingsActions) {
         item {
             Column(Modifier.padding(horizontal = Spacing.gutter, vertical = Spacing.sm), verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
                 if (s.server != null) {
-                    ServerRow(s.server, false, { typing = true })
+                    ServerRow(s.server, { typing = true })
                     TextButton({ disconnecting = true }, Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.server_disconnect)) }
                 } else {
                     Text(stringResource(R.string.sync_none), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -217,7 +165,7 @@ fun SettingsScreen(s: SettingsState, a: SettingsActions) {
         if (missing.isEmpty()) item { InfoLine(R.string.perms_all, ok = true) }
         else {
             item { InfoLine(pluralStringResource(R.plurals.perms_missing, missing.size, missing.size), ok = false) }
-            for (p in missing) item(key = p) { Check(p.icon(), p.title(), false, p.button()) { a.perm(p) } }
+            for (p in missing) item(key = p) { Check(p.icon, p.title, false, p.button) { a.perm(p) } }
             item { Check(Icons.Rounded.RocketLaunch, R.string.s_autostart, null, R.string.open, a.autostart) }
             if (Perm.Accessibility in missing) item {
                 Text(

@@ -1,8 +1,8 @@
 package app.grabador
 
+import java.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
-import java.util.Base64
 
 // The transcription keys the person manages in Settings, and the link that moves them (with the server) to another phone.
 

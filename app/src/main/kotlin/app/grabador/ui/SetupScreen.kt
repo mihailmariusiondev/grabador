@@ -1,44 +1,15 @@
 package app.grabador.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Accessibility
-import androidx.compose.material.icons.rounded.BatteryChargingFull
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.ContentPaste
-import androidx.compose.material.icons.rounded.FolderOpen
-import androidx.compose.material.icons.rounded.History
-import androidx.compose.material.icons.rounded.Mic
-import androidx.compose.material.icons.rounded.Notifications
-import androidx.compose.material.icons.rounded.PhoneAndroid
-import androidx.compose.material3.Button
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -50,39 +21,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import app.grabador.R
 import app.grabador.languagesText
-
-/** What the person is asked for, in plain words: [why] is one sentence, [button] the one action. */
-internal fun Perm.icon(): ImageVector = when (this) {
-    Perm.Accessibility -> Icons.Rounded.Accessibility
-    Perm.Mic -> Icons.Rounded.Mic
-    Perm.Phone -> Icons.Rounded.PhoneAndroid
-    Perm.CallLog -> Icons.Rounded.History
-    Perm.Storage -> Icons.Rounded.FolderOpen
-    Perm.Notifications -> Icons.Rounded.Notifications
-    Perm.Battery -> Icons.Rounded.BatteryChargingFull
-}
-
-internal fun Perm.title() = when (this) {
-    Perm.Accessibility -> R.string.p_accessibility
-    Perm.Mic -> R.string.p_mic
-    Perm.Phone -> R.string.p_phone
-    Perm.CallLog -> R.string.p_calllog
-    Perm.Storage -> R.string.p_storage
-    Perm.Notifications -> R.string.p_notif
-    Perm.Battery -> R.string.p_battery
-}
-
-private fun Perm.why() = when (this) {
-    Perm.Accessibility -> R.string.p_accessibility_why
-    Perm.Mic -> R.string.p_mic_why
-    Perm.Phone -> R.string.p_phone_why
-    Perm.CallLog -> R.string.p_calllog_why
-    Perm.Storage -> R.string.p_storage_why
-    Perm.Notifications -> R.string.p_notif_why
-    Perm.Battery -> R.string.p_battery_why
-}
-
-internal fun Perm.button() = if (this == Perm.Accessibility) R.string.fix_accessibility_btn else R.string.allow
 
 /** What the guide draws: [keys] is the keys the phone holds, which it transcribes with. */
 class SetupState(val perms: Perms, val languages: List<String> = listOf("es"), val keys: Int = 0, val languagesChosen: Boolean = true)
@@ -115,7 +53,7 @@ fun SetupScreen(s: SetupState, a: SetupActions) {
     val keys = if (s.keys > 0) Step.Done else Step.Todo
     val ready = s.perms.required && keys == Step.Done && s.languagesChosen
     Column(
-        Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).systemBarsPadding().verticalScroll(rememberScrollState()).padding(bottom = Spacing.xl),
+        Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).verticalScroll(rememberScrollState()).padding(barsPadding(Spacing.xl)),
     ) {
         Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 4.dp, end = Spacing.gutter), verticalAlignment = Alignment.CenterVertically) {
             IconButton(a.close) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.back)) }
@@ -137,7 +75,7 @@ fun SetupScreen(s: SetupState, a: SetupActions) {
             if (granted.isNotEmpty()) Row(Modifier.padding(vertical = Spacing.xs), verticalAlignment = Alignment.Top) {
                 Icon(Icons.Rounded.CheckCircle, null, Modifier.size(20.dp), MaterialTheme.extended.success)
                 Text(
-                    if (missing.isEmpty()) stringResource(R.string.setup_perms_all) else stringResource(R.string.setup_perms_granted, granted.map { stringResource(it.title()) }.joinToString(", ")),
+                    if (missing.isEmpty()) stringResource(R.string.setup_perms_all) else stringResource(R.string.setup_perms_granted, granted.map { stringResource(it.title) }.joinToString(", ")),
                     Modifier.padding(start = Spacing.md), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
@@ -172,8 +110,6 @@ fun SetupScreen(s: SetupState, a: SetupActions) {
     }
 }
 
-private fun Perm.isRequired() = this == Perm.Accessibility || this == Perm.Mic || this == Perm.Phone
-
 /** A numbered step: its number turns into a tick when it is done. */
 @Composable
 private fun StepHead(n: Int, title: Int, state: Step) {
@@ -199,15 +135,15 @@ private fun PermCard(p: Perm, onClick: (Perm) -> Unit) {
     Surface(Modifier.fillMaxWidth(), MaterialTheme.shapes.medium, cs.surfaceVariant) {
         Column(Modifier.padding(Spacing.lg)) {
             Row(verticalAlignment = Alignment.Top) {
-                Box(Modifier.size(40.dp).clip(CircleShape).background(cs.primaryContainer), contentAlignment = Alignment.Center) { Icon(p.icon(), null, Modifier.size(22.dp), cs.onPrimaryContainer) }
+                Box(Modifier.size(40.dp).clip(CircleShape).background(cs.primaryContainer), contentAlignment = Alignment.Center) { Icon(p.icon, null, Modifier.size(22.dp), cs.onPrimaryContainer) }
                 Column(Modifier.padding(start = Spacing.md)) {
-                    Text(stringResource(p.title()), style = MaterialTheme.typography.titleSmall, color = cs.onSurface)
-                    Text(stringResource(p.why()), Modifier.padding(top = 2.dp), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                    Text(stringResource(p.title), style = MaterialTheme.typography.titleSmall, color = cs.onSurface)
+                    Text(stringResource(p.why), Modifier.padding(top = 2.dp), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                 }
             }
             val modifier = Modifier.align(Alignment.End).padding(top = Spacing.md).heightIn(min = 48.dp)
-            if (p.isRequired()) Button({ onClick(p) }, modifier) { Text(stringResource(p.button())) }
-            else OutlinedButton({ onClick(p) }, modifier) { Text(stringResource(p.button())) }
+            if (p.required) Button({ onClick(p) }, modifier) { Text(stringResource(p.button)) }
+            else OutlinedButton({ onClick(p) }, modifier) { Text(stringResource(p.button)) }
         }
     }
 }

@@ -1,40 +1,25 @@
 package app.grabador.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Call
-import androidx.compose.material.icons.rounded.CallMade
-import androidx.compose.material.icons.rounded.CallReceived
-import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.Mic
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
-import app.grabador.R
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextFieldColors
-import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import app.grabador.R
 
 /** Dicta's text field skin: tonal fill, no border, an accent line only while focused. */
 @Composable
@@ -79,4 +64,12 @@ fun SectionTitle(icon: ImageVector, title: Int, modifier: Modifier = Modifier) {
         Icon(icon, null, Modifier.size(24.dp), MaterialTheme.colorScheme.primary)
         Text(stringResource(title), Modifier.padding(start = Spacing.md), style = MaterialTheme.typography.titleMedium)
     }
+}
+
+/** Padding for a list that scrolls behind the system bars: the bars' size at its edges (not at the bottom when something below already has it), and [extra] after the last item. */
+@Composable
+fun barsPadding(extra: Dp = 24.dp, bottomBar: Boolean = true): PaddingValues {
+    val b = WindowInsets.systemBars.asPaddingValues()
+    val d = LocalLayoutDirection.current
+    return PaddingValues(b.calculateStartPadding(d), b.calculateTopPadding(), b.calculateEndPadding(d), (if (bottomBar) b.calculateBottomPadding() else 0.dp) + extra)
 }

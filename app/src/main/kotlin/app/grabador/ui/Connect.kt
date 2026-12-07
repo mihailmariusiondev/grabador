@@ -1,43 +1,17 @@
 package app.grabador.ui
 
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Cancel
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.Warning
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -67,11 +41,11 @@ private fun ServerResult.why() = when (this) {
 /** Offline only waits; every other failure needs the person. */
 internal val ServerResult.waiting get() = this == ServerResult.Offline
 
-/** The verdict as an icon and two lines: [big] for the setup guide, small inside Settings. A change is announced to TalkBack. */
+/** The verdict as an icon and two lines. A change is announced to TalkBack. */
 @Composable
-fun Verdict(result: ServerResult, checking: Boolean, big: Boolean, modifier: Modifier = Modifier) {
+fun Verdict(result: ServerResult, checking: Boolean, modifier: Modifier = Modifier) {
     val ok = result == ServerResult.Ok
-    val size = if (big) 48.dp else 28.dp
+    val size = 28.dp
     Row(modifier.semantics { liveRegion = LiveRegionMode.Polite }, verticalAlignment = Alignment.Top) {
         if (checking) CircularProgressIndicator(Modifier.size(size).padding(4.dp), strokeWidth = 3.dp)
         else Icon(
@@ -79,7 +53,7 @@ fun Verdict(result: ServerResult, checking: Boolean, big: Boolean, modifier: Mod
             if (ok) MaterialTheme.extended.success else if (result.waiting) MaterialTheme.extended.warning else MaterialTheme.colorScheme.error,
         )
         Column(Modifier.padding(start = Spacing.md)) {
-            Text(stringResource(if (checking) R.string.v_checking else result.titleRes()), style = if (big) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+            Text(stringResource(if (checking) R.string.v_checking else result.titleRes()), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
             if (!checking) Text(stringResource(result.why()), Modifier.padding(top = Spacing.xs), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
@@ -90,21 +64,21 @@ internal fun wrapHost(origin: String) = java.net.URI(origin).rawAuthority.replac
 
 /** The saved server on one card: "Conectado a <host>" (and the latest copy) or the plain reason it is not, with the one button that opens the address and password. */
 @Composable
-fun ServerRow(v: ServerView, big: Boolean, change: () -> Unit, modifier: Modifier = Modifier) {
+fun ServerRow(v: ServerView, change: () -> Unit, modifier: Modifier = Modifier) {
     val ok = v.verdict == ServerResult.Ok && !v.checking
     Surface(modifier.fillMaxWidth(), MaterialTheme.shapes.medium, MaterialTheme.colorScheme.surfaceVariant) {
         Column(Modifier.padding(Spacing.lg), verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
             if (ok) Row(verticalAlignment = Alignment.Top) {
-                Icon(Icons.Rounded.CheckCircle, null, Modifier.size(if (big) 48.dp else 28.dp), MaterialTheme.extended.success)
+                Icon(Icons.Rounded.CheckCircle, null, Modifier.size(28.dp), MaterialTheme.extended.success)
                 Column(Modifier.padding(start = Spacing.md)) {
-                    Text(stringResource(R.string.connected_to, wrapHost(v.origin)), style = if (big) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+                    Text(stringResource(R.string.connected_to, wrapHost(v.origin)), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
                     Text(
                         v.lastCopy?.let { agoText(it) }?.let { stringResource(R.string.last_copy, it) } ?: stringResource(R.string.last_copy_none),
                         Modifier.padding(top = Spacing.xs), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             } else {
-                Verdict(v.verdict, v.checking, big)
+                Verdict(v.verdict, v.checking)
                 Text(wrapHost(v.origin), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
             }
             OutlinedButton(change, Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.server_change)) }
@@ -144,8 +118,8 @@ fun ServerDialog(origin: String?, test: (String, String, (ServerResult) -> Unit)
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false))
                 OutlinedTextField(password, { password = it }, Modifier.fillMaxWidth(), singleLine = true, visualTransformation = PasswordVisualTransformation(), keyboardOptions = SECRET_KEYBOARD,
                     label = { Text(stringResource(R.string.server_password)) }, placeholder = if (origin != null) ({ Text(stringResource(R.string.server_password_kept)) }) else null)
-                result?.takeIf { it != ServerResult.Ok }?.let { Verdict(it, false, false, Modifier.padding(top = Spacing.xs)) }
-                if (testing) Verdict(ServerResult.Ok, true, false, Modifier.padding(top = Spacing.xs))
+                result?.takeIf { it != ServerResult.Ok }?.let { Verdict(it, false, Modifier.padding(top = Spacing.xs)) }
+                if (testing) Verdict(ServerResult.Ok, true, Modifier.padding(top = Spacing.xs))
             }
         },
         confirmButton = {
@@ -157,11 +131,3 @@ fun ServerDialog(origin: String?, test: (String, String, (ServerResult) -> Unit)
         dismissButton = { TextButton(close) { Text(stringResource(R.string.cancel)) } },
     )
 }
-
-@Composable
-fun DisconnectDialog(close: () -> Unit, go: () -> Unit) = AlertDialog(
-    onDismissRequest = close,
-    title = { Text(stringResource(R.string.disconnect_title)) }, text = { Text(stringResource(R.string.disconnect_body)) },
-    confirmButton = { TextButton({ go(); close() }) { Text(stringResource(R.string.server_disconnect)) } },
-    dismissButton = { TextButton(close) { Text(stringResource(R.string.cancel)) } },
-)

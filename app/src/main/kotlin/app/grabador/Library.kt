@@ -1,13 +1,7 @@
 package app.grabador
 
-import android.content.ContentResolver
-import android.content.ContentUris
-import android.content.ContentValues
-import android.content.Context
-import android.media.MediaCodec
-import android.media.MediaExtractor
-import android.media.MediaFormat
-import android.media.MediaMuxer
+import android.content.*
+import android.media.*
 import android.net.Uri
 import android.os.Bundle
 import android.provider.CallLog
@@ -241,4 +235,22 @@ object Library {
         )?.use { while (it.moveToNext()) out += CallRow(it.getLong(0), it.getInt(1), it.getString(2)) }
         return out
     }
+
+    /** Names the call log cached for the numbers it holds, by [numberKey] (READ_CALL_LOG, the permission recording already asks for); empty without it. */
+    fun contactNames(c: Context): Map<String, String> = runCatching {
+        val rows = mutableListOf<Pair<String?, String?>>()
+        c.contentResolver.query(
+            CallLog.Calls.CONTENT_URI, arrayOf(CallLog.Calls.NUMBER, CallLog.Calls.CACHED_NAME),
+            "${CallLog.Calls.CACHED_NAME} IS NOT NULL AND ${CallLog.Calls.CACHED_NAME} != ''", null, "${CallLog.Calls.DATE} DESC",
+        )?.use { while (it.moveToNext()) rows += it.getString(0) to it.getString(1) }
+        namesByNumber(rows)
+    }.getOrDefault(emptyMap())
+}
+
+/** The same phone in any format (+34 976…, 976…, 0034976…) has the same key: its last 9 digits. */
+fun numberKey(n: String) = n.filter { it in '0'..'9' }.takeLast(9)
+
+/** (number, name) rows, newest first, as number key -> name: a number keeps the name of its newest call. */
+fun namesByNumber(rows: List<Pair<String?, String?>>): Map<String, String> = buildMap {
+    for ((n, name) in rows) { val k = n?.let(::numberKey).orEmpty(); if (k.length >= 5 && !name.isNullOrBlank()) putIfAbsent(k, name.trim()) }
 }

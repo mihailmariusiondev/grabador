@@ -22,6 +22,7 @@ import app.grabador.ui.Server
 import app.grabador.ui.ServerKind
 import app.grabador.ui.Up
 import app.grabador.ui.skipTo
+import app.grabador.ui.speedText
 import app.grabador.ui.stampSeeks
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -64,6 +65,14 @@ class PlayerTest {
         rule.onNodeWithContentDescription("Pausa").performClick(); assertEquals(1, toggled)
         rule.onNodeWithContentDescription("Retroceder 10 segundos").performClick(); rule.onNodeWithContentDescription("Adelantar 10 segundos").performClick()
         assertEquals(listOf(-10_000L, 10_000L), skips)
+    }
+
+    @Test fun theSpeedButtonSaysTheSpeedAndAsksForTheNextOne() {
+        var asked = 0
+        rule.setContent { AppTheme(false) { PlayerBar(PlayerUi(true, 0, 60_000, 1.5f), 0, PlayerActions(speed = { asked++ })) } }
+        assertEquals(1, texts("1,5×"))
+        rule.onNodeWithContentDescription("Velocidad de reproducción 1,5×").performClick(); assertEquals(1, asked)
+        assertEquals(listOf("1×", "1,5×", "2×"), listOf(1f, 1.5f, 2f).map(::speedText))
     }
 
     @Test fun pausedShowsPlayAndDraggingTheBarSeeksWhenTheFingerLifts() {

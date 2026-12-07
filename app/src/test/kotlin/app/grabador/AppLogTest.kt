@@ -68,6 +68,7 @@ class AppLogTest {
     @Test fun theLogRotatesAndStaysUnderItsCap() {
         val line = "x".repeat(990)
         repeat(6_000) { diag(line) } // ~6 MB offered, 1 MB a file, three old ones kept
+        AppLog.flush(60) // the lines are appended by the log thread
         val names = dir.list()!!.sorted()
         assertEquals(listOf("grabador.1.log", "grabador.2.log", "grabador.3.log", "grabador.log"), names)
         assertTrue(AppLog.files(c).sumOf { it.length() } < 4_300_000)

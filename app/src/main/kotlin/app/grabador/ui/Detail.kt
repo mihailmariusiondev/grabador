@@ -1,55 +1,17 @@
 package app.grabador.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Notes
-import androidx.compose.material.icons.rounded.CloudDone
-import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.SettingsVoice
-import androidx.compose.material.icons.rounded.Storage
-import androidx.compose.material.icons.rounded.Timer
-import androidx.compose.material.icons.rounded.VolumeUp
-import androidx.compose.material.icons.rounded.Warning
-import androidx.compose.material.icons.rounded.Mic
-import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.Headphones
-import androidx.compose.material.icons.rounded.Hearing
-import androidx.compose.material.icons.rounded.MicOff
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -57,19 +19,12 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.LinkAnnotation
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.TextLinkStyles
-import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.*
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
+import app.grabador.*
 import app.grabador.R
-import app.grabador.SILENT_ALL
-import app.grabador.hallucination
-import app.grabador.whisper
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
@@ -96,7 +51,7 @@ fun DetailScreen(r: Item, text: String?, place: String?, player: PlayerUi, a: De
     val title = when {
         r.kind == "manual" -> stringResource(R.string.kind_manual)
         r.kind == null -> stringResource(R.string.unknown_rec)
-        else -> r.number?.let(::formatNumber) ?: stringResource(R.string.number_hidden)
+        else -> r.who ?: r.number?.let(::formatNumber) ?: stringResource(R.string.number_hidden)
     }
     var asking by rememberSaveable { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().background(cs.background).systemBarsPadding()) {
@@ -113,6 +68,7 @@ fun DetailScreen(r: Item, text: String?, place: String?, player: PlayerUi, a: De
                     Text(
                         listOfNotNull(
                             kind.takeIf { place != null && r.kind != "manual" },
+                            r.number?.takeIf { r.who != null }?.let(::formatNumber),
                             r.at.format(DateTimeFormatter.ofPattern("EEEE d MMM yyyy, HH:mm", ES)).replaceFirstChar { it.uppercase(ES) },
                             r.durationMs.takeIf { it > 0 }?.let(::mmss),
                         ).joinToString(" · "),
@@ -149,7 +105,7 @@ fun DetailScreen(r: Item, text: String?, place: String?, player: PlayerUi, a: De
                 val invented = remember(text, whisper) { if (whisper) hallucination(text) else null } // the player redraws this screen 5 times a second: not on every redraw
                 invented?.let { Note(Icons.Rounded.Warning, stringResource(R.string.whisper_halluc, it), cs.error) }
                 TextButton(a.redo, Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.redo)) }
-            } else {
+            } else if (r.tx != TxState.Done) { // Done with no text yet = the text is still being read
                 Surface(Modifier.fillMaxWidth(), MaterialTheme.shapes.medium, cs.surfaceVariant) {
                     Column(Modifier.padding(start = 16.dp, top = 12.dp, end = 8.dp, bottom = 4.dp)) {
                         TxTag(r.tx)
@@ -178,13 +134,7 @@ fun DetailScreen(r: Item, text: String?, place: String?, player: PlayerUi, a: De
     }
     if (asking) {
         val close = { asking = false }
-        if (canDelete(r.up, r.textUp, r.tx == TxState.Running, backup)) AlertDialog(
-            onDismissRequest = close,
-            title = { Text(stringResource(R.string.delete_title)) },
-            text = { Text(stringResource(if (backup) R.string.delete_body else R.string.delete_local_body)) },
-            confirmButton = { TextButton({ close(); a.delete() }) { Text(stringResource(R.string.delete_confirm), color = cs.error) } },
-            dismissButton = { TextButton(close) { Text(stringResource(R.string.cancel)) } },
-        ) else AlertDialog(
+        if (canDelete(r.up, r.textUp, r.tx == TxState.Running, backup)) ConfirmDialog(R.string.delete_title, if (backup) R.string.delete_body else R.string.delete_local_body, R.string.delete_confirm, close, danger = true, go = a.delete) else AlertDialog(
             onDismissRequest = close,
             title = { Text(stringResource(if (backup) R.string.delete_wait_title else R.string.delete_busy_title)) },
             text = { Text(stringResource(R.string.delete_wait_body)) },

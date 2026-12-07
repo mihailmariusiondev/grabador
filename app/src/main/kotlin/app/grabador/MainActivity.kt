@@ -1,31 +1,13 @@
 package app.grabador
 
 import android.Manifest
-import android.content.ComponentName
-import android.content.Context
-import android.content.Intent
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.SharedPreferences
-import android.media.MediaPlayer
-import android.os.Environment
-import android.os.StatFs
-import app.grabador.ui.DetailActions
-import app.grabador.ui.DetailScreen
-import app.grabador.ui.PlayerActions
-import app.grabador.ui.PlayerUi
-import app.grabador.ui.Playing
-import app.grabador.ui.skipTo
-import app.grabador.ui.TxState
-import app.grabador.ui.previewOf
-import app.grabador.ui.txState
+import android.app.Activity
+import android.content.*
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.Uri
-import android.os.Bundle
-import android.os.PowerManager
-import android.os.SystemClock
+import android.os.*
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -34,62 +16,27 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.LifecycleResumeEffect
-import app.grabador.ui.AppTheme
-import app.grabador.ui.Fix
-import app.grabador.ui.HomeActions
-import app.grabador.ui.HomeScreen
-import app.grabador.ui.HomeState
-import app.grabador.ui.Item
-import app.grabador.ui.Engines
-import app.grabador.ui.ImportDialog
-import app.grabador.ui.KeyRow
-import app.grabador.ui.Perm
-import app.grabador.ui.Perms
-import app.grabador.ui.ServerResult
-import app.grabador.ui.ServerView
-import app.grabador.ui.SetupActions
-import app.grabador.ui.SetupScreen
-import app.grabador.ui.SetupState
-import app.grabador.ui.SettingsActions
-import app.grabador.ui.SettingsScreen
-import app.grabador.ui.SettingsState
-import app.grabador.ui.Up
-import app.grabador.ui.callsFix
-import app.grabador.ui.needsSetup
-import app.grabador.ui.parseName
-import app.grabador.ui.pendingLines
-import app.grabador.ui.serverState
-import app.grabador.ui.verdict
+import app.grabador.ui.*
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneId
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.*
 
 class MainActivity : ComponentActivity() {
+    private val playback by viewModels<Playback>() // outlives a rotation: the sound keeps going
     /** A grabador://config link waiting for the person's answer; singleTop delivers a second one to [onNewIntent]. */
     private var link by mutableStateOf<Uri?>(null)
 
@@ -98,7 +45,7 @@ class MainActivity : ComponentActivity() {
         diag("ui opened restored=${savedInstanceState != null}")
         enableEdgeToEdge()
         if (savedInstanceState == null) take(intent) // a recreated activity (rotation) must not ask again
-        setContent { AppTheme(isSystemInDarkTheme()) { App(link) { link = null } } }
+        setContent { AppTheme(isSystemInDarkTheme()) { App(link, playback) { link = null } } }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -134,12 +81,13 @@ private fun Context.autostart() = try {
     startActivity(Intent().setComponent(ComponentName("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity")))
 } catch (_: Exception) { appSettings() }
 
-private fun Context.send(i: Intent) = try {
-    startActivity(i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+/** The share sheet for a [stream] (a content URI, read access granted to the app chosen) or a [text]. */
+private fun Context.share(mime: String, stream: Uri? = null, text: String? = null) = try {
+    startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType(mime).apply { stream?.let { putExtra(Intent.EXTRA_STREAM, it) }; text?.let { putExtra(Intent.EXTRA_TEXT, it) } }, null).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
 } catch (_: Exception) {}
 
 @Composable
-private fun App(link: Uri?, clearLink: () -> Unit) {
+private fun App(link: Uri?, playback: Playback, clearLink: () -> Unit) {
     val ctx = LocalContext.current
     val prefs = remember { Prefs(ctx) }
     var tick by remember { mutableIntStateOf(0) } // bumped on resume and after each change, re-reads everything
@@ -151,8 +99,6 @@ private fun App(link: Uri?, clearLink: () -> Unit) {
     var pasted by remember { mutableStateOf<SharedConfig?>(null) } // a configuration read from the clipboard, waiting for the person's answer; never saved across a restart
     var detail by rememberSaveable { mutableStateOf<String?>(null) } // name of the recording on screen
     var query by rememberSaveable { mutableStateOf("") }
-    val playback = remember { Playback(ctx) }
-    DisposableEffect(Unit) { onDispose { playback.release() } }
     val player by produceState(PlayerUi(), playback.current, playback.version) { // one read per action, and a read every 200 ms only while the sound runs
         while (playback.current != null) { value = playback.ui(); if (!value.playing) break; delay(200) }
     }
@@ -160,6 +106,7 @@ private fun App(link: Uri?, clearLink: () -> Unit) {
         toggle = { playback.current?.let { diag("ui play/pause ${tag(it)}"); playback.toggle() } },
         seek = { diag("ui seek ${it / 1000} s"); playback.seek(it) },
         skip = { diag("ui skip ${it / 1000} s"); playback.skip(it) },
+        speed = { diag("ui speed"); playback.cycleSpeed() },
     )
     var auto by remember { mutableStateOf(prefs.auto) }
     var bubble by remember { mutableStateOf(prefs.bubble) }
@@ -176,6 +123,7 @@ private fun App(link: Uri?, clearLink: () -> Unit) {
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
         diag("ui permission answer ${res.entries.joinToString { "${it.key.substringAfterLast('.')}=${it.value}" }}")
         tick++; GrabadorService.instance?.refresh(); diagState(ctx, "permission answer")
+        if (blocked(res) { (ctx as? Activity)?.shouldShowRequestPermissionRationale(it) == true }) ctx.appSettings() // Android will not ask again: the button leads to the app's settings instead of doing nothing
     }
 
     DisposableEffect(Unit) { // workers write backup and transcription states from the background: redraw when they change
@@ -201,7 +149,7 @@ private fun App(link: Uri?, clearLink: () -> Unit) {
         check = null // what was true before leaving is not known to still be
         GrabadorService.instance?.refresh()
         diagState(ctx, "screen resumed")
-        onPauseOrDispose { playback.pause() } // leaving the app or turning the screen off stops the sound
+        onPauseOrDispose { if ((ctx as? Activity)?.isChangingConfigurations != true) playback.pause() } // leaving the app or turning the screen off stops the sound; a rotation does not
     }
 
     BackHandler(settings) { settings = false }
@@ -296,15 +244,16 @@ private fun App(link: Uri?, clearLink: () -> Unit) {
 
     Box {
         if (shown != null) {
-            val text = remember(shown.name, tick, saved) { Tx.text(ctx, shown.name)?.let(::tidy) } // older texts have spaced stamps and tags
+            val text by produceState<String?>(null, shown.name, tick, saved) { value = withContext(Dispatchers.IO) { Tx.text(ctx, shown.name)?.let(::tidy) } } // older texts have spaced stamps and tags
             DetailScreen(
-                shown, text, place(shown.number), if (playback.current == shown.name) player else PlayerUi(),
+                shown, text, place(shown.number), if (playback.current == shown.name) player else PlayerUi(speed = playback.speed),
                 DetailActions(
                     back = { detail = null },
                     player = if (playback.current == shown.name) playerActions else PlayerActions( // not loaded yet: the bar loads it and plays from where it was pointed
                         toggle = { diag("ui play ${tag(shown.name)}"); playback.toggle(shown.name, shown.uri!!) },
                         seek = { diag("ui seek ${it / 1000} s ${tag(shown.name)}"); playback.jump(shown.name, shown.uri!!, it) },
                         skip = { diag("ui skip ${it / 1000} s ${tag(shown.name)}"); playback.jump(shown.name, shown.uri!!, skipTo(0, it, shown.durationMs)) },
+                        speed = { diag("ui speed"); playback.cycleSpeed() },
                     ),
                     jump = { diag("ui jump to ${it / 1000} s ${tag(shown.name)}"); playback.jump(shown.name, shown.uri!!, it) },
                     copy = {
@@ -312,16 +261,17 @@ private fun App(link: Uri?, clearLink: () -> Unit) {
                         ctx.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(shown.name, text))
                         scope.launch { host.showSnackbar(ctx.getString(R.string.copied)) }
                     },
-                    shareAudio = { diag("ui share audio ${tag(shown.name)}"); ctx.send(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("audio/mp4").putExtra(Intent.EXTRA_STREAM, shown.uri), null)) },
-                    shareText = { diag("ui share text ${tag(shown.name)}"); ctx.send(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), null)) },
+                    shareAudio = { diag("ui share audio ${tag(shown.name)}"); ctx.share("audio/mp4", stream = shown.uri) },
+                    shareText = { diag("ui share text ${tag(shown.name)}"); ctx.share("text/plain", text = text) },
                     retry = { diag("ui retry transcription ${tag(shown.name)}"); Tx.now(ctx) },
                     redo = { diag("ui redo transcription ${tag(shown.name)}"); Tx.redo(ctx, shown.name); scope.launch { host.showSnackbar(ctx.getString(R.string.redo_started)) } },
                     delete = {
                         diag("ui delete ${tag(shown.name)}")
                         if (playback.current == shown.name) playback.release()
                         scope.launch {
-                            if (withContext(Dispatchers.IO) { Library.delete(ctx, shown.uri!!, shown.name) }) { detail = null; tick++ }
-                            else if (Library.deletable(ctx, shown.name)) { deleting = shown.name; consent.launch(IntentSenderRequest.Builder(Library.deleteRequest(ctx, shown.uri!!)).build()) } // another install's row
+                            val (gone, another) = withContext(Dispatchers.IO) { Library.delete(ctx, shown.uri!!, shown.name).let { it to (!it && Library.deletable(ctx, shown.name)) } }
+                            if (gone) { detail = null; tick++ }
+                            else if (another) { deleting = shown.name; consent.launch(IntentSenderRequest.Builder(Library.deleteRequest(ctx, shown.uri!!)).build()) } // another install's row
                             else host.showSnackbar(ctx.getString(R.string.delete_failed))
                         }
                     },
@@ -366,13 +316,13 @@ private fun App(link: Uri?, clearLink: () -> Unit) {
                 shareConfig = {
                     val shared = SharedConfig(prefs.backup, prefs.geminiKeys, prefs.cfKeys)
                     diag("ui share configuration $shared")
-                    ctx.send(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, ctx.getString(R.string.cfg_share_text, ConfigLink.encode(shared))), null))
+                    ctx.share("text/plain", text = ctx.getString(R.string.cfg_share_text, ConfigLink.encode(shared)))
                 },
                 shareLog = {
                     diag("ui share log")
                     scope.launch {
                         val uri = withContext(Dispatchers.IO) { runCatching { FileProvider.getUriForFile(ctx, "${ctx.packageName}.logs", AppLog.combined(ctx)) }.onFailure { diag("log share failed", it) }.getOrNull() }
-                        uri?.let { ctx.send(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_STREAM, it).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), null)) }
+                        uri?.let { ctx.share("text/plain", stream = it) }
                     }
                 },
             ),
@@ -404,7 +354,7 @@ private fun App(link: Uri?, clearLink: () -> Unit) {
                 play = { r -> diag("ui play ${tag(r.name)}"); r.uri?.let { playback.toggle(r.name, it) } },
                 player = playerActions,
                 closePlayer = { diag("ui player closed"); playback.release() },
-                share = { diag("ui share audio ${tag(it.name)}"); ctx.send(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("audio/mp4").putExtra(Intent.EXTRA_STREAM, it.uri), null)) },
+                share = { diag("ui share audio ${tag(it.name)}"); ctx.share("audio/mp4", stream = it.uri) },
                 retry = { diag("ui retry upload"); Sync.kick(ctx) },
                 retryTx = { diag("ui retry transcription"); Tx.now(ctx) },
                 open = { diag("ui open ${tag(it.name)}"); detail = it.name },
@@ -426,6 +376,9 @@ private fun App(link: Uri?, clearLink: () -> Unit) {
         SnackbarHost(host, Modifier.align(Alignment.BottomCenter).systemBarsPadding())
     }
 }
+
+/** True when one of the answers is a "no" Android will not ask about again: it was refused and [rationale] (the system's "show an explanation") is off, which is also what it says before the first ask, but that one is never an answer. */
+internal fun blocked(answers: Map<String, Boolean>, rationale: (String) -> Boolean) = answers.any { !it.value && !rationale(it.key) }
 
 /** Stores a pasted key under its provider, recognised from the format ([classifyKey]); anything else is ignored (the dialog does not let it through). */
 internal fun addKey(prefs: Prefs, text: String) {
@@ -451,6 +404,7 @@ private fun loadItems(ctx: Context, uploads: Uploads, url: String): List<Item> {
     val tx = TxStates(ctx)
     val facts = Facts(ctx)
     val txInfos = TxInfos(ctx)
+    val names = Library.contactNames(ctx)
     fun up(st: String?) = upState(st, url)
     val recs = Library.list(ctx, 100_000).mapIndexed { i, r ->
         val p = parseName(r.name, r.added)
@@ -464,7 +418,7 @@ private fun loadItems(ctx: Context, uploads: Uploads, url: String): List<Item> {
             since = r.added * 1000, textSince = if (text.isFile) text.lastModified() else 0,
             preview = if (i < PREVIEWS && text.isFile) text.bufferedReader().use { f -> CharArray(1000).let { b -> f.read(b).takeIf { it > 0 }?.let { n -> previewOf(String(b, 0, n)) } } } else null,
             sizeBytes = r.size, fact = facts[r.key], txInfo = txInfos[r.key],
-            upAt = confirmedAt(uploads[r.key], url), upSha = confirmed(uploads[r.key], url),
+            upAt = confirmedAt(uploads[r.key], url), upSha = confirmed(uploads[r.key], url), who = p.number?.let { names[numberKey(it)] },
         )
     }
     val failed = marks[Marks.FAILED].mapNotNull { f ->
@@ -482,51 +436,4 @@ internal fun upState(st: String?, url: String): Up = when {
     st.startsWith("conflict:") -> Up.Conflict
     st.startsWith("err:") -> Up.Failed(st.removePrefix("err:"))
     else -> Up.Pending // a receipt from another receiver or from before 0.6: uploaded again to this one
-}
-
-/**
- * The app's one player: a platform MediaPlayer for the recording [current] (by name), created on first Play, released when another recording is played, the bar is closed or the app goes away
- * (https://developer.android.com/reference/android/media/MediaPlayer: "You must call release() once you have finished"). [version] changes on every action so the screen re-reads [ui].
- */
-private class Playback(private val ctx: Context) {
-    private var mp: MediaPlayer? = null
-    var current by mutableStateOf<String?>(null)
-        private set
-    var version by mutableIntStateOf(0)
-        private set
-
-    /** Where the player is; a player in the Error state throws, and the screen polls this on the main thread. */
-    fun ui() = runCatching { mp?.let { PlayerUi(it.isPlaying, it.currentPosition.toLong(), it.duration.toLong()) } }.getOrNull() ?: PlayerUi()
-
-    /** Play or pause the loaded recording. */
-    fun toggle() { mp?.let { if (it.isPlaying) it.pause() else it.start() }; version++ }
-
-    /** Play or pause [name]; another recording replaces the one loaded. */
-    fun toggle(name: String, uri: Uri) { if (load(name, uri)) toggle() }
-
-    /** Play [name] from [ms] (a tap on a stamp of its text). */
-    fun jump(name: String, uri: Uri, ms: Long) {
-        if (!load(name, uri)) return
-        mp?.let { it.seekTo(ms.toInt()); if (!it.isPlaying) it.start() }
-        version++
-    }
-
-    fun seek(ms: Long) { mp?.seekTo(ms.toInt()); version++ }
-
-    fun skip(deltaMs: Long) { mp?.let { it.seekTo(skipTo(it.currentPosition.toLong(), deltaMs, it.duration.toLong()).toInt()) }; version++ }
-
-    fun pause() { mp?.takeIf { it.isPlaying }?.pause(); version++ }
-
-    fun release() { mp?.release(); mp = null; current = null; version++ }
-
-    /** [name] is the loaded recording (loading it when it is not); false when Android could not open it. */
-    private fun load(name: String, uri: Uri): Boolean {
-        if (current == name && mp != null) return true
-        release()
-        val p = runCatching { MediaPlayer.create(ctx, uri) }.onFailure { diag("player cannot open ${tag(name)}", it) }.getOrNull() ?: return false.also { diag("player cannot open ${tag(name)}") }
-        p.setOnCompletionListener { version++ }
-        p.setOnErrorListener { _, what, extra -> diag("player error $what/$extra ${tag(name)}"); release(); true }
-        mp = p; current = name
-        return true
-    }
 }

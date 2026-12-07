@@ -1,26 +1,10 @@
 package app.grabador.ui
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Forward10
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Replay10
-import androidx.compose.material3.FilledIconButton
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -28,14 +12,18 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import app.grabador.R
+import java.util.Locale
 
 /** The in-app player as the screen sees it; MainActivity owns the MediaPlayer. */
-data class PlayerUi(val playing: Boolean = false, val positionMs: Long = 0, val durationMs: Long = 0)
+data class PlayerUi(val playing: Boolean = false, val positionMs: Long = 0, val durationMs: Long = 0, val speed: Float = 1f)
 
-/** What the player bar can ask for: pause/resume, a position, or a jump of [SKIP_MS] either way (negative = back). */
-class PlayerActions(val toggle: () -> Unit = {}, val seek: (Long) -> Unit = {}, val skip: (Long) -> Unit = {})
+/** What the player bar can ask for: pause/resume, a position, a jump of [SKIP_MS] either way (negative = back) or the next playback speed (1x, 1.5x, 2x). */
+class PlayerActions(val toggle: () -> Unit = {}, val seek: (Long) -> Unit = {}, val skip: (Long) -> Unit = {}, val speed: () -> Unit = {})
 
 const val SKIP_MS = 10_000L
+
+/** "1×", "1,5×", "2×": the speed on the button. */
+fun speedText(s: Float) = (if (s % 1f == 0f) s.toInt().toString() else "%.1f".format(Locale.forLanguageTag("es-ES"), s)) + "×"
 
 /**
  * The one player, in the list and in the detail: a bar to drag (the sound follows when the finger lifts, so the bar does not fight the position updates), the time as "now / total",
@@ -54,12 +42,16 @@ fun PlayerBar(p: PlayerUi, fallbackMs: Long, a: PlayerActions, modifier: Modifie
             enabled = total > 0, modifier = Modifier.semantics { contentDescription = bar },
         )
         Text("${mmss((fraction * total).toLong())} / ${mmss(total)}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-            IconButton({ a.skip(-SKIP_MS) }) { Icon(Icons.Rounded.Replay10, stringResource(R.string.skip_back), Modifier.size(32.dp)) }
-            FilledIconButton(a.toggle, Modifier.size(56.dp)) {
-                Icon(if (p.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, stringResource(if (p.playing) R.string.pause else R.string.play), Modifier.size(32.dp))
+        Box(Modifier.fillMaxWidth()) {
+            Row(Modifier.align(Alignment.Center), verticalAlignment = Alignment.CenterVertically) {
+                IconButton({ a.skip(-SKIP_MS) }) { Icon(Icons.Rounded.Replay10, stringResource(R.string.skip_back), Modifier.size(32.dp)) }
+                FilledIconButton(a.toggle, Modifier.size(56.dp)) {
+                    Icon(if (p.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, stringResource(if (p.playing) R.string.pause else R.string.play), Modifier.size(32.dp))
+                }
+                IconButton({ a.skip(SKIP_MS) }) { Icon(Icons.Rounded.Forward10, stringResource(R.string.skip_forward), Modifier.size(32.dp)) }
             }
-            IconButton({ a.skip(SKIP_MS) }) { Icon(Icons.Rounded.Forward10, stringResource(R.string.skip_forward), Modifier.size(32.dp)) }
+            val speed = stringResource(R.string.player_speed, speedText(p.speed))
+            TextButton(a.speed, Modifier.align(Alignment.CenterEnd).heightIn(min = 48.dp).semantics { contentDescription = speed }) { Text(speedText(p.speed), style = MaterialTheme.typography.titleSmall) }
         }
     }
 }

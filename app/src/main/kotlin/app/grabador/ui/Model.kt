@@ -1,15 +1,16 @@
 package app.grabador.ui
 
 import android.net.Uri
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.ui.graphics.vector.ImageVector
+import app.grabador.*
+import app.grabador.R
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.util.Locale
 import kotlin.math.roundToInt
-import app.grabador.Fact
-import app.grabador.R
-import app.grabador.spoken
-import app.grabador.TxInfo
 
 /** Upload state of one recording, as Sync.kt stores it. */
 sealed interface Up {
@@ -78,6 +79,8 @@ data class Item(
     val upSha: String? = null,
     /** Why an attempt recorded nothing (mic | rec | fgs), null for recordings and for attempts of 1.4 and before. */
     val failWhy: String? = null,
+    /** The contact's name the call log knows for [number]; the row and the detail show it in place of the number. */
+    val who: String? = null,
 )
 
 /** Label of a recording kind (also the description of its icon); a name the app did not write has kind null. */
@@ -186,7 +189,19 @@ class Perms(
     val callLog: Boolean, val storage: Boolean, val notifications: Boolean, val battery: Boolean,
 )
 
-enum class Perm { Accessibility, Mic, Phone, CallLog, Storage, Notifications, Battery }
+/** What the person is asked for, in plain words: the icon, the name and one sentence of why. The first three are what recording needs ([required]), the rest make it nicer. */
+enum class Perm(val icon: ImageVector, val title: Int, val why: Int) {
+    Accessibility(Icons.Rounded.Accessibility, R.string.p_accessibility, R.string.p_accessibility_why),
+    Mic(Icons.Rounded.Mic, R.string.p_mic, R.string.p_mic_why),
+    Phone(Icons.Rounded.PhoneAndroid, R.string.p_phone, R.string.p_phone_why),
+    CallLog(Icons.Rounded.History, R.string.p_calllog, R.string.p_calllog_why),
+    Storage(Icons.Rounded.FolderOpen, R.string.p_storage, R.string.p_storage_why),
+    Notifications(Icons.Rounded.Notifications, R.string.p_notif, R.string.p_notif_why),
+    Battery(Icons.Rounded.BatteryChargingFull, R.string.p_battery, R.string.p_battery_why);
+
+    val required get() = ordinal < 3
+    val button get() = if (this == Accessibility) R.string.fix_accessibility_btn else R.string.allow
+}
 
 fun Perms.has(p: Perm) = when (p) {
     Perm.Accessibility -> accessibility; Perm.Mic -> mic; Perm.Phone -> phone; Perm.CallLog -> callLog
