@@ -63,8 +63,8 @@ fun DetailScreen(r: Item, text: String?, place: String?, player: PlayerUi, a: De
                         listOfNotNull(
                             kind.takeIf { place != null && r.kind != "manual" },
                             r.number?.takeIf { r.who != null }?.let(::formatNumber),
-                            r.at.format(DateTimeFormatter.ofPattern("EEEE d MMM yyyy, HH:mm", ES)).replaceFirstChar { it.uppercase(ES) },
-                            r.durationMs.takeIf { it > 0 }?.let(::mmss),
+                            r.at.format(DateTimeFormatter.ofPattern("EEEE d MMM yyyy", ES)).replaceFirstChar { it.uppercase(ES) } + ", " + timeSpan(r.at, r.durationMs),
+                            r.durationMs.takeIf { it > 0 }?.let(::lasted),
                         ).joinToString(" · "),
                         style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant,
                     )

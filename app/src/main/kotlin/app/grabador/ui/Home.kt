@@ -324,16 +324,22 @@ private fun RecRow(r: Item, online: Boolean, hasServer: Boolean, on: Boolean, a:
     val kind = stringResource(kindRes(r.kind))
     val title = itemTitle(r, failed)
     // the direction is the icon (described to TalkBack); the word stays only where the icon is generic
-    val meta = listOfNotNull(
-        r.number?.takeIf { r.who != null }?.let(::formatNumber), "%02d:%02d".format(r.at.hour, r.at.minute), r.durationMs.takeIf { it > 0 }?.let(::mmss), kind.takeIf { r.kind == "llamada" && !failed },
-    ).joinToString(" · ")
+    val time = listOfNotNull(r.at.takeIf { r.snippet != null }?.format(DateTimeFormatter.ofPattern("d MMM", ES)), timeSpan(r.at, r.durationMs)).joinToString(" · ")
+    val meta = listOfNotNull(r.number?.takeIf { r.who != null }?.let(::formatNumber), kind.takeIf { r.kind == "llamada" && !failed }).joinToString(" · ")
     Row(Modifier.fillMaxWidth().clickable(enabled = !failed) { a.open(r) }.padding(start = Spacing.lg, end = Spacing.xs, top = Spacing.md, bottom = Spacing.md)) {
         Box(Modifier.padding(top = Spacing.xs)) { KindBadge(r.kind, failed) }
         // read as one item by TalkBack, except when it holds the Reintentar button
         Column(Modifier.weight(1f).padding(start = Spacing.md).semantics(mergeDescendants = r.up !is Up.Failed || failed) {}) {
             Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(if (r.snippet != null) "${r.at.format(DateTimeFormatter.ofPattern("d MMM", ES))} · $meta" else meta, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                val small = MaterialTheme.typography.bodySmall
+                Icon(Icons.Rounded.AccessTime, null, Modifier.size(14.dp).padding(end = 2.dp), cs.onSurfaceVariant)
+                Text(time, style = small, color = cs.onSurfaceVariant, maxLines = 1, softWrap = false)
+                if (r.durationMs > 0) {
+                    Icon(Icons.Rounded.Timer, null, Modifier.padding(start = Spacing.sm).size(14.dp), cs.onSurfaceVariant)
+                    Text(" " + lasted(r.durationMs), style = small, color = cs.onSurfaceVariant, maxLines = 1, softWrap = false)
+                }
+                if (meta.isNotEmpty()) Text(" · $meta", Modifier.weight(1f, fill = false), style = small, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (!failed) Marks(r, online, hasServer)
             }
             val words = r.snippet?.let { highlighted(it) } ?: r.preview?.let { AnnotatedString(it) }
@@ -362,7 +368,7 @@ private fun Marks(r: Item, online: Boolean, hasServer: Boolean) {
     Row(Modifier.padding(start = Spacing.sm), horizontalArrangement = Arrangement.spacedBy(Spacing.sm), verticalAlignment = Alignment.CenterVertically) {
         if (hasServer) when (r.up) {
             Up.Done -> Mark(Icons.Rounded.CloudDone, R.string.u_done, MaterialTheme.extended.success)
-            Up.Pending -> if (online) Mark(Icons.Rounded.Schedule, R.string.u_pending, cs.onSurfaceVariant) else Mark(Icons.Rounded.CloudOff, R.string.u_offline, MaterialTheme.extended.warning)
+            Up.Pending -> if (online) Mark(Icons.Rounded.CloudUpload, R.string.u_pending, cs.onSurfaceVariant) else Mark(Icons.Rounded.CloudOff, R.string.u_offline, MaterialTheme.extended.warning)
             else -> {}
         }
         if (r.bluetooth) Mark(Icons.Rounded.Headphones, R.string.bluetooth, cs.onSurfaceVariant)

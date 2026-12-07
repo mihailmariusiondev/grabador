@@ -23,7 +23,12 @@ const val SOURCE_NAME = "VOICE_RECOGNITION"
  */
 class Recorder(context: Context, val file: File, private val am: AudioManager, input: AudioDeviceInfo? = null) {
     private companion object {
-        const val RATE = 44100
+        // A call carries at most 16 kHz audio and Gemini hears 16 kbps (https://ai.google.dev/gemini-api/docs/audio.md.txt): measured 07/12/2026 on a 32-min call,
+        // 16 kHz at 24 kbps changed the transcript less than two models do on the same audio and uploads 3.5x less than 44.1 kHz at 64 kbps.
+        const val RATE = 16000
+        /** The one rate Android guarantees on every device: used when [RATE] is refused. */
+        const val SAFE_RATE = 44100
+        const val BIT_RATE = 24000
         const val MIME = MediaFormat.MIMETYPE_AUDIO_AAC
     }
 
@@ -34,6 +39,7 @@ class Recorder(context: Context, val file: File, private val am: AudioManager, i
         private set
     private val out: FileOutputStream
     private val rec: AudioRecord
+    private var rate = RATE
     private val codec: MediaCodec
     private val thread = Thread(::loop, "grabador-rec")
     val alive get() = thread.isAlive
@@ -66,15 +72,17 @@ class Recorder(context: Context, val file: File, private val am: AudioManager, i
         var r: AudioRecord? = null
         var c: MediaCodec? = null
         try {
-            val min = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-            r = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(min, 16384))
+            fun open(hz: Int) = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, hz, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
+                maxOf(AudioRecord.getMinBufferSize(hz, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT), 16384))
+            r = runCatching { open(rate) }.getOrNull()?.takeIf { it.state == AudioRecord.STATE_INITIALIZED || run { it.release(); false } } // a refused rate may throw or stay uninitialized
+                ?: open(SAFE_RATE).also { rate = SAFE_RATE }
             check(r.state == AudioRecord.STATE_INITIALIZED) { "AudioRecord not initialized" }
             input?.let { r.setPreferredDevice(it) } // false = the system keeps its own choice; routedType says what really happened
             c = MediaCodec.createEncoderByType(MIME)
             c.configure(
-                MediaFormat.createAudioFormat(MIME, RATE, 1).apply {
+                MediaFormat.createAudioFormat(MIME, rate, 1).apply {
                     setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
-                    setInteger(MediaFormat.KEY_BIT_RATE, 64000)
+                    setInteger(MediaFormat.KEY_BIT_RATE, BIT_RATE)
                     setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16384)
                 },
                 null, null, MediaCodec.CONFIGURE_FLAG_ENCODE,
@@ -138,11 +146,11 @@ class Recorder(context: Context, val file: File, private val am: AudioManager, i
                                 peakMax = maxOf(peakMax, p)
                                 level = sqrt(p / 32768f)
                                 codec.getInputBuffer(i)!!.put(pcm, 0, n)
-                                codec.queueInputBuffer(i, 0, n, samples * 1_000_000 / RATE, 0)
+                                codec.queueInputBuffer(i, 0, n, samples * 1_000_000 / rate, 0)
                                 samples += n / 2
                             } else {
                                 if (running) { broken = true; diag("recorder read ended with $n") } // not a stop: route change, mic lost
-                                codec.queueInputBuffer(i, 0, 0, samples * 1_000_000 / RATE, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                codec.queueInputBuffer(i, 0, 0, samples * 1_000_000 / rate, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                                 eosSent = true
                             }
                         }
@@ -153,7 +161,7 @@ class Recorder(context: Context, val file: File, private val am: AudioManager, i
                         if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0 && info.size > 0) {
                             val buf = codec.getOutputBuffer(o)!!.apply { position(info.offset); limit(info.offset + info.size) }
                             val frame = ByteArray(info.size).also { buf.get(it) }
-                            out.write(adtsHeader(frame.size, RATE, 1) + frame) // one write per frame: a full disk leaves whole frames behind
+                            out.write(adtsHeader(frame.size, rate, 1) + frame) // one write per frame: a full disk leaves whole frames behind
                         }
                         codec.releaseOutputBuffer(o, false)
                         if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) done = true

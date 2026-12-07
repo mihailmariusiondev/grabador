@@ -6,6 +6,8 @@ import app.grabador.ui.Up
 import app.grabador.ui.callsFix
 import app.grabador.ui.formatNumber
 import app.grabador.ui.kindRes
+import app.grabador.ui.lasted
+import app.grabador.ui.timeSpan
 import app.grabador.ui.parseName
 import app.grabador.ui.previewOf
 import app.grabador.ui.serverState
@@ -15,6 +17,12 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class ModelTest {
+    @Test fun startEndAndLengthInWords() {
+        val at = java.time.LocalDateTime.of(2026, 12, 7, 12, 7, 50)
+        assertEquals("12:07–12:40", timeSpan(at, 1_944_439)); assertEquals("12:07", timeSpan(at, 0)); assertEquals("23:59–00:01", timeSpan(at.withHour(23).withMinute(59), 120_000))
+        assertEquals("45 s", lasted(45_900)); assertEquals("32 min", lasted(1_944_439)); assertEquals("1 h 5 min", lasted(3_900_000))
+    }
+
     @Test fun previewFoldsWhitespaceAndCuts() {
         assertEquals("Hola, buenas tardes. Vale.", previewOf("  Hola, buenas\n tardes.\n\n\tVale.  "))
         assertNull(previewOf(" \n\t ")) // a transcript with no words has no preview

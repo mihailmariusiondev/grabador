@@ -177,6 +177,12 @@ fun parseName(n: String, addedSec: Long): Parsed {
 
 fun mmss(ms: Long) = "%d:%02d".format(ms / 60000, ms / 1000 % 60)
 
+/** When a recording started and ended, `12:07–12:40` (only the start when its length is unknown). */
+fun timeSpan(at: LocalDateTime, ms: Long) = "%02d:%02d".format(at.hour, at.minute) + if (ms > 0) at.plusNanos(ms * 1_000_000).let { "–%02d:%02d".format(it.hour, it.minute) } else ""
+
+/** How long it lasted in words, `45 s`, `32 min`, `1 h 5 min`: `32:24` beside a clock time reads as another clock time. */
+fun lasted(ms: Long) = (ms / 1000).let { s -> when { s < 60 -> "$s s"; s < 3600 -> "${s / 60} min"; else -> "${s / 3600} h ${s / 60 % 60} min" } }
+
 /** Spanish mobiles read as +34 612 345 678; any other number is shown as stored. */
 fun formatNumber(n: String) =
     if (n.length == 12 && n.startsWith("+34")) "${n.take(3)} ${n.substring(3, 6)} ${n.substring(6, 9)} ${n.substring(9)}" else n

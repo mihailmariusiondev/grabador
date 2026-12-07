@@ -185,6 +185,14 @@ class GeminiTest {
 
     // --- Gemini failing: wait, keep what is done, Whisper only after a day or when Gemini is out ---
 
+    @Test fun bareStampsAtLineStartCountAsStamps() {
+        val body = """{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"00:00 - Hola\n- Sí\n09:41 Adiós, a las 12:30 te llamo"}]}}]}"""
+        val r = parseGemini(body)
+        assertEquals("[00:00] - Hola\n- Sí\n[09:41] Adiós, a las 12:30 te llamo", r.text) // a clock time inside a sentence is not a stamp
+        assertNull(geminiProblem(r.text, r.finish, 600.0))
+        assertEquals("[00:00] Hola\n12:30 te llamo", parseGemini(body.replace("00:00 - Hola\\n- Sí\\n09:41 Adiós, a las ", "[00:00] Hola\\n")).text) // brackets used: a time at a line start is speech
+    }
+
     @Test fun aBurstOf503DoesNotProduceWhisperTextAndTheDonePiecesAreNotAskedAgain() {
         var down = true
         val api = fake { r -> if (!isGemini(r)) cfOk("texto de cloudflare") else if (r.marker == 0 || !down) reply(if (r.marker == 2) lines(0, 238) else lines(0, 598)) else busy() }
@@ -389,8 +397,8 @@ class GeminiTest {
         val e = failure { recording(whisper(api, gem(api, ledger(), keys = listOf("k1", "k2", "k3"))), 1) }!!
         assertEquals(TxFail.BUSY, e.kind)
         val keys = seen.map(tokenOf)
-        assertEquals(6, keys.size) // the audio went up 6 times (three turns of two keys), not 9
-        assertTrue(keys.chunked(2).all { it.toSet().size == 2 }) // two different keys in each turn; the one asked last waits its turn at the front next time
+        assertEquals(2, keys.size) // two keys, then the model rests for every key and piece: the audio is not uploaded again into a busy model (this test waits out no rest)
+        assertEquals(2, keys.toSet().size)
     }
 
     @Test fun aBusyTopModelIsAskedOnTwoKeysThenTheNextModelTakesOver() {

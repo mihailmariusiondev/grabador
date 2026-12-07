@@ -12,7 +12,7 @@ import org.json.JSONObject
 // Docs: audio input and supported MIME types (audio/aac) https://ai.google.dev/gemini-api/docs/audio.md.txt, request and response shape
 // (contents[].parts[].inlineData{mimeType,data}, generationConfig, candidates[].finishReason) https://ai.google.dev/api/generate-content.md.txt,
 // retry on 429/503 with backoff and jitter https://ai.google.dev/gemini-api/docs/troubleshooting.md.txt, limits per project and RPD reset at
-// midnight Pacific https://ai.google.dev/gemini-api/docs/rate-limits.md.txt. Inline requests may be 20 MB at most: 10 min of recorded AAC is ~5 MB.
+// midnight Pacific https://ai.google.dev/gemini-api/docs/rate-limits.md.txt. Inline requests may be 20 MB at most: 10 min of recorded AAC is ~1.8 MB (16 kHz, 24 kbps).
 // Measured 02/12/2026 (free tier, gemini-3.5-flash-lite, temperature 0): a quiet speakerphone call that both Whisper engines turned into
 // "subscribe to the channel" came out as the exact dialogue; whole 74-min files get fabricated after ~15 min, 10-min pieces were complete (88 % word
 // agreement with Workers AI, evenly through the call).
@@ -78,13 +78,17 @@ fun spoken(text: String) = withoutStamps(NON_SPEECH.replace(text, ""))
 /** The text as it is stored and shown: stamps as [mm:ss], no non-speech tags, no line left with nothing but stamps. Words are never touched. */
 fun tidy(text: String) = shiftStamps(NON_SPEECH.replace(text, ""), 0.0).lines().map { it.replace(Regex("[ \\t]{2,}"), " ").trim() }.filter { withoutStamps(it).isNotBlank() }.joinToString("\n")
 
+/** A stamp without brackets at the start of a line (`00:05 Hola`), as gemini-3.6-flash writes them (07/12/2026): read as `[00:05]`, else a good answer fails «no stamps». */
+private val BARE_STAMP = Regex("(?m)^[ \\t]*((?:\\d{1,2}:)?\\d{1,3}:[0-5]\\d)(?=[ \\t]|$)")
+
 /** The model's text and its finishReason; a blocked or malformed answer is ("", null). */
 class GeminiReply(val text: String, val finish: String?)
 
 fun parseGemini(body: String): GeminiReply = runCatching {
     val c = JSONObject(body).getJSONArray("candidates").getJSONObject(0)
     val parts = c.optJSONObject("content")?.optJSONArray("parts")
-    GeminiReply((0 until (parts?.length() ?: 0)).map { parts!!.getJSONObject(it) }.filter { !it.optBoolean("thought") }.joinToString("") { it.optString("text") }, c.optString("finishReason").ifEmpty { null })
+    val text = (0 until (parts?.length() ?: 0)).map { parts!!.getJSONObject(it) }.filter { !it.optBoolean("thought") }.joinToString("") { it.optString("text") }
+    GeminiReply(if (STAMP.containsMatchIn(text)) text else BARE_STAMP.replace(text, "[$1]"), c.optString("finishReason").ifEmpty { null })
 }.getOrDefault(GeminiReply("", null))
 
 /**
@@ -119,6 +123,8 @@ sealed interface Gem {
 
 /** Keys asked on one model after it answered 5xx, in one turn, before it counts as busy for every key. */
 private const val MAX_5XX_KEYS = 2
+/** How long a model that answered 5xx to [MAX_5XX_KEYS] keys is left alone by every piece. */
+private const val BUSY_REST_MS = 60_000L
 /** A cooldown longer than this is a daily quota, not a minute's: [Gem.Out]. shortcut: a retryDelay over 30 min would read as daily, Gemini has none that long. */
 private const val DAILY_FROM_MS = 30 * 60_000L
 /** Gemini's next day (quota reset at midnight Pacific) plus 5 minutes of margin. */
@@ -200,7 +206,8 @@ class Gemini(keys: List<String>, private val ledger: Ledger, private val languag
                     code == 404 -> { ledger.cool(k, model, nextPacificMidnightMs(System.currentTimeMillis())); onProblem("HTTP 404 $model") } // no such model for this key: the next one, and again tomorrow
                     code >= 500 -> { // 503 "high demand": the next key is asked at once (it answered in 12 s in a real log), the model order unchanged; every pair tried once: next wait
                         busy += k to model; why = "HTTP $code"; onProblem("HTTP $code ${body.take(200)}")
-                        if (fives.merge(model, 1, Int::plus)!! >= MAX_5XX_KEYS) ks.forEach { busy += it to model } // a 503 is the model's: after two keys it is busy for all of them, and each audio sent costs an upload
+                        // a 503 is the model's: after two keys it rests a minute for every key and every piece (the other pieces run in parallel), since each try uploads the audio again
+                        if (fives.merge(model, 1, Int::plus)!! >= MAX_5XX_KEYS) ks.forEach { busy += it to model; ledger.cool(it, model, maxOf(ledger.coolUntil(it, model), System.currentTimeMillis() + BUSY_REST_MS)) }
                         if (++limited >= ks.size * models.size) break@turn
                     }
                     else -> { why = "HTTP $code"; onProblem("HTTP $code ${body.take(200)}"); break@turn }
