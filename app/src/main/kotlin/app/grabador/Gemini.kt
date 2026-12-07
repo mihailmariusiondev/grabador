@@ -123,8 +123,8 @@ sealed interface Gem {
 
 /** Keys asked on one model after it answered 5xx, in one turn, before it counts as busy for every key. */
 private const val MAX_5XX_KEYS = 2
-/** How long a model that answered 5xx to [MAX_5XX_KEYS] keys is left alone by every piece. */
-private const val BUSY_REST_MS = 60_000L
+/** How long a model that answered 5xx to [MAX_5XX_KEYS] keys is left alone by every piece and call: on 07/12/2026 Google's 503 storms lasted hours, and each 503 took up to 96 s to arrive. */
+private const val BUSY_REST_MS = 10 * 60_000L
 /** A cooldown longer than this is a daily quota, not a minute's: [Gem.Out]. shortcut: a retryDelay over 30 min would read as daily, Gemini has none that long. */
 private const val DAILY_FROM_MS = 30 * 60_000L
 /** Gemini's next day (quota reset at midnight Pacific) plus 5 minutes of margin. */
@@ -206,7 +206,7 @@ class Gemini(keys: List<String>, private val ledger: Ledger, private val languag
                     code == 404 -> { ledger.cool(k, model, nextPacificMidnightMs(System.currentTimeMillis())); onProblem("HTTP 404 $model") } // no such model for this key: the next one, and again tomorrow
                     code >= 500 -> { // 503 "high demand": the next key is asked at once (it answered in 12 s in a real log), the model order unchanged; every pair tried once: next wait
                         busy += k to model; why = "HTTP $code"; onProblem("HTTP $code ${body.take(200)}")
-                        // a 503 is the model's: after two keys it rests a minute for every key and every piece (the other pieces run in parallel), since each try uploads the audio again
+                        // a 503 is the model's: after two keys it rests for every key and every piece (the other pieces run in parallel), since each try uploads the audio again
                         if (fives.merge(model, 1, Int::plus)!! >= MAX_5XX_KEYS) ks.forEach { busy += it to model; ledger.cool(it, model, maxOf(ledger.coolUntil(it, model), System.currentTimeMillis() + BUSY_REST_MS)) }
                         if (++limited >= ks.size * models.size) break@turn
                     }
