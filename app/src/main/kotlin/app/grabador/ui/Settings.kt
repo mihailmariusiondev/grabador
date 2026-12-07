@@ -69,16 +69,12 @@ import java.time.format.DateTimeFormatter
 import app.grabador.BackupConfig
 import app.grabador.KeyStatus
 import app.grabador.R
-import app.grabador.STORAGE_LOCAL
-import app.grabador.STORAGE_SERVER
 import app.grabador.SharedConfig
 import app.grabador.changes
 import app.grabador.conflicts
 import app.grabador.forCurrent
 import app.grabador.languagesText
 import app.grabador.mask
-import app.grabador.Mode
-import app.grabador.transcriber
 
 /** Passwords and keys: the password keyboard (no suggestions, no learning) and no autocorrect, so a secret never reaches the keyboard's dictionary. */
 internal val SECRET_KEYBOARD = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false)
@@ -93,12 +89,8 @@ class SettingsState(
     val bubble: String,
     /** The languages of the person's calls, as codes. */
     val languages: List<String>,
-    /** [STORAGE_LOCAL] / [STORAGE_SERVER], null = not asked yet. */
-    val storage: String?,
     /** null = no server saved. */
     val server: ServerView?,
-    /** What the saved server said about transcribing, null = not asked yet. */
-    val serverTranscribes: Boolean? = null,
     val keys: List<KeyRow> = emptyList(),
     /** [pendingLines]: the copies the server has not confirmed. */
     val pending: List<String> = emptyList(),
@@ -113,17 +105,18 @@ class SettingsActions(
     val setAuto: (Boolean) -> Unit = {},
     val setBubble: (String) -> Unit = {},
     val setLanguages: (List<String>) -> Unit = {},
-    /** [STORAGE_LOCAL] or [STORAGE_SERVER]; going back to the phone while a server is saved asks first, then calls [removeServer]. */
-    val chooseStorage: (String) -> Unit = {},
     /** Reads the clipboard and asks the person to confirm the configuration link it holds. */
     val paste: () -> Unit = {},
     /** Address and password as typed (blank password = keep the saved one); [done] gets the verdict, and the server is saved when it is [ServerResult.Ok]. */
     val testServer: (String, String, (ServerResult) -> Unit) -> Unit = { _, _, _ -> },
+    /** Stops copying to the server (asks first); nothing is deleted anywhere. */
     val removeServer: () -> Unit = {},
     /** A pasted key (the provider is recognised by [app.grabador.classifyKey]) and the index of a row to remove. */
     val addKey: (String) -> Unit = {},
     val removeKey: (Int) -> Unit = {},
     val shareConfig: () -> Unit = {},
+    /** Opens the share sheet with the app's log. */
+    val shareLog: () -> Unit = {},
 )
 
 @Composable
@@ -134,7 +127,6 @@ fun SettingsScreen(s: SettingsState, a: SettingsActions) {
     var typing by remember { mutableStateOf(false) }
     var disconnecting by remember { mutableStateOf(false) }
     var picking by remember { mutableStateOf(false) }
-    val server = transcriber(s.storage, s.server != null) == Mode.Server
     val missing = s.perms.missing()
     if (adding) KeyDialog({ adding = false }) { a.addKey(it) }
     if (picking) LanguagesDialog(s.languages, { picking = false }) { a.setLanguages(it) }
@@ -146,7 +138,7 @@ fun SettingsScreen(s: SettingsState, a: SettingsActions) {
             dismissButton = { TextButton({ removing = null }) { Text(stringResource(R.string.cancel)) } },
         )
     }
-    if (sharing) ShareDialog(server, { sharing = false }) { a.shareConfig(); sharing = false }
+    if (sharing) ShareDialog(s.server != null, { sharing = false }) { a.shareConfig(); sharing = false }
     if (typing) ServerDialog(s.server?.origin, a.testServer) { typing = false }
     if (disconnecting) DisconnectDialog({ disconnecting = false }, a.removeServer)
     LazyColumn(
@@ -188,31 +180,25 @@ fun SettingsScreen(s: SettingsState, a: SettingsActions) {
             }
         }
 
-        item { Section(Icons.Rounded.Dns, R.string.where_title) }
-        item { Choice(R.string.where_local, !server) { if (s.server != null) disconnecting = true else a.chooseStorage(STORAGE_LOCAL) } }
-        item { Choice(R.string.where_server, server) { a.chooseStorage(STORAGE_SERVER) } }
-        if (server) item {
-            Column(Modifier.padding(horizontal = Spacing.gutter, vertical = Spacing.sm)) {
-                if (s.server != null) ServerRow(s.server, false, { typing = true })
-                else Surface(Modifier.fillMaxWidth(), MaterialTheme.shapes.medium, MaterialTheme.colorScheme.surfaceVariant) {
-                    Row(Modifier.padding(start = Spacing.lg, top = Spacing.sm, bottom = Spacing.sm, end = Spacing.sm), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.Warning, null, Modifier.size(24.dp), MaterialTheme.extended.warning)
-                        Text(stringResource(R.string.not_connected), Modifier.weight(1f).padding(horizontal = Spacing.md), style = MaterialTheme.typography.bodyMedium)
-                        Button({ typing = true }, Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.server_connect)) }
-                    }
-                }
+        item { Section(Icons.Rounded.Key, R.string.keys_title) }
+        for ((i, r) in s.keys.withIndex()) item(key = "key$i") { KeyLine(r) { removing = { a.removeKey(i) } } }
+        if (s.keys.isEmpty()) item { InfoLine(R.string.keys_none, ok = false) }
+        item {
+            Column(Modifier.padding(horizontal = Spacing.gutter)) {
+                OutlinedButton({ adding = true }, Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.add_key)) }
+                Text(stringResource(R.string.keys_howto), Modifier.padding(top = Spacing.sm), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
 
-        item { Section(Icons.Rounded.Key, R.string.keys_title) }
-        if (server) item { InfoLine(if (s.server == null) R.string.keys_server_later else if (s.serverTranscribes == false) R.string.keys_server_no else R.string.keys_server, ok = s.server != null && s.serverTranscribes != false) }
-        else {
-            for ((i, r) in s.keys.withIndex()) item(key = "key$i") { KeyLine(r) { removing = { a.removeKey(i) } } }
-            if (s.keys.isEmpty()) item { InfoLine(R.string.keys_none, ok = false) }
-            item {
-                Column(Modifier.padding(horizontal = Spacing.gutter)) {
-                    OutlinedButton({ adding = true }, Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.add_key)) }
-                    Text(stringResource(R.string.keys_howto), Modifier.padding(top = Spacing.sm), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        item { Section(Icons.Rounded.Dns, R.string.sync_title) }
+        item {
+            Column(Modifier.padding(horizontal = Spacing.gutter, vertical = Spacing.sm), verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                if (s.server != null) {
+                    ServerRow(s.server, false, { typing = true })
+                    TextButton({ disconnecting = true }, Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.server_disconnect)) }
+                } else {
+                    Text(stringResource(R.string.sync_none), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    OutlinedButton({ typing = true }, Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.type_server)) }
                 }
             }
         }
@@ -220,7 +206,7 @@ fun SettingsScreen(s: SettingsState, a: SettingsActions) {
         item { Section(Icons.Rounded.Share, R.string.cfg_title) }
         item {
             Column(Modifier.padding(horizontal = Spacing.gutter), verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-                val can = s.server != null || (!server && s.keys.isNotEmpty())
+                val can = s.server != null || s.keys.isNotEmpty()
                 Button({ sharing = true }, Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled = can) { BtnIcon(Icons.Rounded.Share); Text(stringResource(R.string.cfg_send)) }
                 if (!can) Text(stringResource(R.string.cfg_nothing), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 OutlinedButton(a.paste, Modifier.fillMaxWidth().heightIn(min = 48.dp)) { BtnIcon(Icons.Rounded.ContentPaste); Text(stringResource(R.string.paste_link)) }
@@ -243,13 +229,13 @@ fun SettingsScreen(s: SettingsState, a: SettingsActions) {
         }
 
         item { TextButton(a.openSetup, Modifier.padding(horizontal = Spacing.md, vertical = Spacing.sm).heightIn(min = 48.dp)) { BtnIcon(Icons.Rounded.RocketLaunch); Text(stringResource(R.string.open_guide)) } }
-        if (s.pending.isNotEmpty()) {
-            item { Section(Icons.Rounded.Info, R.string.diag_title) }
-            item {
-                Column(Modifier.padding(horizontal = Spacing.gutter)) {
-                    for (line in s.pending.take(20)) Text(line.replace(".", ".​"), Modifier.padding(bottom = Spacing.xs), style = MaterialTheme.typography.bodySmall) // a zero-width break lets a long name wrap
-                    if (s.pending.size > 20) Text(stringResource(R.string.diag_more, s.pending.size - 20), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
+        item { Section(Icons.Rounded.Info, R.string.diag_title) }
+        item {
+            Column(Modifier.padding(horizontal = Spacing.gutter)) {
+                for (line in s.pending.take(20)) Text(line.replace(".", ".​"), Modifier.padding(bottom = Spacing.xs), style = MaterialTheme.typography.bodySmall) // a zero-width break lets a long name wrap
+                if (s.pending.size > 20) Text(stringResource(R.string.diag_more, s.pending.size - 20), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                OutlinedButton(a.shareLog, Modifier.padding(top = Spacing.sm).heightIn(min = 48.dp)) { BtnIcon(Icons.Rounded.Share); Text(stringResource(R.string.log_share)) }
+                Text(stringResource(R.string.log_help), Modifier.padding(top = Spacing.sm), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
@@ -289,8 +275,7 @@ private fun statusText(st: KeyStatus): Pair<String, Color> = when (st) {
 }
 
 /**
- * "Compartir configuración": says what the other phone gets and that the link holds a secret, before it is made. With a server the link carries its address and password;
- * on the phone alone, the typed keys.
+ * "Compartir configuración": says what the other phone gets and that the link holds a secret, before it is made. The link carries the typed keys and, with a [server], its address and password.
  */
 @Composable
 private fun ShareDialog(server: Boolean, close: () -> Unit, share: () -> Unit) {
@@ -300,8 +285,8 @@ private fun ShareDialog(server: Boolean, close: () -> Unit, share: () -> Unit) {
         title = { Text(stringResource(R.string.cfg_share)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-                Text(stringResource(if (server) R.string.cfg_gets else R.string.cfg_gets_keys), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
-                Text(stringResource(if (server) R.string.cfg_warning else R.string.cfg_warning_keys), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+                Text(stringResource(if (server) R.string.cfg_gets_server else R.string.cfg_gets_keys), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
+                Text(stringResource(if (server) R.string.cfg_warning_server else R.string.cfg_warning_keys), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
                 if (server) {
                     Text(stringResource(R.string.cfg_own_link), style = MaterialTheme.typography.bodyMedium)
                     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(sure, role = Role.Checkbox) { sure = it }, verticalAlignment = Alignment.CenterVertically) {

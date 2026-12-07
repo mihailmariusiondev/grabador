@@ -162,9 +162,6 @@ fun tag(key: String): String {
     return (if (key.startsWith("t:")) "t:" else "") + (if (Regex("[0-9a-f]{12}").matches(k)) k else Integer.toHexString(k.hashCode()))
 }
 
-/** One line for `adb logcat -s Grabador` (tag kept by R8: no rule strips Log). Never tokens, keys or text content. runCatching: plain JVM unit tests have no Log. */
-fun diag(msg: String) { runCatching { android.util.Log.i("Grabador", msg) } }
-
 /** Upload receipt: the hash the receiver at [url] confirmed, and when ([at] epoch ms; receipts of 1.4 and before have none). */
 fun receipt(sha: String, url: String, at: Long? = null) = "ok:$sha $url" + (at?.let { " $it" } ?: "")
 

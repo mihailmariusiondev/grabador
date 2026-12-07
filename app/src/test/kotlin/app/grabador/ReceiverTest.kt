@@ -1,8 +1,6 @@
 package app.grabador
 
 import android.content.Context
-import android.net.Uri
-import androidx.test.core.app.ApplicationProvider
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.IOException
@@ -113,89 +111,41 @@ class ReceiverTest {
         assertEquals("token", pass(listOf(job("x", b)), MapStore(), "p-a", HttpWire(url, "wrong"))!!.last)
     }
 
-    @Test fun aLostTranscriptComesBackOnlyToWhoHoldsTheAudio() {
+    private fun text(dev: String, name: String) = File(data(), "$dev/texto/$name.txt")
+
+    @Test fun textsAreStoredWithTheirAudioAndASilentOneIsEmpty() {
         val audio = Random(5).nextBytes(20_000)
         val name = "2026-12-02_14-00-00_manual_4a1b2c3d4e5f"
-        val text = "Hola, ¿qué tal? Ñandú"
-        assertEquals("ok", pass(listOf(job(name, audio), Job("t", "texto/$name.txt") { ByteArrayInputStream(text.toByteArray()) }), MapStore(), "p-r")!!.last)
-        val sha = sha(audio)
-        assertEquals(text, Setup.fetchText(url, "t0k", "p-r", name, sha))
-        assertNull(Setup.fetchText(url, "t0k", "p-r", name, sha("other".toByteArray()))) // wrong proof: the receiver has no such text for this caller
-        assertNull(Setup.fetchText(url, "t0k", "p-x", name, sha)) // another phone's folder
-        assertNull(Setup.fetchText(url, "t0k", "p-r", "2026-12-02_14-00-00_manual_ffffffffffff", sha))
-        assertTrue(runCatching { Setup.fetchText(url, "wrong", "p-r", name, sha) }.exceptionOrNull() is IOException) // 401 is a refusal, not "no text": the caller waits, never pays
-        assertTrue(runCatching { Setup.fetchText("http://127.0.0.1:1", "t0k", "p-r", name, sha) }.exceptionOrNull() is IOException) // unreachable: the caller waits, never re-transcribes
+        val words = "Hola, ¿qué tal? Ñandú"
+        assertEquals("ok", pass(listOf(job(name, audio), Job("t", "texto/$name.txt") { ByteArrayInputStream(words.toByteArray()) }), MapStore(), "p-r")!!.last)
+        assertEquals(words, text("p-r", name).readText())
+        val silent = "2026-12-02_14-30-00_manual_6a1b2c3d4e5f"
+        assertEquals("ok", pass(listOf(job(silent, audio), Job("t", "texto/$silent.txt") { ByteArrayInputStream(ByteArray(0)) }), MapStore(), "p-e")!!.last) // a silent call
+        assertEquals("", text("p-e", silent).readText())
     }
 
-    @Test fun anEmptyTranscriptIsBackedUpAndComesBack() {
-        val name = "2026-12-02_14-30-00_manual_6a1b2c3d4e5f"
-        val audio = Random(7).nextBytes(8_000)
-        assertEquals("ok", pass(listOf(job(name, audio), Job("t", "texto/$name.txt") { ByteArrayInputStream(ByteArray(0)) }), MapStore(), "p-e")!!.last) // a silent call
-        assertEquals("", Setup.fetchText(url, "t0k", "p-e", name, sha(audio)))
-    }
-
-    /** After a reinstall Sync's HEAD match writes the audio receipt at once; the phone asks the server for the text it made or kept, proving it holds the audio with that receipt's hash. */
-    @Test fun aReinstalledPhoneGetsItsTextBackFromTheServer() {
-        val ctx = ApplicationProvider.getApplicationContext<Context>()
-        val prefs = Prefs(ctx)
-        val audio = Random(6).nextBytes(20_000)
-        val name = "2026-12-02_15-00-00_manual_5a1b2c3d4e5f"
-        val text = "Hola, ¿qué tal?"
-        assertEquals("ok", pass(listOf(job(name, audio), Job("t", "texto/$name.txt") { ByteArrayInputStream(text.toByteArray()) }), MapStore(), prefs.device)!!.last)
-        Uploads(ctx)["5a1b2c3d4e5f"] = receipt(sha(audio), url)
-        val rec = Library.Rec(Uri.parse("content://media/external/audio/media/1"), name, 0, 0)
-        assertNull(Tx.serverTexts(ctx, BackupConfig(url, "t0k"), prefs.device, listOf(rec), Uploads(ctx), TxStates(ctx), kick = false))
-        assertEquals(text, Tx.text(ctx, name))
-    }
-
-    /** The whole server mode against the real receiver: the phone uploads audio with its languages, the server's command writes the text, the phone fetches it with the proof and indexes it. */
-    @Test fun theServerTranscribesAndThePhoneFetchesTheText() {
-        val hook = File(dir, "hook.py").apply { writeText("import os, sys\nsys.stdout.write('hola ' + os.environ['GRABADOR_LANGUAGES'] + ' ' + str(os.path.getsize(sys.argv[-1])))") }
-        val u = launch(mapOf("GRABADOR_TRANSCRIBE_CMD" to "python3 ${hook.path}"))
-        val ctx = ApplicationProvider.getApplicationContext<Context>()
-        val prefs = Prefs(ctx).apply { languages = listOf("es", "ro") }
-        val target = BackupConfig(u, "t0k") // plain http: only a test talks to loopback
-        assertEquals(true, (Setup.check(u, "t0k") as Setup.Check.Ok).transcribes)
+    /** The languages of the person travel with the audio; the receiver keeps them for the command of a server that transcribes (phones that update later still rely on it). */
+    @Test fun theLanguagesTravelWithTheAudio() {
         val audio = Random(9).nextBytes(12_000)
-        val name = "2026-12-03_10-00-00_manual_8a1b2c3d4e5f"; val key = name.takeLast(12)
-        val rec = Library.Rec(Uri.parse("content://media/external/audio/media/2"), name, 0, 0)
-        val asked = mutableListOf<String>()
-        fun fetch(url: String, token: String, device: String, n: String, sha: String) = Setup.fetchText(url, token, device, n, sha).also { asked += n }
-        assertNull(Tx.serverTexts(ctx, target, prefs.device, listOf(rec), Uploads(ctx), TxStates(ctx), kick = false, fetch = ::fetch)) // not uploaded yet: the server is not even asked
-        assertTrue(asked.isEmpty())
-        assertEquals("ok", runPass(listOf(Job(key, "audio/$name.m4a") { ByteArrayInputStream(audio) }), Uploads(ctx), u, HttpWire(u, "t0k"), prefs.device, languages = languagesHeader(prefs.languages))!!.last)
-        assertEquals("es,ro", File(data(u), "${prefs.device}/lang/$name.txt").readText()) // the languages travelled with the audio
-        var got: String? = null
-        repeat(100) { // the server works in the background; the phone asks again on its next passes, here every 50 ms
-            if (got == null) { Tx.serverTexts(ctx, target, prefs.device, listOf(rec), Uploads(ctx), TxStates(ctx), kick = false, fetch = ::fetch); got = Tx.text(ctx, name); if (got == null) Thread.sleep(50) }
-        }
-        assertEquals("hola es,ro ${audio.size}", got)
-        assertEquals(listOf("server:"), TxInfos(ctx)[key]!!.used)
-        assertTrue(name in Search.get(ctx).search("hola").map { it.name }) // indexed for search like any text
-        val before = asked.size
-        Tx.serverTexts(ctx, target, prefs.device, listOf(rec), Uploads(ctx), TxStates(ctx), kick = false, fetch = ::fetch)
-        assertEquals(before, asked.size) // it has its text: nothing more is asked
-        assertEquals("hola es,ro ${audio.size}", File(data(u), "${prefs.device}/texto/$name.txt").readText()) // the server's copy is the one it made
-        // a server that cannot be reached or refuses the password is waited for, never a reason to transcribe
-        val lost = Library.Rec(Uri.parse("content://media/external/audio/media/3"), "2026-12-03_11-00-00_manual_9a1b2c3d4e5f", 0, 0)
-        Uploads(ctx)["9a1b2c3d4e5f"] = receipt(sha(audio), u)
-        assertEquals(TxFail.OFFLINE, Tx.serverTexts(ctx, BackupConfig(u, "wrong-password"), prefs.device, listOf(lost), Uploads(ctx), TxStates(ctx), kick = false)!!.kind)
-        Uploads(ctx)["9a1b2c3d4e5f"] = receipt(sha(audio), "https://127.0.0.1:1") // a receipt belongs to the server that gave it
-        assertEquals(TxFail.OFFLINE, Tx.serverTexts(ctx, BackupConfig("https://127.0.0.1:1", "t0k"), prefs.device, listOf(lost), Uploads(ctx), TxStates(ctx), kick = false)!!.kind)
+        val name = "2026-12-03_10-00-00_manual_8a1b2c3d4e5f"
+        assertEquals("ok", runPass(listOf(Job("8a1b2c3d4e5f", "audio/$name.m4a") { ByteArrayInputStream(audio) }), MapStore(), url, HttpWire(url, "t0k"), "p-l", languages = languagesHeader(listOf("es", "ro")))!!.last)
+        assertEquals("es,ro", File(data(), "p-l/lang/$name.txt").readText())
     }
 
-    /** X-Wait against the real receiver: the held request returns as the server's command finishes, not after the whole wait; without waiting it is a 404 at once. */
-    @Test fun aHeldTextRequestReturnsAsSoonAsTheServerFinishes() {
-        val hook = File(dir, "slow.py").apply { writeText("import time\ntime.sleep(1.5)\nprint('done', end='')") }
-        val u = launch(mapOf("GRABADOR_TRANSCRIBE_CMD" to "python3 ${hook.path}"))
-        val audio = Random(11).nextBytes(5_000)
-        val name = "2026-12-04_10-00-00_manual_7a1b2c3d4e5f"
-        assertEquals("ok", runPass(listOf(Job("7a1b2c3d4e5f", "audio/$name.m4a") { ByteArrayInputStream(audio) }), MapStore(), u, HttpWire(u, "t0k"), "p-w")!!.last)
-        val t0 = System.currentTimeMillis()
-        assertNull(Setup.fetchText(u, "t0k", "p-w", name, sha(audio))) // no wait: at once
-        assertTrue(System.currentTimeMillis() - t0 < 1_000)
-        assertEquals("done", Setup.fetchText(u, "t0k", "p-w", name, sha(audio), waitS = 30))
-        assertTrue(System.currentTimeMillis() - t0 < 15_000)
+    /** The phone's log files are mirrored: the changed file replaces the server's copy, nothing is archived, an unchanged one is not sent again, and a failing log never turns a pass into a failure. */
+    @Test fun theLogIsMirroredNotArchived() {
+        val up = MapStore()
+        fun log(b: ByteArray) = Job("~log:grabador.log", "log/grabador.log", replace = true) { ByteArrayInputStream(b) }
+        val v1 = "2026-12-07 10:00:00.000 app start\n".toByteArray(); val v2 = v1 + "2026-12-07 10:05:00.000 worker sync start\n".toByteArray()
+        val stored = File(data(), "p-g/log/grabador.log")
+        assertEquals("ok", pass(listOf(log(v1)), up, "p-g")!!.last)
+        assertEquals(sha(v1), sha(stored.readBytes()))
+        assertEquals("ok", pass(listOf(log(v2)), up, "p-g")!!.last) // grew: replaces
+        assertEquals(sha(v2), sha(stored.readBytes())); assertEquals(sha(v2), confirmed(up["~log:grabador.log"], url))
+        assertEquals(listOf("grabador.log"), stored.parentFile.list()!!.toList()) // no old/ copy
+        var puts = 0
+        pass(listOf(log(v2)), up, "p-g", HttpWire(url, "t0k").let { w -> Wire { if (it.method == "PUT") puts++; w.send(it) } })
+        assertEquals(0, puts) // unchanged: nothing sent
     }
 
     @Test fun addPhoneMakesALinkTheAppDecodesAndTheReceiverAcceptsItAtOnce() {
@@ -214,34 +164,34 @@ class ReceiverTest {
         assertEquals(Setup.Check.Denied, Setup.check(url, cfg.server!!.token)); assertTrue(Setup.check(url, "t0k") is Setup.Check.Ok)
     }
 
-    /** A re-transcribed text goes up with X-Replace: the receiver keeps the old version under its own name and GET (the reinstall restore) gives the newest. */
+    /** A re-transcribed text goes up with X-Replace: the receiver keeps the old version under its own name and the newest takes the name. */
     @Test fun aReplacedTextKeepsTheOldVersionAndTheNewestComesBack() {
         val audio = Random(8).nextBytes(8_000)
         val name = "2026-12-02_16-00-00_manual_7a1b2c3d4e5f"
         val v1 = "Nu uitați să vă abonați la canal" // what Whisper made
         val v2 = "[00:00] Hola, ¿qué tal? Ñandú" // what Gemini made later
         val up = MapStore()
-        fun text(t: String, replace: Boolean) = Job("t", "texto/$name.txt", replace) { ByteArrayInputStream(t.toByteArray()) }
-        assertEquals("ok", pass(listOf(job(name, audio), text(v1, false)), up, "p-v")!!.last)
+        fun textJob(t: String, replace: Boolean) = Job("t", "texto/$name.txt", replace) { ByteArrayInputStream(t.toByteArray()) }
+        assertEquals("ok", pass(listOf(job(name, audio), textJob(v1, false)), up, "p-v")!!.last)
         val other = MapStore() // another pass without the flag: the old rule, 409 and the phone keeps its copy
-        pass(listOf(text(v2, false)), other, "p-v")
+        pass(listOf(textJob(v2, false)), other, "p-v")
         assertTrue(other["t"]!!.startsWith("conflict:"))
-        assertEquals(v1, Setup.fetchText(url, "t0k", "p-v", name, sha(audio)))
-        assertEquals("ok", pass(listOf(text(v2, true)), MapStore().also { it["t"] = "replace" }, "p-v")!!.last)
-        assertEquals(v2, Setup.fetchText(url, "t0k", "p-v", name, sha(audio))) // newest
+        assertEquals(v1, text("p-v", name).readText())
+        assertEquals("ok", pass(listOf(textJob(v2, true)), MapStore().also { it["t"] = "replace" }, "p-v")!!.last)
+        assertEquals(v2, text("p-v", name).readText()) // newest
         val old = File(data(), "p-v/texto/old").listFiles()!!.single()
         assertEquals(v1, old.readText()) // the old version is still on the server
         assertTrue(old.name.startsWith("$name.") && old.name.endsWith("Z.txt"))
-        assertEquals("ok", pass(listOf(text(v2, true)), MapStore(), "p-v")!!.last) // sent again (lost receipt): same bytes, nothing more archived
+        assertEquals("ok", pass(listOf(textJob(v2, true)), MapStore(), "p-v")!!.last) // sent again (lost receipt): same bytes, nothing more archived
         assertEquals(1, File(data(), "p-v/texto/old").list()!!.size)
     }
 
-    @Test fun configSaysOnlyWhetherTheServerTranscribesAndHandsOutNoKey() {
+    @Test fun configSaysOnlyWhetherTheServerTranscribesAndHandsOutNoKey() { // the phone only checks that it is a receiver
         val c = request("$url/config", "t0k", 5_000)
         val body = c.inputStream.bufferedReader().readText()
         assertEquals("""{"transcribes": false}""", body.trim())
         assertTrue(listOf("acct1", "cftok", "gk1", "BROAD-NEVER-SERVED").none { it in body }) // whatever is in its environment
-        assertEquals(false, (Setup.check(url, "t0k") as Setup.Check.Ok).transcribes)
+        assertEquals(Setup.Check.Ok, Setup.check(url, "t0k"))
         assertEquals(Setup.Check.Denied, Setup.check(url, "wrong"))
         assertEquals(Setup.Check.Offline, Setup.check("http://127.0.0.1:1", "t0k")) // nothing listens
     }

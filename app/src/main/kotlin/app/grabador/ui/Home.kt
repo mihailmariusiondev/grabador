@@ -105,7 +105,7 @@ class HomeState(
     val error: Int? = null,
     val fix: Fix? = null,
     val server: Server = Server(ServerKind.Ok),
-    /** Who transcribes and with how many keys: with [Engines.server] the server's own answer decides, otherwise the keys held. */
+    /** The keys the phone transcribes with. */
     val engines: Engines = Engines(1),
     val online: Boolean = true,
     val items: List<Item> = emptyList(),
@@ -128,11 +128,12 @@ class HomeActions(
     val fix: (Fix) -> Unit = {},
     val play: (Item) -> Unit = {},
     val share: (Item) -> Unit = {},
+    /** Sends again what the server has not taken. */
     val retry: () -> Unit = {},
+    /** Transcribes again what failed. */
+    val retryTx: () -> Unit = {},
     val open: (Item) -> Unit = {},
     val search: (String) -> Unit = {},
-    /** "Conectar": opens the setup guide, at the server step. */
-    val connect: () -> Unit = {},
     val setLanguages: (List<String>) -> Unit = {},
 )
 
@@ -279,7 +280,7 @@ private fun SearchField(query: String, onChange: (String) -> Unit) {
 @Composable
 private fun StatusLine(s: HomeState, a: HomeActions) {
     val cs = MaterialTheme.colorScheme
-    val issue = issue(s.fix, s.engines, s.server, s.freeBytes < LOW_SPACE, s.languagesChosen)
+    val issue = issue(s.fix, s.engines, s.server, s.freeBytes < LOW_SPACE, s.languagesChosen, s.items.any { it.tx == TxState.Failed || it.tx == TxState.Key })
     val ok = issue == null
     var picking by remember { mutableStateOf(false) }
     if (picking) LanguagesDialog(s.languages, { picking = false }) { a.setLanguages(it) }
@@ -287,11 +288,11 @@ private fun StatusLine(s: HomeState, a: HomeActions) {
         null -> Say(R.string.status_ok)
         Issue.Calls -> Say(R.string.calls_bad, fixRes(s.fix), when (s.fix) { Fix.Accessibility, Fix.Service -> R.string.fix_accessibility_btn; Fix.Auto -> R.string.fix_auto_btn; else -> R.string.fix_grant_btn }) { s.fix?.let(a.fix) }
         Issue.LowSpace -> Say(R.string.low_space_title, R.string.low_space)
-        Issue.NoServer -> Say(R.string.issue_no_server, R.string.issue_no_server_body, R.string.banner_none_btn, a.connect)
-        Issue.Rejected -> Say(R.string.banner_rejected_title, R.string.banner_rejected_body, R.string.banner_rejected_btn, a.connect)
-        Issue.ServerDown -> Say(if (s.server.kind == ServerKind.Stale) R.string.issue_stale else R.string.issue_down, R.string.issue_down_body, R.string.retry, a.retry)
-        Issue.ServerNoTx -> Say(R.string.issue_no_tx, R.string.issue_no_tx_body, R.string.open_settings, a.settings)
         Issue.NoKeys -> Say(R.string.issue_no_keys, R.string.issue_no_keys_body, R.string.add_key, a.settings)
+        Issue.Rejected -> Say(R.string.banner_rejected_title, R.string.banner_rejected_body, R.string.banner_rejected_btn, a.settings)
+        Issue.ServerDown -> Say(if (s.server.kind == ServerKind.Stale) R.string.issue_stale else R.string.issue_down, R.string.issue_down_body, R.string.retry, a.retry)
+        Issue.UploadFailed -> Say(R.string.issue_upload, R.string.issue_upload_body, R.string.retry, a.retry)
+        Issue.TxFailed -> Say(R.string.issue_tx, R.string.issue_tx_body, R.string.retry, a.retryTx)
         Issue.Languages -> Say(R.string.issue_languages, R.string.setup_languages_why, R.string.issue_languages_btn) { picking = true }
     }
     val ink = if (ok) cs.onSurface else cs.onErrorContainer

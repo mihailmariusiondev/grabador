@@ -15,7 +15,6 @@ import android.media.MediaRecorder
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.util.Log
 import java.io.File
 import java.io.FileOutputStream
 import kotlin.math.abs
@@ -152,7 +151,7 @@ class Recorder(context: Context, val file: File, private val am: AudioManager, i
                                 codec.queueInputBuffer(i, 0, n, samples * 1_000_000 / RATE, 0)
                                 samples += n / 2
                             } else {
-                                if (running) { broken = true; Log.w("Grabador", "read ended with $n") } // not a stop: route change, mic lost
+                                if (running) { broken = true; diag("recorder read ended with $n") } // not a stop: route change, mic lost
                                 codec.queueInputBuffer(i, 0, 0, samples * 1_000_000 / RATE, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                                 eosSent = true
                             }
@@ -173,7 +172,7 @@ class Recorder(context: Context, val file: File, private val am: AudioManager, i
             }
         } catch (t: Throwable) {
             broken = true
-            Log.e("Grabador", "recorder failed, keeping what was written", t)
+            diag("recorder failed, keeping what was written", t)
         } finally {
             level = 0f
             synchronized(this) { endedAt = SystemClock.elapsedRealtime() }

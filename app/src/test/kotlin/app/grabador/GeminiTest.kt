@@ -457,7 +457,7 @@ class GeminiTest {
 
     @Test fun reTranscribingUsesOnlyTheLiteModels() {
         assertEquals(listOf("gemini-3.5-flash-lite", "gemini-3.1-flash-lite"), GEMINI_LITE) // the two with 500 requests a day
-        assertEquals(listOf("gemini-3.8-flash", "gemini-3.6-flash", "gemini-3-flash", "gemini-4-hydrogen"), GEMINI_MODELS.dropLast(2)) // the four with 20
+        assertEquals(listOf("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash"), GEMINI_MODELS.dropLast(2)) // the three with 20
         val api = fake { r -> if (modelOf(r) == GEMINI_LITE[0]) dailyQuota else reply(full) }
         val l = ledger()
         val lite = Gemini(listOf("gk"), l, LANGS, GEMINI_LITE, "$api/v1beta", { 0L }, listOf(0L, 0L), 0L)
@@ -491,8 +491,20 @@ class GeminiTest {
         assertTrue(at.zipWithNext().all { (a, b) -> (b - a) / 1_000_000 >= 200 }) // 250 ms gap, measured on the receiving side
     }
 
+    /** The order is the contract: a piece goes to the first model with a usable key, and gemini-3-flash (404 on the API) is gone. */
+    @Test fun theModelsAreTriedInTheAgreedOrder() {
+        assertEquals(listOf("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"), GEMINI_MODELS)
+        assertFalse("gemini-3-flash" in GEMINI_MODELS)
+        val asked = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val api = fake { r -> asked += modelOf(r); if (modelOf(r) == GEMINI_MODELS[0] || modelOf(r) == GEMINI_MODELS[1]) dailyQuota else reply(full) }
+        val g = Gemini(listOf("gk"), ledger(), LANGS, GEMINI_MODELS, "$api/v1beta", { 0L }, listOf(0L, 0L), 0L)
+        val r = g.transcribe(ByteArray(10), 598.0)
+        assertTrue(r is Gem.Text && r.model == GEMINI_MODELS[2]) // the top two are over their day: the third answers
+        assertEquals(GEMINI_MODELS.take(3), asked) // in that order, each once
+    }
+
     @Test fun theGapFollowsTheFreeLimitOfEachModel() {
-        for (m in GEMINI_MODELS.take(4)) assertEquals(m, 12_000L, geminiGapMs(m)) // 5 requests a minute
+        for (m in GEMINI_MODELS.take(3)) assertEquals(m, 12_000L, geminiGapMs(m)) // 5 requests a minute
         for (m in GEMINI_LITE) assertEquals(m, 4_000L, geminiGapMs(m)) // 15 a minute
         assertEquals(12_000L, geminiGapMs("gemini-9-unknown")) // a model we know nothing about is paced like the slow ones
     }

@@ -136,6 +136,5 @@ class CredentialsTest {
         assertEquals("Cloudflare", engineName(TxState.Quota, Engines(0, 1)))
         assertEquals("Cloudflare", engineName(TxState.Failed, both)) // only Workers AI errors end in Failed
         assertEquals("Gemini", engineName(TxState.Waiting, both)); assertEquals("Cloudflare", engineName(TxState.Waiting, Engines(0, 1)))
-        assertEquals("tu servidor", engineName(TxState.Failed, Engines(server = true))) // with a server it is the server that is waited for
     }
 }

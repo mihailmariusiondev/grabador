@@ -19,6 +19,7 @@
     <uses-permission android:name="app.grabador.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" tools:node="remove" />
 
     <application
+        android:name=".GrabadorApp"
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@mipmap/ic_launcher"
@@ -45,6 +46,15 @@
         </activity>
 
         <receiver android:name=".StopReceiver" android:exported="false" />
+
+        <!-- Ajustes, Compartir registro: the log file goes to the share sheet as a content:// URI, nothing else of the app's files -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.logs"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/file_paths" />
+        </provider>
 
         <service
             android:name=".GrabadorService"

@@ -4,10 +4,6 @@ import android.content.Context
 import android.provider.Settings
 import org.json.JSONObject
 
-/** Where the person said the recordings go ([Prefs.storage]): only this phone, or also their server. */
-const val STORAGE_LOCAL = "local"
-const val STORAGE_SERVER = "server"
-
 class Prefs(private val c: Context) {
     private val sp = c.getSharedPreferences("grabador", Context.MODE_PRIVATE)
 
@@ -24,49 +20,36 @@ class Prefs(private val c: Context) {
     var bubbleY: Int
         get() = sp.getInt("by", -1)
         set(v) = sp.edit().putInt("by", v).apply()
-    /** [STORAGE_LOCAL] / [STORAGE_SERVER], null = not asked yet (a fresh install or a reinstall). */
-    var storage: String?
-        get() = sp.getString("storage", null)
-        set(v) = sp.edit().putString("storage", v).apply()
+    /** The optional server the audio, the texts and the log are copied to; it never transcribes. */
     val backup: BackupConfig?
         get() = sp.all.let { backupConfig(it["url"] as? String, it["token"] as? String) }
-    /** Who transcribes: the phone with the person's own keys, or the server. */
-    val mode: Mode get() = transcriber(storage, backup != null)
 
     /**
-     * 1.12.0: the server no longer hands out keys, and the keys typed in the app are the phone's own. A phone with a server becomes "En un servidor"; what the server had handed out is dropped
-     * (typed keys, recordings, texts and receipts stay). Runs once, before anything reads the preferences.
+     * 1.12.0: the server no longer hands out keys, and the keys typed in the app are the phone's own: what the server had handed out is dropped.
+     * 1.14.0: the phone always transcribes and a server is only where copies go, so "where do the recordings go" and "does the server transcribe" are forgotten;
+     * the server itself stays, as the sync target. Runs once, before anything reads the preferences; typed keys, recordings, texts and receipts stay.
      */
     private fun migrate() {
-        if (sp.getInt("v", 1) >= 2) return
+        val v = sp.getInt("v", 1)
+        if (v >= 3) return
         synchronized(BACKUP_LOCK) {
             sp.edit().apply {
-                if (backup != null) putString("storage", STORAGE_SERVER)
-                remove("cf").remove("gemini").remove("retx_daily").remove("server_keys")
-                putInt("v", 2)
+                if (v < 2) remove("cf").remove("gemini").remove("retx_daily").remove("server_keys")
+                remove("storage").remove("server_tx")
+                putInt("v", 3)
             }.apply()
         }
     }
     init { migrate() }
 
-    /** Changing or removing the server forgets what was known about the old one. */
+    /** Changing or removing the server forgets nothing else: receipts are per server address, so a new server gets everything. */
     fun configureBackup(value: BackupConfig?) = synchronized(BACKUP_LOCK) {
-        if (value != backup || value == null) sp.edit().putString("url", value?.url).putString("token", value?.token).remove("server_tx").apply()
-    }
-
-    /** Whether the saved server transcribes, as its last `GET /config` said; null = not asked yet. */
-    val serverTx: Boolean? get() = sp.all["server_tx"] as? Boolean
-
-    /** Keeps the answer only if it still belongs to the configured server. */
-    fun rememberTranscribes(target: BackupConfig, value: Boolean): Boolean = synchronized(BACKUP_LOCK) {
-        if (backup != target) return@synchronized false
-        sp.edit().putBoolean("server_tx", value).apply()
-        true
+        if (value != backup || value == null) sp.edit().putString("url", value?.url).putString("token", value?.token).apply()
     }
 
     private companion object { val BACKUP_LOCK = Any() }
 
-    /** The person's own transcription keys, typed in the app or taken from a configuration link; they only work in "Solo en este móvil". Never in the APK or the repo. */
+    /** The person's own transcription keys, typed in the app or taken from a configuration link; the phone always transcribes with them. Never in the APK or the repo. */
     var cfKeys: List<CfKey>
         get() = parseCf(sp.getString("mcf", ""))
         set(v) = sp.edit().putString("mcf", cfLines(v)).apply()

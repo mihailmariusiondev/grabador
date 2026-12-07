@@ -93,11 +93,12 @@ interface Store {
 }
 
 /**
- * A file to back up: [receipt] key, receiver [path], where its bytes come from. [replace] = the phone itself rewrote this text (a copy of the earlier version is in texto/old),
- * so it is always sent as a replacement, also over a "conflict:" an earlier pass left. A text's receipt vouches for the bytes it confirmed only ([text]): other bytes are sent again.
+ * A file to back up: [receipt] key, receiver [path], where its bytes come from. [replace] = the phone itself rewrote this text (a copy of the earlier version is in texto/old) or it is a log,
+ * so it is always sent as a replacement, also over a "conflict:" an earlier pass left.
  */
 class Job(val receipt: String, val path: String, val replace: Boolean = false, val open: () -> InputStream) {
-    val text get() = path.startsWith("texto/")
+    /** Texts and logs may change under their name (the phone rewrites them): their receipt vouches for the bytes it confirmed only. Audio never changes. */
+    val mutable get() = !path.startsWith("audio/")
 }
 
 /** How a pass ended: [last] for the server line (ok | token | offline | error), [retry] = ask WorkManager for another one. */
@@ -113,12 +114,13 @@ fun runPass(
 ): PassEnd? {
     var failed = false
     var offline = false
+    var traced = false // the stack of the first failure is enough: a pass over 100 files that all fail the same way must not write 100 stacks
     for (j in jobs) {
         if (stopped()) return null
         val state = up[j.receipt]
         if (state?.startsWith("conflict:") == true && !j.replace) continue
         val have = confirmed(state, url)
-        if (have != null && !j.text) continue // audio never changes under its name; a text may (the phone rewrites it): hashed below
+        if (have != null && !j.mutable) continue // audio never changes under its name; a text may (the phone rewrites it): hashed below
         fun record(v: String) { up[j.receipt] = v }
         try {
             val d = digest(j.open, partBytes)
@@ -134,7 +136,8 @@ fun runPass(
             }
         } catch (e: IOException) {
             if (stopped()) return null
-            diag("upload ${tag(j.receipt)} failed ${e.javaClass.simpleName} replace=${j.replace}")
+            if (traced) diag("upload ${tag(j.receipt)} failed ${AppLog.why(e)}") else diag("upload ${tag(j.receipt)} failed", e)
+            traced = true
             record("err:" + (e.message ?: e.javaClass.simpleName).take(80))
             failed = true
             offline = offline || e is java.net.SocketException || e is java.net.SocketTimeoutException || e is java.net.UnknownHostException
@@ -151,11 +154,25 @@ fun request(url: String, token: String, readMs: Int) = (URL(url).openConnection(
     setRequestProperty("Authorization", "Bearer $token")
 }
 
+/** What a request line of the log says about [path]: its folder (audio, texto, log), never the name, which holds a phone number. */
+private fun kindOf(path: String) = path.substringBefore('/')
+
 /** The real [Wire]: HttpURLConnection, no redirects, connect/read timeouts plus a deadline for the whole exchange. [live] gets the open connection so a stopped worker can cut it. */
 class HttpWire(private val url: String, private val token: String, private val live: (HttpURLConnection?) -> Unit = {}) : Wire {
     private companion object { val deadlines = Executors.newSingleThreadScheduledExecutor() }
 
     override fun send(r: Req): Reply {
+        val t0 = System.currentTimeMillis()
+        val what = "${r.method} ${kindOf(r.path)} host=${url.removePrefix("https://")} bytes=${r.len}"
+        try {
+            return exchange(r).also { diag("http $what -> ${it.code} ms=${System.currentTimeMillis() - t0}") }
+        } catch (e: IOException) {
+            diag("http $what failed ms=${System.currentTimeMillis() - t0} ${AppLog.why(e)}")
+            throw e
+        }
+    }
+
+    private fun exchange(r: Req): Reply {
         val k = request(url + "/" + r.path, token, 60_000)
         live(k)
         val kill = deadlines.schedule({ k.disconnect() }, 120 + r.len / 32_768, TimeUnit.SECONDS)

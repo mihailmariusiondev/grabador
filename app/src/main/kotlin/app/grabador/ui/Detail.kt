@@ -132,7 +132,7 @@ fun DetailScreen(r: Item, text: String?, place: String?, player: PlayerUi, a: De
                 if (whisper) Note(Icons.Rounded.Warning, stringResource(R.string.whisper_flag), MaterialTheme.extended.warning)
                 val invented = remember(text, whisper) { if (whisper) hallucination(text) else null } // the player redraws this screen 5 times a second: not on every redraw
                 invented?.let { Note(Icons.Rounded.Warning, stringResource(R.string.whisper_halluc, it), cs.error) }
-                if (!engines.server) TextButton(a.redo, Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.redo)) } // the server's text is the server's
+                TextButton(a.redo, Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.redo)) }
             } else {
                 Surface(Modifier.fillMaxWidth(), MaterialTheme.shapes.medium, cs.surfaceVariant) {
                     Column(Modifier.padding(start = 16.dp, top = 12.dp, end = 8.dp, bottom = 4.dp)) {

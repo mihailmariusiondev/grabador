@@ -150,12 +150,8 @@
     <string name="setup_intro">Unos pasos y Grabador graba tus llamadas solo.</string>
     <string name="setup_perms">Permisos</string>
     <string name="setup_perms_all">Todos los permisos concedidos</string>
+    <string name="setup_keys">Claves para pasar las llamadas a texto</string>
     <string name="setup_perms_granted">Ya concedidos: %1$s</string>
-    <string name="setup_where">¿Dónde se guardan las grabaciones?</string>
-    <string name="where_local">Solo en este móvil</string>
-    <string name="where_local_sub">Las grabaciones se quedan aquí y las pasas a texto con tus propias claves.</string>
-    <string name="where_server">En un servidor</string>
-    <string name="where_server_sub">Se guarda una copia en tu servidor y él pasa las llamadas a texto: no hacen falta claves.</string>
     <string name="setup_done">Listo</string>
     <string name="setup_ready">Todo listo: las llamadas se graban solas.</string>
     <string name="setup_not_ready">Aún falta algo. Puedes empezar ya y terminarlo después desde Ajustes.</string>
@@ -215,7 +211,7 @@
     <string name="server_password">Contraseña</string>
     <string name="server_password_kept">Sin cambios</string>
     <string name="disconnect_title">¿Desconectar del servidor?</string>
-    <string name="disconnect_body">Dejará de copiar tus grabaciones. No se borra nada, ni en el móvil ni en el servidor. Las llamadas nuevas se transcribirán en este móvil, con tus claves.</string>
+    <string name="disconnect_body">Dejará de copiar tus grabaciones y sus textos. No se borra nada, ni en el móvil ni en el servidor. Las llamadas se seguirán pasando a texto en este móvil.</string>
     <string name="last_copy">Última copia %1$s</string>
     <string name="last_copy_none">Aún no se ha copiado nada</string>
     <string name="ago_now">hace un momento</string>
@@ -240,7 +236,6 @@
     <string name="v_invalid">Dirección o contraseña no válidas</string>
     <string name="v_invalid_why">La dirección empieza por https://</string>
 
-    <string name="banner_none_btn">Conectar</string>
     <string name="banner_rejected_title">Tu servidor no acepta la contraseña</string>
     <string name="banner_rejected_body">Las grabaciones nuevas se quedan en el móvil, sin copiar.</string>
     <string name="banner_rejected_btn">Volver a conectar</string>
@@ -258,10 +253,10 @@
     <string name="cfg_title">Configuración</string>
     <string name="cfg_share">Compartir configuración</string>
     <string name="cfg_send">Compartir configuración</string>
-    <string name="cfg_nothing">Primero conecta un servidor o añade una clave.</string>
-    <string name="cfg_gets">El otro móvil recibirá la dirección de tu servidor y su contraseña, y guardará allí sus grabaciones.</string>
+    <string name="cfg_nothing">Primero añade una clave o conecta un servidor.</string>
     <string name="cfg_gets_keys">El otro móvil recibirá tus claves de transcripción.</string>
-    <string name="cfg_warning">Aviso: el enlace lleva la contraseña de tu servidor. Quien lo abra podrá usarlo. Envíalo solo a alguien de confianza y bórralo del chat después.</string>
+    <string name="cfg_gets_server">El otro móvil recibirá tus claves de transcripción y la dirección de tu servidor con su contraseña, y guardará allí sus copias.</string>
+    <string name="cfg_warning_server">Aviso: el enlace lleva tus claves y la contraseña de tu servidor. Quien lo abra podrá usarlas. Envíalo solo a alguien de confianza y bórralo del chat después.</string>
     <string name="cfg_warning_keys">Aviso: el enlace lleva tus claves. Quien lo abra podrá usarlas. Envíalo solo a alguien de confianza y bórralo del chat después.</string>
     <string name="cfg_share_go">Compartir</string>
     <string name="cfg_own_link">Lo ideal es que cada móvil tenga su propia contraseña: pídele a quien gestiona el servidor un enlace para este móvil. Así se puede quitar el acceso a un móvil sin tocar los demás.</string>
@@ -285,22 +280,23 @@
 
     <string name="diag_title">Diagnóstico</string>
     <string name="diag_more">y %1$d más</string>
+    <string name="log_share">Compartir registro</string>
+    <string name="log_help">El registro cuenta qué hizo la app y qué respondió cada servicio, sin claves ni textos de llamadas. Mándalo si algo falla.</string>
 
     <!-- the one status line of the main screen -->
     <string name="status_ok">Todo funciona</string>
     <string name="low_space_title">Poco espacio en el móvil</string>
-    <string name="issue_no_server">Falta conectar tu servidor</string>
-    <string name="issue_no_server_body">Las grabaciones se quedan en el móvil y no se pasan a texto hasta entonces.</string>
+    <string name="issue_upload">No se pudo subir alguna grabación</string>
+    <string name="issue_upload_body">Se reintenta sola. Si sigue igual, mira el estado de tu servidor en Ajustes o comparte el registro.</string>
+    <string name="issue_tx">No se pudo pasar a texto alguna grabación</string>
+    <string name="issue_tx_body">Se reintenta sola en unos minutos. El registro de Ajustes dice el motivo.</string>
     <string name="issue_stale">Hace más de un día que no se copia nada</string>
     <string name="issue_down">Tu servidor no responde</string>
-    <string name="issue_down_body">Mira que esté encendido. Las grabaciones se copian cuando vuelva.</string>
-    <string name="issue_no_tx">Tu servidor no pasa las llamadas a texto</string>
-    <string name="issue_no_tx_body">Pídele a quien lo gestiona que lo active, o elige «Solo en este móvil» en Ajustes.</string>
+    <string name="issue_down_body">Mira que esté encendido. Las copias se hacen cuando vuelva; la transcripción no espera.</string>
     <string name="issue_no_keys">No se pasa a texto: falta una clave</string>
     <string name="issue_languages">¿En qué idiomas son tus llamadas?</string>
     <string name="issue_languages_btn">Elegir idiomas</string>
     <string name="issue_no_keys_body">Añade una clave gratuita de Gemini en Ajustes.</string>
-    <string name="open_settings">Abrir Ajustes</string>
 
     <!-- languages -->
     <string name="lang_row">Idiomas de tus llamadas</string>
@@ -309,19 +305,16 @@
     <string name="setup_languages">Idiomas de tus llamadas</string>
     <string name="setup_languages_why">Para que el texto salga bien aunque se mezclen idiomas.</string>
 
-    <!-- where the recordings go -->
-    <string name="where_title">Dónde se guardan</string>
+    <!-- the optional server -->
+    <string name="sync_title">Sincronizar con un servidor</string>
+    <string name="sync_none">Opcional. Con un servidor, cada grabación y su texto se copian también allí. Las llamadas se pasan a texto siempre en este móvil, con tus claves.</string>
     <string name="connected_to">Conectado a %1$s</string>
-    <string name="not_connected">Sin conectar</string>
 
     <!-- transcription keys -->
     <string name="keys_title">Claves de transcripción</string>
     <string name="add_key">Añadir clave</string>
     <string name="keys_none">Sin claves: las llamadas no se pasan a texto</string>
     <string name="keys_howto">Una clave de Gemini es gratis: aistudio.google.com/apikey</string>
-    <string name="keys_server">Las pasa a texto tu servidor</string>
-    <string name="keys_server_no">Tu servidor no las pasa a texto: pídele a quien lo gestiona que lo active</string>
-    <string name="keys_server_later">Las pasará a texto tu servidor cuando lo conectes</string>
     <plurals name="keys_held">
         <item quantity="one">Tienes %d clave</item>
         <item quantity="other">Tienes %d claves</item>

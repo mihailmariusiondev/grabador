@@ -14,7 +14,6 @@ import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
-import androidx.work.OutOfQuotaPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
@@ -74,16 +73,17 @@ object Sync {
  * Copies every recording and every text the receiver has not confirmed ([runPass]): `PUT <url>/audio/<name>.m4a` and
  * `PUT <url>/texto/<name>.txt`, whole or in parts, with `X-Sha256` and `X-Device`. The receiver never replaces a stored file
  * (200 same bytes, 409 other bytes), so a repeat is harmless; the one exception is a re-transcribed text (a copy of its earlier version is in texto/old; `X-Replace: 1`), which becomes the newest
- * version while the old one is kept on the server. The sync never deletes anything on the phone.
+ * version while the old one is kept on the server. The sync never deletes anything on the phone. A server only receives: it never transcribes for the phone, and a failing sync never holds a text back.
+ * After the pass the app's log files go too (`PUT <url>/log/<name>`, the server's copy is replaced by the phone's); how that ends does not change how the pass ended.
  */
 class SyncWorker(private val c: Context, p: WorkerParameters) : Worker(c, p) {
     @Volatile private var conn: HttpURLConnection? = null
 
     override fun onStopped() { conn?.disconnect() }
 
-    override fun doWork(): Result {
+    override fun doWork(): Result = traced("sync") {
         val prefs = Prefs(c)
-        val target = prefs.backup ?: return Result.success()
+        val target = prefs.backup ?: return@traced Result.success()
         val url = target.url
         val up = Uploads(c)
         val recs = Library.list(c, 100_000)
@@ -94,90 +94,42 @@ class SyncWorker(private val c: Context, p: WorkerParameters) : Worker(c, p) {
                 if (text.isFile) Job(Uploads.TEXT + r.key, "texto/${r.name}.txt", Tx.rewritten(c, r.name)) { text.inputStream() } else null,
             )
         }
-        val end = runPass(jobs, up, url, HttpWire(url, target.token) { conn = it }, prefs.device,
-            stopped = { isStopped || prefs.backup != target }, languages = languagesHeader(prefs.languages)) ?: return Result.retry()
+        val wire = HttpWire(url, target.token) { conn = it }
+        val stop = { isStopped || prefs.backup != target }
+        diag("sync pass start host=${url.removePrefix("https://")} recordings=${recs.size}")
+        val end = runPass(jobs, up, url, wire, prefs.device, stopped = stop, languages = languagesHeader(prefs.languages)) ?: return@traced Result.retry()
         diag("sync pass jobs=${jobs.size} end=${end.last} retry=${end.retry}")
         up[Uploads.LAST] = "${end.last} $url"
-        if (end.last == "ok" || end.last == "error") {
-            Tx.kick(c) // what was just copied may already have its text on the server
-            if (prefs.serverTx == true && SrvText.pending(recs, up, url, System.currentTimeMillis()) { Tx.file(c, it.name).isFile }.isNotEmpty()) SrvText.kick(c) // and if not yet, the server tells the phone the moment it has
-        }
-        return if (end.retry) Result.retry() else Result.success()
+        if (end.last == "ok" || end.last == "error") runPass(logJobs(c, up, url), up, url, wire, prefs.device, stopped = stop)
+        if (end.retry) Result.retry() else Result.success()
     }
 }
 
+/** The current log is copied at most this often: every pass writes lines to it, so it is never "unchanged", and a megabyte on every 15-minute pass would cost the person's data plan. */
+internal const val LOG_EVERY_MS = 30 * 60_000L
+
 /**
- * A server that transcribes finishes a call in seconds to minutes, and the 15-minute watch would show the text that much late. So after an upload to it the phone asks for the text
- * with `X-Wait` ([Setup.fetchText]): the receiver holds the request until the text exists. One worker at a time ("srvtext"), at most [WAIT_S] seconds a run (WorkManager stops a worker at 10 minutes);
- * while a recording uploaded less than [WINDOW_MS] ago still has no text it queues itself again. After that the 15-minute watch is the fallback.
+ * The log files as they are now (a copy in memory: the file goes on growing while it is hashed and sent), each one replacing the server's copy of the same name; the current one only when
+ * [LOG_EVERY_MS] have passed since [ups] last confirmed it. The older ones are the same bytes until the next rotation, so the pass's hash check skips them.
  */
-object SrvText {
-    const val WAIT_S = 55 // under the 1 minute Android guarantees an expedited job and a Cloudflare proxy's 100 s
-    const val WINDOW_MS = 20 * 60_000L
-    private const val QUICK_MS = 30_000L // a 404 sooner than this was not a held wait: the server is not working on that audio
-    private const val RETRY_MS = 60_000L
-
-    /** Recordings the server confirmed less than [WINDOW_MS] before [now] that have no text, oldest upload first (the server's queue order) with the time of their receipt. */
-    internal fun pending(recs: List<Library.Rec>, ups: Store, url: String, now: Long, hasText: (Library.Rec) -> Boolean) =
-        recs.mapNotNull { r -> confirmedAt(ups[r.key], url)?.takeIf { now - it < WINDOW_MS && !hasText(r) && r.key !in Library.busy }?.let { r to it } }.sortedBy { it.second }
-
-    /** The delay before the next run, null = stop. A recording still without text after a wait shorter than [QUICK_MS] is not being worked on: a minute's rest, no hot loop against a server that answers 404 at once. */
-    internal fun next(anyPending: Boolean, stuck: Boolean, waitedMs: Long): Long? = when {
-        !anyPending -> null
-        stuck && waitedMs < QUICK_MS -> RETRY_MS
-        else -> 0
-    }
-
-    /** Queues a run unless one is already waiting (the same rule as [Sync.kick]); the first one of an upload is expedited, a delayed one cannot be. */
-    fun kick(c: Context, delayMs: Long = 0) {
-        val wm = WorkManager.getInstance(c)
-        val states = wm.getWorkInfosForUniqueWork("srvtext")
-        states.addListener({
-            if (Sync.needsPass(states.get().map { it.state })) wm.enqueueUniqueWork("srvtext", ExistingWorkPolicy.APPEND_OR_REPLACE,
-                OneTimeWorkRequestBuilder<SrvTextWorker>().setConstraints(Sync.net).apply {
-                    if (delayMs > 0) setInitialDelay(delayMs, TimeUnit.MILLISECONDS) else setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
-                }.build())
-        }, Runnable::run)
-    }
-}
-
-/** Asks for the text of the oldest recent upload without one, holding up to [SrvText.WAIT_S] seconds; then [SrvText.next] decides about another run. */
-class SrvTextWorker(private val c: Context, p: WorkerParameters) : Worker(c, p) {
-    override fun doWork(): Result {
-        val prefs = Prefs(c)
-        val target = prefs.backup ?: return Result.success()
-        if (prefs.serverTx != true) return Result.success()
-        val ups = Uploads(c)
-        fun pending() = SrvText.pending(Library.list(c, 100_000), ups, target.url, System.currentTimeMillis()) { Tx.file(c, it.name).isFile }
-        val first = pending().firstOrNull()?.first ?: return Result.success()
-        val t0 = System.currentTimeMillis()
-        // the Tx lock: a watch pass asking for the same text at the same moment would write the same temp file
-        // then the others without waiting: a stuck oldest one must not keep back texts the server already made
-        val fail = synchronized(Tx) {
-            Tx.serverTexts(c, target, prefs.device, listOf(first), ups, TxStates(c), fetch = { u, t, d, n, s -> Setup.fetchText(u, t, d, n, s, SrvText.WAIT_S) })
-                ?: Tx.serverTexts(c, target, prefs.device, pending().map { it.first }, ups, TxStates(c))
-        }
-        if (fail != null) return Result.retry() // unreachable or refused: backed off by WorkManager until the window ends (pending() is empty then)
-        val left = pending()
-        SrvText.next(left.isNotEmpty(), left.any { it.first.key == first.key }, System.currentTimeMillis() - t0)?.let { SrvText.kick(c, it) }
-        return Result.success()
-    }
-}
+internal fun logJobs(c: Context, ups: Store, url: String, now: Long = System.currentTimeMillis()) = AppLog.files(c)
+    .filter { f -> f.name != AppLog.NAME || confirmedAt(ups["~log:${f.name}"], url)?.let { now - it >= LOG_EVERY_MS } != false }
+    .mapNotNull { f -> runCatching { f.readBytes() }.getOrNull()?.let { b -> Job("~log:${f.name}", "log/${f.name}", replace = true) { b.inputStream() } } } // a file rotated away at this very moment is simply not sent this time
 
 /**
- * Every 15 minutes: queues a backup pass and a transcription pass for leftovers, and posts the one "calls are not being
+ * Every 15 minutes: queues a backup pass (when a server is set) and a transcription pass for leftovers, and posts the one "calls are not being
  * recorded" notification when the accessibility service, after having run, is switched off or not running.
  */
 class WatchWorker(private val c: Context, p: WorkerParameters) : Worker(c, p) {
-    override fun doWork(): Result {
-        runCatching { Library.recoverOrphans(c) } // a raw file a full disk could not save is retried here, not only when the service restarts
-        runCatching { Setup.refresh(Prefs(c)) } // does the server transcribe? it can change with its owner's setup
+    override fun doWork(): Result = traced("watch") {
+        runCatching { Library.recoverOrphans(c) }.onFailure { diag("recovery in the watch failed", it) } // a raw file a full disk could not save is retried here, not only when the service restarts
         Sync.kick(c)
         Tx.kick(c)
         var running = GrabadorService.instance != null
         if (!running && accessibilityOn(c)) { Thread.sleep(15_000); running = GrabadorService.instance != null } // a cold process: Android binds it a moment later
+        diagState(c, "watch")
         Alert.check(c, accessibilityOn(c), running)
-        return Result.success()
+        Result.success()
     }
 }
 
@@ -204,7 +156,9 @@ object Alert {
     /** Posts the alert once per breakage: again only after the service has run in between ([clear]). */
     fun check(c: Context, enabled: Boolean, running: Boolean) {
         val prefs = Prefs(c)
-        if (accessibilityAlert(prefs.everConnected, enabled, running) && !prefs.alerted && post(c)) prefs.alerted = true
+        val broken = accessibilityAlert(prefs.everConnected, enabled, running)
+        if (broken) diag("calls are not being recorded: accessibility enabled=$enabled running=$running alerted=${prefs.alerted}")
+        if (broken && !prefs.alerted && post(c)) { prefs.alerted = true; diag("alert notification posted") }
     }
 
     fun clear(c: Context) {

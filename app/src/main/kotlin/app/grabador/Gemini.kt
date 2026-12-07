@@ -18,13 +18,13 @@ import java.util.Base64
 
 const val GEMINI_API = "https://generativelanguage.googleapis.com/v1beta"
 /**
- * The models, best first. The free tier counts per project AND per model: 20 requests a day (RPD) for the first four, 500 for the two lite ones; the day resets at midnight Pacific.
+ * The models, best first. The free tier counts per project AND per model: 20 requests a day (RPD) for the first three, 500 for the two lite ones; the day resets at midnight Pacific.
  * A piece goes to the first model that has a usable key; a daily 429 on one model leaves the key free for the next ones.
  */
-val GEMINI_MODELS = listOf("gemini-3.8-flash", "gemini-3.6-flash", "gemini-3-flash", "gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
+val GEMINI_MODELS = listOf("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
 /** The two with 500 requests a day: re-transcribing old texts uses only these, never the 20-a-day ones that new calls need. */
 val GEMINI_LITE = GEMINI_MODELS.takeLast(2)
-/** Gap between two requests of one (key, model): the free tier allows 5 requests a minute for the four 20-a-day models and 15 for the two lite ones (https://ai.google.dev/gemini-api/docs/rate-limits.md.txt). An unknown model is paced like the slow ones. */
+/** Gap between two requests of one (key, model): the free tier allows 5 requests a minute for the three 20-a-day models and 15 for the two lite ones (https://ai.google.dev/gemini-api/docs/rate-limits.md.txt). An unknown model is paced like the slow ones. */
 fun geminiGapMs(model: String) = 60_000L / if (model in GEMINI_LITE) 15 else 5
 /** Piece length: the longest the model followed to the end in the measurements above. */
 const val PIECE_US = 600_000_000L
@@ -174,12 +174,18 @@ class Gemini(keys: List<String>, private val ledger: Ledger, private val languag
                 if (wait > 0) Thread.sleep(wait)
                 requests.incrementAndGet()
                 bad = false
-                val (code, body, header) = try { post(k, model, b64) } catch (e: IOException) { why = e.toString(); onProblem(why); break@turn }
+                val t0 = System.currentTimeMillis()
+                val line = "gemini model=$model key=${mask(k.token)} bytes=${b64.size}"
+                val (code, body, header) = try { post(k, model, b64) } catch (e: IOException) {
+                    why = e.toString(); onProblem(why); diag("$line failed ms=${System.currentTimeMillis() - t0} ${AppLog.why(e)}"); break@turn
+                }
+                diag("$line http=$code ms=${System.currentTimeMillis() - t0}${if (code == 200) "" else " " + rejection(body)}")
                 when {
                     code == 200 -> {
                         ledger.markWorked(k)
                         val r = parseGemini(body)
-                        why = geminiProblem(r.text, r.finish, seconds) ?: return Gem.Text(r.text, model)
+                        why = geminiProblem(r.text, r.finish, seconds) ?: return Gem.Text(r.text, model).also { diag("$line answer chars=${r.text.length} finish=${r.finish}") }
+                        diag("$line answer rejected: ${why.substringBefore(':')} chars=${r.text.length} finish=${r.finish}") // the tail of a "line repeated" reason is words of the call
                         bad = true
                         onProblem(why)
                         if (why == "empty") return Gem.Empty(model) // STOP with nothing: silence or not, the caller decides
@@ -196,6 +202,9 @@ class Gemini(keys: List<String>, private val ledger: Ledger, private val languag
         return if (soon - System.currentTimeMillis() > DAILY_FROM_MS) Gem.Out(soon) else Gem.Later(why, bad) // every pair on a daily 429 after the last try
     }
 
+    /** Why Google said no, for the log: the error's status and message (never the audio or a text), cut short. */
+    private fun rejection(body: String) = runCatching { JSONObject(body).getJSONObject("error") }.getOrNull()?.let { "${it.optString("status")} ${it.optString("message").take(160)}".trim() } ?: "no error object"
+
     private fun cool(k: CfKey, model: String, body: String, retryAfter: Double?) {
         val delay = runCatching { JSONObject(body).getJSONObject("error").getJSONArray("details") }.getOrNull()
             ?.let { d -> (0 until d.length()).firstNotNullOfOrNull { d.getJSONObject(it).optString("retryDelay").removeSuffix("s").toDoubleOrNull() } }
@@ -204,6 +213,7 @@ class Gemini(keys: List<String>, private val ledger: Ledger, private val languag
             nextPacificMidnightMs(now)
         } else now + (((delay ?: retryAfter ?: GEMINI_COOL_S) * 1000).toLong() + 1000)
         ledger.cool(k, model, until)
+        diag("gemini model=$model key=${mask(k.token)} cooling for ${(until - now) / 1000} s")
     }
 
     /** POST :generateContent with the audio inline (base64 of [b64]); the key goes in `x-goog-api-key`, never in the URL; no redirects, bounded timeouts. */

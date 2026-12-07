@@ -3,9 +3,16 @@ package app.grabador
 import android.content.Context
 import android.media.AudioDeviceInfo
 import androidx.test.core.app.ApplicationProvider
+import app.grabador.ui.Issue
+import app.grabador.ui.Perms
+import app.grabador.ui.Server
+import app.grabador.ui.ServerKind
+import app.grabador.ui.issue
+import app.grabador.ui.needsSetup
 import app.grabador.ui.peakText
 import app.grabador.ui.providerName
 import app.grabador.ui.sizeText
+import app.grabador.ui.Engines
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -34,58 +41,49 @@ class SetupTest {
         assertNull(backupConfig(ok.url, "token with spaces"))
     }
 
-    @Test fun theServerAnswersOnlyWhetherItTranscribesAndTheAnswerBelongsToTheSavedServer() {
-        assertEquals(true, Setup.parseConfig("""{"transcribes":true}""")); assertEquals(false, Setup.parseConfig("""{"transcribes":false,"x":1}"""))
-        assertNull(Setup.parseConfig("not json")); assertNull(Setup.parseConfig("[1]")); assertNull(Setup.parseConfig("{}")); assertNull(Setup.parseConfig("""{"gemini_keys":["k"]}"""))
+    @Test fun aReceiverIsRecognisedFromItsConfigAnswerAndChangingTheServerForgetsTheOldOne() {
+        assertTrue(Setup.isReceiver("""{"transcribes":true}""")); assertTrue(Setup.isReceiver("""{"transcribes":false,"x":1}""")) // whether it transcribes is its owner's business, not the phone's
+        assertTrue(!Setup.isReceiver("not json")); assertTrue(!Setup.isReceiver("[1]")); assertTrue(!Setup.isReceiver("{}")); assertTrue(!Setup.isReceiver("""{"gemini_keys":["k"]}"""))
         val p = Prefs(c)
         val a = backupConfig("https://first.example.invalid", token)!!
         val b = backupConfig("https://second.example.invalid", token)!!
-        assertNull(p.serverTx)
-        p.configureBackup(a)
-        assertTrue(p.rememberTranscribes(a, true)); assertEquals(true, Prefs(c).serverTx)
-        assertTrue(!p.rememberTranscribes(b, false)); assertEquals(true, p.serverTx) // an answer of another server is not kept
-        p.configureBackup(b)
-        assertNull(p.serverTx) // a new server is asked again
-        p.rememberTranscribes(b, false); p.configureBackup(null)
-        assertNull(Prefs(c).backup); assertNull(Prefs(c).serverTx)
-        assertTrue(!p.rememberTranscribes(b, true))
-    }
-
-    @Test fun whoTranscribesFollowsTheStorageAndTheServer() {
-        assertEquals(Mode.Phone, transcriber(null, false)) // a fresh install: the person's own keys
-        assertEquals(Mode.Phone, transcriber(STORAGE_LOCAL, false))
-        assertEquals(Mode.Server, transcriber(STORAGE_SERVER, false)) // chose a server, not connected yet: the phone still does not transcribe
-        assertEquals(Mode.Server, transcriber(null, true)); assertEquals(Mode.Server, transcriber(STORAGE_SERVER, true))
-        val p = Prefs(c)
-        assertEquals(Mode.Phone, p.mode)
-        p.storage = STORAGE_SERVER; assertEquals(Mode.Server, p.mode)
-        p.storage = STORAGE_LOCAL; assertEquals(Mode.Phone, p.mode)
-        p.configureBackup(backupConfig("https://first.example.invalid", token)); assertEquals(Mode.Server, p.mode)
+        assertNull(p.backup)
+        p.configureBackup(a); assertEquals(a, Prefs(c).backup)
+        p.configureBackup(b); assertEquals(b, Prefs(c).backup)
+        p.configureBackup(null); assertNull(Prefs(c).backup)
     }
 
     private fun old() = c.getSharedPreferences("grabador", Context.MODE_PRIVATE)
 
-    @Test fun aPhoneFrom1110WithAServerBecomesServerModeAndDropsWhatTheServerGave() {
-        old().edit().putString("url", "https://first.example.invalid").putString("token", token)
+    @Test fun aPhoneFrom1110WithAServerKeepsItAsTheSyncTargetAndDropsWhatTheServerGave() {
+        old().edit().remove("v").putString("url", "https://first.example.invalid").putString("token", token) // the Application has already started the preferences: an old phone has no version marker
             .putString("gemini", "server-gemini-key").putString("cf", "srvacc srvtok").putInt("retx_daily", 150).putBoolean("server_keys", false)
             .putString("mgemini", "AIza" + "a".repeat(35)).putString("mcf", "0123456789abcdef0123456789abcdef " + "t".repeat(40)).putString("bubble", "calls").apply()
         val p = Prefs(c)
-        assertEquals(STORAGE_SERVER, p.storage); assertEquals(Mode.Server, p.mode)
         assertEquals(backupConfig("https://first.example.invalid", token), p.backup) // the server stays
-        for (gone in listOf("gemini", "cf", "retx_daily", "server_keys")) assertTrue(gone, !old().contains(gone)) // what it handed out is dropped
-        assertEquals(listOf("AIza" + "a".repeat(35)), p.geminiKeys); assertEquals(1, p.cfKeys.size) // the typed ones are kept for "Solo en este móvil"
-        assertEquals("calls", p.bubble)
-        // once: a later choice is not undone by the next start
-        p.storage = STORAGE_LOCAL; p.configureBackup(null)
-        assertEquals(STORAGE_LOCAL, Prefs(c).storage); assertNull(Prefs(c).backup)
+        for (gone in listOf("gemini", "cf", "retx_daily", "server_keys", "storage", "server_tx")) assertTrue(gone, !old().contains(gone)) // what it handed out and the old choice are dropped
+        assertEquals(listOf("AIza" + "a".repeat(35)), p.geminiKeys); assertEquals(1, p.cfKeys.size) // the typed ones are what the phone transcribes with
+        assertEquals("calls", p.bubble); assertEquals(3, old().getInt("v", 0))
     }
 
-    @Test fun aPhoneFrom1110WithoutAServerKeepsItsChoice() {
-        old().edit().putString("storage", STORAGE_LOCAL).putString("mgemini", "AIza" + "b".repeat(35)).putString("gemini", "stale").apply()
+    @Test fun aPhoneFrom1130InServerModeStaysConnectedAndTranscribesLocally() {
+        old().edit().putInt("v", 2).putString("url", "https://first.example.invalid").putString("token", token).putString("storage", "server").putBoolean("server_tx", true).apply()
         val p = Prefs(c)
-        assertEquals(STORAGE_LOCAL, p.storage); assertEquals(Mode.Phone, p.mode); assertEquals(listOf("AIza" + "b".repeat(35)), p.geminiKeys); assertTrue(!old().contains("gemini"))
-        old().edit().clear().apply()
-        assertNull(Prefs(c).storage) // a fresh install: not asked yet
+        assertEquals(backupConfig("https://first.example.invalid", token), p.backup) // still where copies go
+        assertTrue(!old().contains("storage") && !old().contains("server_tx"))
+        assertEquals(3, old().getInt("v", 0))
+        // no keys yet: the guide asks for them (typed or from a link), and the status line says so; nothing waits for the server
+        assertTrue(needsSetup(Perms(true, true, true, true, true, true, true), p.geminiKeys.size + p.cfKeys.size))
+        assertEquals(Issue.NoKeys, issue(null, Engines(0, 0), Server(ServerKind.Ok), false))
+        addKey(p, "AIza" + "c".repeat(35))
+        assertEquals(listOf("AIza" + "c".repeat(35)), Prefs(c).geminiKeys)
+        assertNull(issue(null, Engines(1, 0), Server(ServerKind.Ok), false))
+    }
+
+    @Test fun aPhoneFrom1110WithoutAServerKeepsItsKeys() {
+        old().edit().remove("v").putString("storage", "local").putString("mgemini", "AIza" + "b".repeat(35)).putString("gemini", "stale").apply()
+        val p = Prefs(c)
+        assertNull(p.backup); assertEquals(listOf("AIza" + "b".repeat(35)), p.geminiKeys); assertTrue(!old().contains("gemini")); assertTrue(!old().contains("storage"))
     }
 
     @Test fun theLanguagesDefaultToThePhoneAndAreKeptValid() {

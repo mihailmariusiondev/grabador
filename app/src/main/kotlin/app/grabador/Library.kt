@@ -12,7 +12,6 @@ import android.net.Uri
 import android.os.Bundle
 import android.provider.CallLog
 import android.provider.MediaStore
-import android.util.Log
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
@@ -23,7 +22,6 @@ val AUDIO_READ: String get() = if (android.os.Build.VERSION.SDK_INT >= 33) andro
 
 /** Finished recordings live in MediaStore at Recordings/Grabador/; unfinished ADTS files in filesDir/pending/<id>.aac. */
 object Library {
-    private const val TAG = "Grabador"
     private const val DIR = "Recordings/Grabador/"
     private val AUDIO = MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
 
@@ -51,6 +49,7 @@ object Library {
         try {
             val end = adtsEnd(src)
             val meta = id?.let { recs[it] }
+            diag("save ${id ?: "old"} raw=${src.length()} bytes valid=$end")
             if (end == 0L) { // nothing was captured: the raw file is worth nothing, but the attempt must show in the list
                 Marks(c).add(Marks.FAILED, "${meta?.start ?: src.lastModified()}|${meta?.kind ?: "manual"}|empty")
                 src.delete(); id?.let(recs::remove); return Saved.Empty
@@ -58,7 +57,7 @@ object Library {
             if (end < src.length()) RandomAccessFile(src, "rw").use { it.setLength(end) } // a half-written last frame
             meta?.uri?.let(Uri::parse)?.let { old ->
                 when (pending(cr, old)) {
-                    false -> { if (src.delete()) recs.remove(id!!); return Saved.Ok } // published last time; only the delete was lost (the link stays until it works)
+                    false -> { diag("save ${id ?: "old"} was already published, only the raw file is removed"); if (src.delete()) recs.remove(id!!); return Saved.Ok } // published last time; only the delete was lost (the link stays until it works)
                     true -> cr.delete(old, null, null)
                     null -> {}
                 }
@@ -74,9 +73,10 @@ object Library {
             check(readable(c, uri)) { "result does not read back" }
             check(cr.update(uri, ContentValues().apply { put(MediaStore.Audio.Media.IS_PENDING, 0) }, null, null) == 1) { "publish affected no row" }
             if (src.delete()) id?.let(recs::remove) // a raw file that would not go keeps its link: the next sweep finds the published row and only deletes
+            diag("save ${id ?: "old"} published")
             return Saved.Ok
         } catch (t: Throwable) {
-            Log.e(TAG, "save failed, keeping the raw file for retry", t)
+            diag("save ${id ?: "old"} failed, keeping the raw file for retry", t)
             uri?.let { u -> runCatching { if (pending(cr, u) == true) cr.delete(u, null, null) } }
             return Saved.Failed
         }
@@ -149,7 +149,7 @@ object Library {
             cr.query(AUDIO, arrayOf(MediaStore.Audio.Media._ID, MediaStore.Audio.Media.DISPLAY_NAME), q, null)?.use {
                 while (it.moveToNext()) if (idOf(it.getString(1).removeSuffix(".m4a")) !in busy) cr.delete(ContentUris.withAppendedId(AUDIO, it.getLong(0)), null, null)
             }
-        }.onFailure { Log.w(TAG, "pending rows not reconciled", it) }
+        }.onFailure { diag("pending rows not reconciled", it) }
         val recs = Recs(c)
         val marks = Marks(c)
         pendingDir(c).listFiles { f -> f.extension == "aac" }?.forEach { f ->
@@ -162,6 +162,7 @@ object Library {
                 meta != null -> fileName(meta.start, meta.kind, meta.number, id)
                 else -> fileName(f.lastModified(), "manual", null, id)
             }
+            diag("recovery of ${id ?: "old"}: raw file of ${f.length()} bytes")
             if (save(c, f, name, id) == Saved.Ok) marks.add(Marks.RECOVERED, id ?: name.take(19))
         }
     }
@@ -190,7 +191,8 @@ object Library {
      */
     fun delete(c: Context, uri: Uri, name: String): Boolean {
         if (!deletable(c, name)) return false
-        val gone = runCatching { c.contentResolver.delete(uri, null, null) > 0 }.onFailure { Log.w(TAG, "delete refused", it) }.getOrDefault(false)
+        val gone = runCatching { c.contentResolver.delete(uri, null, null) > 0 }.onFailure { diag("delete refused", it) }.getOrDefault(false)
+        diag("delete ${tag(idOf(name) ?: name)} gone=$gone")
         if (gone) forget(c, name)
         return gone
     }

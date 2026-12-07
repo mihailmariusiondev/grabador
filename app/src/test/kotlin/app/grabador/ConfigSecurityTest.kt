@@ -140,8 +140,8 @@ class ConfigSecurityTest {
     }
 
     @Test fun checkTellsReceiversFromEverythingElse() {
-        assertTrue((check(200, """{"transcribes":true}""") as Setup.Check.Ok).transcribes)
-        assertFalse((check(200, """{"transcribes":false}\n""") as Setup.Check.Ok).transcribes) // a receiver that only stores
+        assertEquals(Setup.Check.Ok, check(200, """{"transcribes":true}"""))
+        assertEquals(Setup.Check.Ok, check(200, """{"transcribes":false}\n""")) // a receiver that only stores
         assertEquals(Setup.Check.NotReceiver, check(200, """{"gemini_keys":["k"]}""")) // an old receiver that hands out keys: not this one
         assertEquals(Setup.Check.NotReceiver, check(200, """{"transcribes":"yes"}""")); assertEquals(Setup.Check.NotReceiver, check(200, "{}"))
         assertEquals(Setup.Check.NotReceiver, check(503, "config unavailable\n")) // the 1.11 answer of a receiver with no engine: a receiver answers 200 now, so a 503 is some other server

@@ -22,7 +22,6 @@ import android.os.SystemClock
 import android.telephony.PhoneStateListener
 import android.telephony.TelephonyCallback
 import android.telephony.TelephonyManager
-import android.util.Log
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -58,7 +57,6 @@ class GrabadorService : AccessibilityService() {
         /** The accessibility service is really running (enabled in Settings is not enough: Android may not have started it). */
         var connected by mutableStateOf(false)
             private set
-        private const val TAG = "Grabador"
         private const val CHANNEL = "rec_quiet" // "rec" was IMPORTANCE_LOW and a channel cannot be lowered after creation
         private const val NOTIF_ID = 1
         private const val DISC_DP = 40 // idle dot, Wispr-Flow small; recording widens into the time · ■ pill
@@ -91,7 +89,10 @@ class GrabadorService : AccessibilityService() {
     private var earpieceMs = 0L // time the current call recording spent with the call on the earpiece
 
     private val callback = object : TelephonyCallback(), TelephonyCallback.CallStateListener {
-        override fun onCallStateChanged(state: Int) { callState = state; act(brain.onCall(state, prefs.auto)) }
+        override fun onCallStateChanged(state: Int) {
+            diag("call state ${callName(state)} auto=${prefs.auto}")
+            callState = state; act(brain.onCall(state, prefs.auto))
+        }
     }
 
     @Suppress("DEPRECATION") // the only call-state callback that carries the caller's number (needs READ_CALL_LOG)
@@ -103,6 +104,7 @@ class GrabadorService : AccessibilityService() {
     val level get() = recorder?.level ?: 0f
 
     override fun onServiceConnected() {
+        diag("accessibility service connected")
         instance = this
         connected = true
         prefs.everConnected = true
@@ -115,19 +117,21 @@ class GrabadorService : AccessibilityService() {
         recover()
         handler.postDelayed(::recover, 60_000) // a raw file a dying process left a moment ago, or one a full disk could not save
         refresh()
+        diagState(this, "service connected")
     }
 
     private fun recover() = Thread {
-        runCatching { Library.recoverOrphans(this) }.onFailure { Log.e(TAG, "recovery failed", it) }
+        runCatching { Library.recoverOrphans(this) }.onFailure { diag("recovery failed", it) }
         handler.post { saved++ }
         Sync.kick(this)
         Tx.now(this)
     }.start()
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
-    override fun onInterrupt() {}
+    override fun onInterrupt() { diag("accessibility service interrupted") }
 
     override fun onDestroy() {
+        diag("accessibility service destroyed")
         instance = null
         connected = false
         handler.removeCallbacksAndMessages(null)
@@ -146,11 +150,13 @@ class GrabadorService : AccessibilityService() {
         if (!listening && checkSelfPermission(android.Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED) {
             getSystemService(TelephonyManager::class.java).registerTelephonyCallback(mainExecutor, callback)
             listening = true
+            diag("call-state listener registered")
         }
         if (!numberListening && checkSelfPermission(android.Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED
             && checkSelfPermission(android.Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED) {
             @Suppress("DEPRECATION") getSystemService(TelephonyManager::class.java).listen(numberListener, PhoneStateListener.LISTEN_CALL_STATE)
             numberListening = true
+            diag("call-number listener registered")
         }
         syncBubble()
     }
@@ -162,6 +168,7 @@ class GrabadorService : AccessibilityService() {
     fun userStop(id: String) = act(brain.userStop(id))
 
     private fun act(a: Act) {
+        if (a != Act.None) diag("act ${a.javaClass.simpleName} ${(a as? Act.Start)?.let { "id=${it.id} kind=${it.kind} auto=${it.auto}" } ?: (a as? Act.Stop)?.let { "id=${it.id}" }.orEmpty()}")
         when (a) {
             is Act.Start -> begin(a)
             is Act.Stop -> end(a.id)
@@ -191,7 +198,7 @@ class GrabadorService : AccessibilityService() {
         val ok = try {
             startForeground(NOTIF_ID, notification(a.id), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE); true
         } catch (t: Throwable) {
-            Log.w(TAG, "foreground promotion refused (retried=$retried)", t); false
+            diag("foreground promotion refused (retried=$retried)", t); false
         }
         when {
             ok -> open(a, if (retried) "bubble" else "direct")
@@ -205,9 +212,10 @@ class GrabadorService : AccessibilityService() {
         val r = try {
             getSystemService(AudioManager::class.java).let { am -> Recorder(this, File(Library.pendingDir(this), "${a.id}.aac"), am, wantedInput(am)) }
         } catch (t: Throwable) {
-            Log.e(TAG, "recorder start failed", t)
+            diag("recorder start failed", t)
             return fail(a, R.string.rec_failed, "rec")
         }
+        diag("recording started id=${a.id} kind=${a.kind} fgs=$fgs source=$SOURCE_NAME")
         facts.put(a.id, Fact(SOURCE_NAME, fgs))
         recorder = r
         fellBack = false
@@ -220,6 +228,7 @@ class GrabadorService : AccessibilityService() {
 
     /** Nothing was recorded: say so on screen and in the list, free everything. */
     private fun fail(a: Act.Start, msg: Int, why: String) {
+        diag("recording ${a.id} not started: $why")
         error = msg
         Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
         marks.add(Marks.FAILED, "${recs[a.id]?.start ?: System.currentTimeMillis()}|${a.kind}|$why")
@@ -289,6 +298,7 @@ class GrabadorService : AccessibilityService() {
      */
     private fun end(id: String) {
         val r = recorder
+        diag("recording stop id=$id recorderOpen=${r != null}")
         if (r == null) { cancelled = id; return } // still waiting for the foreground answer: promote() abandons it
         val ambiguous = brain.ambiguous
         if (earpieceMs >= EARPIECE_MARK_MS) marks.add(Marks.EARPIECE, id)
@@ -320,11 +330,13 @@ class GrabadorService : AccessibilityService() {
                 else -> m.with(number = callLogNumber(m.kind, m.start) ?: m.number)
             }
             recs[id] = final
-            if (Library.save(this, r.file, fileName(final.start, final.kind, final.number, id), id) == Library.Saved.Failed) {
+            val saved = Library.save(this, r.file, fileName(final.start, final.kind, final.number, id), id)
+            diag("recording $id saved=$saved kind=${final.kind} numberKnown=${final.number != null} peak=${r.peakMax} broken=${r.broken} silence=${r.silenceMark()}")
+            if (saved == Library.Saved.Failed) {
                 handler.post { error = R.string.save_failed }
             }
         } catch (t: Throwable) {
-            Log.e(TAG, "finishing $id failed, the raw file stays for recovery", t)
+            diag("finishing $id failed, the raw file stays for recovery", t)
             handler.post { error = R.string.save_failed }
         } finally {
             Library.busy -= id
@@ -432,8 +444,9 @@ class GrabadorService : AccessibilityService() {
             true
         }
         // a window token HyperOS withdrew must never take the recording down with it
-        if (runCatching { wm.addView(b, p) }.onFailure { Log.w(TAG, "bubble not shown", it) }.isFailure) return null
+        if (runCatching { wm.addView(b, p) }.onFailure { diag("bubble not shown", it) }.isFailure) return null
         bubble = b
+        diag("bubble shown")
         return b
     }
 
@@ -481,6 +494,9 @@ class GrabadorService : AccessibilityService() {
         private companion object { const val RED = 0xFFE5484D.toInt() }
     }
 }
+
+/** The call state as the log names it. */
+private fun callName(state: Int) = when (state) { TelephonyManager.CALL_STATE_IDLE -> "idle"; TelephonyManager.CALL_STATE_RINGING -> "ringing"; TelephonyManager.CALL_STATE_OFFHOOK -> "offhook"; else -> "unknown($state)" }
 
 /** The Parar action of recording [id]'s notification. The id is in the intent's data, which is what tells PendingIntents apart: with one intent for every recording FLAG_UPDATE_CURRENT would rewrite an older action's id to the newest. */
 internal fun stopAction(c: Context, id: String): PendingIntent = PendingIntent.getBroadcast(

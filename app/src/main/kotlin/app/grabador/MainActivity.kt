@@ -50,6 +50,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import app.grabador.ui.AppTheme
 import app.grabador.ui.Fix
@@ -91,6 +92,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        diag("ui opened restored=${savedInstanceState != null}")
         enableEdgeToEdge()
         if (savedInstanceState == null) take(intent) // a recreated activity (rotation) must not ask again
         setContent { AppTheme(isSystemInDarkTheme()) { App(link) { link = null } } }
@@ -103,7 +105,7 @@ class MainActivity : ComponentActivity() {
 
     /** Shows the link once; the intent keeps no data afterwards, so re-opening the task from the recents list cannot ask again. */
     private fun take(i: Intent?) {
-        configLink(i)?.let { link = it }
+        configLink(i)?.let { link = it; diag("ui configuration link opened") }
         if (i?.data != null) setIntent(Intent(i).setData(null))
     }
 }
@@ -156,10 +158,14 @@ private fun App(link: Uri?, clearLink: () -> Unit) {
     var deleting by remember { mutableStateOf<String?>(null) } // recording whose system delete dialog is open
     val consent = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { res ->
         val name = deleting.also { deleting = null }
+        diag("ui delete consent result=${res.resultCode}")
         if (name != null && res.resultCode == android.app.Activity.RESULT_OK) { Library.forget(ctx, name); detail = null; tick++ }
         else scope.launch { host.showSnackbar(ctx.getString(R.string.delete_failed)) }
     }
-    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { tick++; GrabadorService.instance?.refresh() }
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
+        diag("ui permission answer ${res.entries.joinToString { "${it.key.substringAfterLast('.')}=${it.value}" }}")
+        tick++; GrabadorService.instance?.refresh(); diagState(ctx, "permission answer")
+    }
 
     DisposableEffect(Unit) { // workers write backup and transcription states from the background: redraw when they change
         val l = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> tick++ }
@@ -183,6 +189,7 @@ private fun App(link: Uri?, clearLink: () -> Unit) {
         tick++
         check = null // what was true before leaving is not known to still be
         GrabadorService.instance?.refresh()
+        diagState(ctx, "screen resumed")
         onPauseOrDispose {}
     }
 
@@ -220,28 +227,24 @@ private fun App(link: Uri?, clearLink: () -> Unit) {
         )
     }
     val backup = remember(tick) { prefs.backup }
-    val storage = remember(tick) { prefs.storage }
+    val keyCount = remember(tick) { prefs.geminiKeys.size + prefs.cfKeys.size }
     val server = serverState(backup != null, online, last, items.filter { it.uri != null }.flatMap { listOfNotNull(it.up to it.since, it.textUp?.let { u -> u to it.textSince }) })
     val serverView = backup?.let { ServerView(it.url, verdict(check, server), checking, items.mapNotNull { i -> i.upAt }.maxOrNull()) }
-    val showSetup = setupOpen || (needsSetup(perms, backup != null, storage) && !skipped && live == null) // never over a recording: Parar lives on the main screen
+    val showSetup = setupOpen || (needsSetup(perms, keyCount) && !skipped && live == null) // never over a recording: Parar lives on the main screen
     BackHandler(showSetup) { setupOpen = false; skipped = true }
 
     fun applyServer(target: BackupConfig?) {
         if (target == prefs.backup) return
+        diag("ui sync server ${if (target != null) "set host=${target.url.removePrefix("https://")}" else "removed"}")
         prefs.configureBackup(target)
-        prefs.storage = if (target != null) STORAGE_SERVER else STORAGE_LOCAL // a server is the answer "also on my server"; removing it is "only on this phone", asked no more
         check = null
         androidx.work.WorkManager.getInstance(ctx).cancelUniqueWork("sync")
         tick++
-        if (target != null) {
-            Sync.kick(ctx)
-            scope.launch(Dispatchers.IO) { Setup.refresh(prefs); Tx.kick(ctx) }
-        }
-        Tx.kick(ctx) // who transcribes may have changed
+        if (target != null) Sync.kick(ctx)
     }
-    /** Asks the server; a connection saves it (and its keys), and the answer is what the cards show. */
-    suspend fun test(target: BackupConfig): ServerResult = when (val c = withContext(Dispatchers.IO) { Setup.check(target.url, target.token) }) {
-        is Setup.Check.Ok -> { applyServer(target); prefs.rememberTranscribes(target, c.transcribes); Tx.kick(ctx); check = ServerResult.Ok; ServerResult.Ok }
+    /** Asks the server; a connection saves it, and the answer is what the card shows. */
+    suspend fun test(target: BackupConfig): ServerResult = when (withContext(Dispatchers.IO) { Setup.check(target.url, target.token) }) {
+        Setup.Check.Ok -> { applyServer(target); check = ServerResult.Ok; ServerResult.Ok }
         Setup.Check.Offline -> if (isOnline()) ServerResult.Unreachable else ServerResult.Offline
         Setup.Check.Denied -> ServerResult.Denied
         Setup.Check.NotReceiver -> ServerResult.NotReceiver
@@ -252,9 +255,11 @@ private fun App(link: Uri?, clearLink: () -> Unit) {
     val paste: () -> Unit = {
         val text = ctx.getSystemService(ClipboardManager::class.java).primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(ctx)?.toString()
         val cfg = ConfigLink.fromText(text)
+        diag("ui paste configuration found=${cfg != null}")
         if (cfg != null) pasted = cfg else scope.launch { host.showSnackbar(ctx.getString(R.string.paste_none)) }
     }
     val askPerm: (Perm) -> Unit = {
+        diag("ui ask permission $it")
         when (it) {
             Perm.Accessibility -> ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             Perm.Mic -> ask.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
@@ -267,7 +272,7 @@ private fun App(link: Uri?, clearLink: () -> Unit) {
     }
     val ledger = remember { Ledger(ctx.getSharedPreferences("ledger", Context.MODE_PRIVATE)) }
     val keyTick by produceState(0, settings) { var n = 0; while (settings) { delay(5000); value = ++n } } // the ledger changes from workers without a prefs listener: statuses re-read while Settings is open
-    val engines = remember(tick) { Engines(prefs.geminiKeys.size, prefs.cfKeys.size, prefs.mode == Mode.Server, prefs.serverTx) }
+    val engines = remember(tick) { Engines(prefs.geminiKeys.size, prefs.cfKeys.size) }
     val languages = remember(tick) { prefs.languages }
     val languagesChosen = remember(tick) { prefs.languagesChosen }
     val keys = remember(tick, keyTick) {
@@ -287,17 +292,19 @@ private fun App(link: Uri?, clearLink: () -> Unit) {
                 shown, text, place(shown.number), player,
                 DetailActions(
                     back = { playback.release(); detail = null },
-                    toggle = { playback.toggle(shown.uri!!) },
+                    toggle = { diag("ui play/pause ${tag(shown.name)}"); playback.toggle(shown.uri!!) },
                     seek = { playback.seek(it) },
                     copy = {
+                        diag("ui copy text ${tag(shown.name)}")
                         ctx.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(shown.name, text))
                         scope.launch { host.showSnackbar(ctx.getString(R.string.copied)) }
                     },
-                    shareAudio = { ctx.send(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("audio/mp4").putExtra(Intent.EXTRA_STREAM, shown.uri), null)) },
-                    shareText = { ctx.send(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), null)) },
-                    retry = { Tx.now(ctx) },
-                    redo = { Tx.redo(ctx, shown.name); scope.launch { host.showSnackbar(ctx.getString(R.string.redo_started)) } },
+                    shareAudio = { diag("ui share audio ${tag(shown.name)}"); ctx.send(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("audio/mp4").putExtra(Intent.EXTRA_STREAM, shown.uri), null)) },
+                    shareText = { diag("ui share text ${tag(shown.name)}"); ctx.send(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), null)) },
+                    retry = { diag("ui retry transcription ${tag(shown.name)}"); Tx.now(ctx) },
+                    redo = { diag("ui redo transcription ${tag(shown.name)}"); Tx.redo(ctx, shown.name); scope.launch { host.showSnackbar(ctx.getString(R.string.redo_started)) } },
                     delete = {
+                        diag("ui delete ${tag(shown.name)}")
                         playback.release()
                         scope.launch {
                             if (withContext(Dispatchers.IO) { Library.delete(ctx, shown.uri!!, shown.name) }) { detail = null; tick++ }
@@ -309,44 +316,51 @@ private fun App(link: Uri?, clearLink: () -> Unit) {
                 backup = prefs.backup != null, engines = engines,
             )
         } else if (showSetup) SetupScreen(
-            SetupState(perms, storage, serverView, languages, keys.size, languagesChosen),
+            SetupState(perms, languages, keys.size, languagesChosen),
             SetupActions(
-                close = { setupOpen = false; skipped = true },
+                close = { diag("ui guide closed"); setupOpen = false; skipped = true },
                 perm = askPerm,
-                appSettings = { ctx.appSettings() },
-                choose = { prefs.storage = it; tick++; Tx.kick(ctx) },
-                setLanguages = { prefs.languages = it; tick++ },
+                appSettings = { diag("ui app settings"); ctx.appSettings() },
+                setLanguages = { diag("ui languages $it"); prefs.languages = it; tick++ },
                 addKey = { addKey(prefs, it); tick++; Tx.kick(ctx) },
-                paste = paste, testServer = testServer, removeServer = { applyServer(null) },
+                paste = paste,
             ),
         ) else if (settings) SettingsScreen(
             SettingsState(
-                perms, auto = auto, bubble = bubble, languages = languages, storage = storage,
-                server = serverView, serverTranscribes = prefs.serverTx,
+                perms, auto = auto, bubble = bubble, languages = languages,
+                server = serverView,
                 keys = keys,
                 pending = remember(items) { pendingLines(items) },
             ),
             SettingsActions(
                 back = { settings = false },
-                openSetup = { setupOpen = true },
+                openSetup = { diag("ui open guide"); setupOpen = true },
                 perm = askPerm,
-                autostart = { ctx.autostart() },
-                appSettings = { ctx.appSettings() },
-                setAuto = { auto = it; prefs.auto = it; tick++ },
-                setBubble = { bubble = it; prefs.bubble = it; GrabadorService.instance?.refresh() },
-                setLanguages = { prefs.languages = it; tick++ },
-                chooseStorage = { prefs.storage = it; tick++; Tx.kick(ctx) },
+                autostart = { diag("ui autostart"); ctx.autostart() },
+                appSettings = { diag("ui app settings"); ctx.appSettings() },
+                setAuto = { diag("ui setting auto=$it"); auto = it; prefs.auto = it; tick++ },
+                setBubble = { diag("ui setting bubble=$it"); bubble = it; prefs.bubble = it; GrabadorService.instance?.refresh() },
+                setLanguages = { diag("ui languages $it"); prefs.languages = it; tick++ },
                 paste = paste, testServer = testServer,
                 removeServer = { applyServer(null) },
                 addKey = { addKey(prefs, it); tick++; Tx.kick(ctx) },
                 removeKey = { i ->
+                    diag("ui key removed ${keys.getOrNull(i)?.let { it.provider + " " + it.label }}")
                     if (i < prefs.geminiKeys.size) prefs.geminiKeys = prefs.geminiKeys.filterIndexed { j, _ -> j != i }
                     else prefs.cfKeys = prefs.cfKeys.filterIndexed { j, _ -> j != i - prefs.geminiKeys.size }
                     tick++
                 },
                 shareConfig = {
-                    val shared = if (prefs.backup != null) SharedConfig(prefs.backup, emptyList(), emptyList()) else SharedConfig(null, prefs.geminiKeys, prefs.cfKeys)
+                    val shared = SharedConfig(prefs.backup, prefs.geminiKeys, prefs.cfKeys)
+                    diag("ui share configuration $shared")
                     ctx.send(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, ctx.getString(R.string.cfg_share_text, ConfigLink.encode(shared))), null))
+                },
+                shareLog = {
+                    diag("ui share log")
+                    scope.launch {
+                        val uri = withContext(Dispatchers.IO) { runCatching { FileProvider.getUriForFile(ctx, "${ctx.packageName}.logs", AppLog.combined(ctx)) }.onFailure { diag("log share failed", it) }.getOrNull() }
+                        uri?.let { ctx.send(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_STREAM, it).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), null)) }
+                    }
                 },
             ),
         ) else HomeScreen(
@@ -357,13 +371,15 @@ private fun App(link: Uri?, clearLink: () -> Unit) {
             ),
             HomeActions(
                 start = {
+                    diag("ui record pressed service=${GrabadorService.instance != null}")
                     GrabadorService.instance?.userStart()
                         ?: scope.launch { host.showSnackbar(ctx.getString(R.string.need_accessibility)) }
                 },
-                stop = { GrabadorService.instance?.userStop(it) },
-                settings = { settings = true },
-                setLanguages = { prefs.languages = it; tick++ },
+                stop = { diag("ui stop pressed $it"); GrabadorService.instance?.userStop(it) },
+                settings = { diag("ui open settings"); settings = true },
+                setLanguages = { diag("ui languages $it"); prefs.languages = it; tick++ },
                 fix = {
+                    diag("ui fix $it")
                     when (it) {
                         Fix.Accessibility, Fix.Service -> ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                         Fix.Mic -> ask.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
@@ -371,17 +387,18 @@ private fun App(link: Uri?, clearLink: () -> Unit) {
                         Fix.Auto -> { auto = true; prefs.auto = true; tick++ }
                     }
                 },
-                play = { r -> r.uri?.let { ctx.send(Intent(Intent.ACTION_VIEW).setDataAndType(it, "audio/mp4")) } },
-                share = { ctx.send(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("audio/mp4").putExtra(Intent.EXTRA_STREAM, it.uri), null)) },
-                retry = { Sync.kick(ctx) },
-                open = { detail = it.name },
+                play = { r -> diag("ui play ${tag(r.name)}"); r.uri?.let { ctx.send(Intent(Intent.ACTION_VIEW).setDataAndType(it, "audio/mp4")) } },
+                share = { diag("ui share audio ${tag(it.name)}"); ctx.send(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("audio/mp4").putExtra(Intent.EXTRA_STREAM, it.uri), null)) },
+                retry = { diag("ui retry upload"); Sync.kick(ctx) },
+                retryTx = { diag("ui retry transcription"); Tx.now(ctx) },
+                open = { diag("ui open ${tag(it.name)}"); detail = it.name },
                 search = { query = it },
-                connect = { setupOpen = true },
             ),
         )
         incoming?.let { c ->
             ImportDialog(c, prefs.backup, items.count { it.uri != null }, { clearLink(); pasted = null }) {
                 val ok = c.forCurrent(prefs.backup)
+                diag("ui configuration saved $ok")
                 ok.server?.let(::applyServer)
                 prefs.merge(SharedConfig(null, ok.gemini, ok.cf)) // the server went through applyServer, which also starts the sync
                 tick++
@@ -397,9 +414,9 @@ private fun App(link: Uri?, clearLink: () -> Unit) {
 /** Stores a pasted key under its provider, recognised from the format ([classifyKey]); anything else is ignored (the dialog does not let it through). */
 internal fun addKey(prefs: Prefs, text: String) {
     when (val k = classifyKey(text)) {
-        is Pasted.Gemini -> prefs.geminiKeys = (prefs.geminiKeys + k.key).distinct()
-        is Pasted.Cloudflare -> prefs.cfKeys = (prefs.cfKeys + k.key).distinct()
-        null -> {}
+        is Pasted.Gemini -> { prefs.geminiKeys = (prefs.geminiKeys + k.key).distinct(); diag("ui key added Gemini ${mask(k.key)}") }
+        is Pasted.Cloudflare -> { prefs.cfKeys = (prefs.cfKeys + k.key).distinct(); diag("ui key added Cloudflare ${mask(k.key.account)}") }
+        null -> diag("ui key refused: not a Gemini or Cloudflare key")
     }
 }
 

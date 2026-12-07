@@ -26,8 +26,8 @@ import java.util.Base64
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
-// Transcription on the phone (mode "Solo en este móvil", the person's own keys): Gemini first (Gemini.kt), Cloudflare Workers AI (model @cf/openai/whisper-large-v3-turbo) as the last resort for a piece.
-// With a server the phone does not transcribe: it fetches the text the server made ([Tx.serverTexts]).
+// Transcription always happens on the phone, with the person's own keys: Gemini first (Gemini.kt), Cloudflare Workers AI (model @cf/openai/whisper-large-v3-turbo) as the last resort for a piece.
+// A server, when there is one, only receives the audio, the text and the log: it never transcribes for the phone and the phone never waits for it.
 // Docs: https://developers.cloudflare.com/workers-ai/models/whisper-large-v3-turbo/ (input: `audio` = base64 string, output
 // `text`), pricing 46.63 neurons per audio minute and a free 10,000 neurons per day: https://developers.cloudflare.com/workers-ai/platform/pricing/
 // Error 3036 (HTTP 429) = the daily free allocation is used up: https://developers.cloudflare.com/workers-ai/platform/errors/
@@ -78,6 +78,8 @@ fun adtsChunk(frames: List<Frame>, sampleRate: Int, channels: Int, objectType: I
 /** Why a transcription did not happen; the recording stays pending and is retried. */
 class TxFail(val kind: String, msg: String, /** earlier retry than the next UTC day: Gemini is back at that moment */ val retryMs: Long? = null,
              /** BUSY because Gemini's answers fail the checks, not because it is unreachable: asking again today would give the same */ val bad: Boolean = false) : Exception(msg) {
+    /** The message for the log: "line repeated: <words of the call>" keeps only its first two words. */
+    val loggable: String get() = message.orEmpty().replace(Regex("line repeated:.*"), "line repeated")
     companion object {
         const val OFFLINE = "offline"  // no route to Cloudflare: retried when the network is back
         const val QUOTA = "quota"      // every key used its daily budget, got 3036 or was refused (Workers AI), or Gemini is out for the day: retried after 00:00 UTC or when Gemini is back
@@ -250,13 +252,16 @@ class Whisper(private val keys: List<CfKey>, private val ledger: Ledger, private
         val estimate = c.seconds * NEURONS_PER_SECOND
         while (true) {
             val k = pick(estimate)
+            val t0 = System.currentTimeMillis()
             val (code, body) = try { post(k, c.bytes) } catch (e: IOException) {
                 ledger.add(k.account, -estimate)
+                diag("cloudflare account=${mask(k.account)} bytes=${c.bytes.size} failed ms=${System.currentTimeMillis() - t0} ${AppLog.why(e)}")
                 throw netFail(e)
             }
             val o = runCatching { JSONObject(body) }.getOrNull()
             val errors = o?.optJSONArray("errors") ?: JSONArray()
             val codes = (0 until errors.length()).map { errors.optJSONObject(it)?.optInt("code") }
+            diag("cloudflare account=${mask(k.account)} bytes=${c.bytes.size} http=$code ms=${System.currentTimeMillis() - t0}${if (code == 200) "" else " errors=${codes.filterNotNull()}"}")
             if (code == 200 && o?.optBoolean("success") == true) {
                 val r = o.getJSONObject("result")
                 ledger.markWorked(k)
@@ -338,7 +343,7 @@ object Tx {
         val app = c.applicationContext
         urgent = true
         Thread {
-            val fail = runCatching { runAll(app) }.getOrElse { TxFail(TxFail.ERROR, it.toString()) }
+            val fail = runCatching { runAll(app) }.getOrElse { diag("tx pass crashed", it); TxFail(TxFail.ERROR, it.toString()) }
             when (fail?.kind) {
                 null, TxFail.KEY -> {}
                 TxFail.QUOTA -> kick(app, fail!!.retryMs ?: untilNextUtcDay())
@@ -349,6 +354,7 @@ object Tx {
 
     /** Queue a pass when the network is up; [delayMs] for quota (next UTC day). */
     fun kick(c: Context, delayMs: Long = 0) {
+        diag("tx queued delayMs=$delayMs")
         WorkManager.getInstance(c).enqueueUniqueWork("tx", if (delayMs > 0) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP,
             OneTimeWorkRequestBuilder<TxWorker>().setInitialDelay(delayMs, TimeUnit.MILLISECONDS)
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
@@ -367,20 +373,19 @@ object Tx {
      * rename), indexes it and queues its backup. Then, with a Gemini key, every recording whose text Gemini did not make (all of them before 1.9.0; [byGemini]) or that was
      * sent to [redo], newest first, as the lite Gemini models only: never Whisper, never the models whose daily quota new calls need, at most [RETX_DAILY] requests a day, yielding to a new recording at each boundary;
      * the Gemini text replaces the old one ([replace]). Returns the failure that stopped the pass, null when nothing is left (or the day's share of re-transcription is used).
-     * With a server it only asks the server for the texts it made ([serverTexts]). Never touches the audio: it is only read.
+     * Never touches the audio: it is only read.
      */
     @Synchronized fun runAll(c: Context, stopped: () -> Boolean = { false }): TxFail? {
         urgent = false
         val prefs = Prefs(c)
         val states = TxStates(c)
         val recs = Library.list(c, 100_000)
-        if (prefs.mode == Mode.Server) return prefs.backup?.let { serverTexts(c, it, prefs.device, recs, Uploads(c), states) }
         val ledger = Ledger(c.getSharedPreferences("ledger", Context.MODE_PRIVATE))
         val keys = prefs.geminiKeys
         val gemini = keys.takeIf { it.isNotEmpty() }?.let { Gemini(it, ledger, prefs.languages) }
         val lite = keys.takeIf { it.isNotEmpty() }?.let { Gemini(it, ledger, prefs.languages, GEMINI_LITE) }
         val whisper = Whisper(prefs.cfKeys, ledger, CF_BUDGET, gemini = gemini)
-        diag("tx pass: recordings=${recs.size} withText=${recs.count { file(c, it.name).isFile }} geminiKeys=${keys.size}")
+        diag("tx pass: recordings=${recs.size} withText=${recs.count { file(c, it.name).isFile }} geminiKeys=${keys.size} cfKeys=${prefs.cfKeys.size}")
         for (r in recs) {
             if (file(c, r.name).isFile || r.key in Library.busy) continue
             running = r.key
@@ -392,11 +397,11 @@ object Tx {
                 pieces(c, r.key).deleteRecursively()
                 states[r.key] = null
             } catch (e: TxFail) {
-                diag("tx ${tag(r.key)} failed ${e.kind}")
+                diag("tx ${tag(r.key)} failed ${e.kind}: ${e.loggable}")
                 states[r.key] = e.kind
                 if (e.kind != TxFail.ERROR) return e // the same answer would come for the next one
             } catch (e: Exception) {
-                diag("tx ${tag(r.key)} error ${e.javaClass.simpleName}")
+                diag("tx ${tag(r.key)} error", e)
                 states[r.key] = TxFail.ERROR // unreadable file: kept, shown, retried on the next pass
             } finally {
                 running = null
@@ -410,35 +415,6 @@ object Tx {
             val text = Library.frames(c, r.uri) { rate, ch, obj, frames -> redoWhisper.transcribeRecording(frames, rate, ch, obj, FilePieces(pieces(c, r.key)), fallback = false, keepOld = keepOld, silent = soundless(c, r)) }
             text to info(redoWhisper)
         }
-    }
-
-    /**
-     * With a server the phone does not transcribe: each recording whose audio the server confirmed and that has no text asks for the text the server made (GET /texto, proving it holds
-     * the audio with the sha256 of its backup receipt). 404 = the server is still working on it: it waits for the next pass (the 15-minute watch, or the backup pass that follows an upload) or for [SrvTextWorker], which holds the request open right after an upload ([SrvText]).
-     * Unreachable or refused = [TxFail.OFFLINE]. [kick] off in tests (no WorkManager).
-     */
-    internal fun serverTexts(c: Context, target: BackupConfig, device: String, recs: List<Library.Rec>, ups: Store, states: TxStates, kick: Boolean = true,
-                             fetch: (url: String, token: String, device: String, name: String, audioSha: String) -> String? = Setup::fetchText): TxFail? {
-        var saved = false
-        try {
-            for (r in recs) {
-                if (file(c, r.name).isFile || r.key in Library.busy) continue
-                val sha = confirmed(ups[r.key], target.url) ?: continue // not uploaded yet: the backup pass asks again when it is
-                val text = try { fetch(target.url, target.token, device, r.name, sha) } catch (e: IOException) {
-                    diag("tx ${tag(r.key)} server text offline ${e.javaClass.simpleName}")
-                    return TxFail(TxFail.OFFLINE, e.toString())
-                } ?: continue
-                TxInfos(c)[r.key] = TxInfo(listOf("server:"), null, System.currentTimeMillis())
-                save(c, r.name, text, false)
-                saved = true
-                diag("tx ${tag(r.key)} text saved (from the server)")
-                states[r.key] = null
-                GrabadorService.bump()
-            }
-        } finally {
-            if (saved && kick) Sync.kick(c) // one backup pass for all of them
-        }
-        return null
     }
 
     /** The automatic and by-hand re-transcription: [work] gives the new text and who made it, [requests] counts the Gemini requests sent so far. Separate from [runAll] so the loop is testable without MediaStore. */
@@ -468,11 +444,11 @@ object Tx {
                 states[r.key] = null
                 states[BAD + r.key] = null
             } catch (e: TxFail) {
-                diag("retx ${tag(r.key)} failed ${e.kind}${if (e.bad) " bad answer" else ""}")
+                diag("retx ${tag(r.key)} failed ${e.kind}${if (e.bad) " bad answer" else ""}: ${e.loggable}")
                 if (e.bad) { states[BAD + r.key] = today; states[r.key] = null; continue } // not Gemini's fault of the moment: skip it for the day, the rest go on
                 return if (e.kind == TxFail.QUOTA || e.kind == TxFail.KEY) null else e // Gemini out for the day or no key: nothing to retry before tomorrow; busy or offline: a later pass
             } catch (e: Exception) {
-                diag("retx ${tag(r.key)} error ${e.javaClass.simpleName}")
+                diag("retx ${tag(r.key)} error", e)
                 continue // unreadable file: it keeps the text it has
             } finally {
                 ledger.addRetx(requests() - before)
@@ -512,12 +488,14 @@ object Tx {
 }
 
 class TxWorker(private val c: Context, p: WorkerParameters) : Worker(c, p) {
-    override fun doWork(): Result = Tx.runAll(c, ::isStopped).let { fail -> when (fail?.kind) {
-        null -> Result.success()
-        TxFail.QUOTA -> { Tx.kick(c, fail!!.retryMs ?: untilNextUtcDay()); Result.success() }
-        TxFail.KEY -> Result.success() // new keys from the receiver's /config queue a pass
-        else -> Result.retry()
-    } }
+    override fun doWork(): Result = traced("tx") {
+        Tx.runAll(c, ::isStopped).let { fail -> when (fail?.kind) {
+            null -> Result.success()
+            TxFail.QUOTA -> { Tx.kick(c, fail!!.retryMs ?: untilNextUtcDay()); Result.success() }
+            TxFail.KEY -> Result.success() // new keys, typed or from a configuration link, queue a pass
+            else -> Result.retry()
+        } }
+    }
 }
 
 fun untilNextUtcDay(now: Long = System.currentTimeMillis()): Long {
