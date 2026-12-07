@@ -66,6 +66,10 @@
     <string name="recovered">Recuperada tras un cierre inesperado</string>
     <string name="play">Reproducir</string>
     <string name="pause">Pausa</string>
+    <string name="skip_back">Retroceder 10 segundos</string>
+    <string name="skip_forward">Adelantar 10 segundos</string>
+    <string name="player_position">Posición en la grabación</string>
+    <string name="player_close">Cerrar el reproductor</string>
 
     <!-- search -->
     <string name="search_hint">Buscar en lo que se dijo</string>

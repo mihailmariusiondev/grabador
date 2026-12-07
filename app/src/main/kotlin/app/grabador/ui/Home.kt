@@ -83,6 +83,7 @@ import app.grabador.HIT_ON
 import app.grabador.LOW_SPACE
 import app.grabador.SILENT_ALL
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Hearing
 import androidx.compose.material.icons.automirrored.rounded.Notes
 import androidx.compose.material.icons.rounded.SdCardAlert
@@ -117,7 +118,12 @@ class HomeState(
     /** The languages of the calls and whether the person has picked them: until then the status line asks once. */
     val languages: List<String> = listOf("es"),
     val languagesChosen: Boolean = true,
+    /** The recording loaded in the player (playing or paused), null = no player bar. */
+    val playing: Playing? = null,
 )
+
+/** [name] = the recording in the player (Item.name), [ui] = where it is. */
+class Playing(val name: String, val ui: PlayerUi)
 
 class HomeActions(
     /** Grabar: always a new manual recording. */
@@ -126,7 +132,11 @@ class HomeActions(
     val stop: (String) -> Unit = {},
     val settings: () -> Unit = {},
     val fix: (Fix) -> Unit = {},
+    /** Play this recording in the app, or pause it when it is the one playing. */
     val play: (Item) -> Unit = {},
+    val player: PlayerActions = PlayerActions(),
+    /** Closes the player bar (stops the sound). */
+    val closePlayer: () -> Unit = {},
     val share: (Item) -> Unit = {},
     /** Sends again what the server has not taken. */
     val retry: () -> Unit = {},
@@ -142,35 +152,49 @@ private val ES = Locale.forLanguageTag("es-ES")
 @Composable
 fun HomeScreen(s: HomeState, a: HomeActions, today: LocalDate = LocalDate.now()) {
     val hasServer = s.server.kind != ServerKind.Unset // no server, no upload state on any row
-    LazyColumn(
-        Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).systemBarsPadding(),
-        contentPadding = PaddingValues(bottom = 24.dp),
-    ) {
-        item {
-            Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 4.dp).height(56.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(stringResource(R.string.app_name), Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.headlineMedium)
-                IconButton(a.settings) { Icon(Icons.Rounded.Settings, stringResource(R.string.settings)) }
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).systemBarsPadding()) {
+        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 24.dp)) {
+            item {
+                Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 4.dp).height(56.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(stringResource(R.string.app_name), Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.headlineMedium)
+                    IconButton(a.settings) { Icon(Icons.Rounded.Settings, stringResource(R.string.settings)) }
+                }
             }
-        }
-        if (s.live == null && s.results == null) item { StatusLine(s, a) }
-        item { SearchField(s.query, a.search) }
-        if (s.live != null) item { LivePanel(s.live, s.pulse, a.stop) }
-        if (s.results != null) {
-            if (s.results.isEmpty()) item {
-                EmptyState(Icons.Rounded.SearchOff, stringResource(R.string.search_none_title), stringResource(R.string.search_none_body), Modifier.padding(top = 48.dp))
+            if (s.live == null && s.results == null) item { StatusLine(s, a) }
+            item { SearchField(s.query, a.search) }
+            if (s.live != null) item { LivePanel(s.live, s.pulse, a.stop) }
+            if (s.results != null) {
+                if (s.results.isEmpty()) item {
+                    EmptyState(Icons.Rounded.SearchOff, stringResource(R.string.search_none_title), stringResource(R.string.search_none_body), Modifier.padding(top = 48.dp))
+                }
+                items(s.results, key = { "hit" + it.name }) { RecRow(it, s.online, hasServer, s.playing, a) }
+                return@LazyColumn
             }
-            items(s.results, key = { "hit" + it.name }) { RecRow(it, s.online, hasServer, a) }
-            return@LazyColumn
-        }
-        // One recording at a time: the top is either the idle panel or the live one, never both, never a start option while recording.
-        if (s.live == null) item { IdlePanel(s, a) }
+            // One recording at a time: the top is either the idle panel or the live one, never both, never a start option while recording.
+            if (s.live == null) item { IdlePanel(s, a) }
 
-        if (s.items.isEmpty()) item {
-            EmptyState(Icons.Rounded.Mic, stringResource(R.string.empty_title), stringResource(R.string.empty_body), Modifier.padding(top = 48.dp))
+            if (s.items.isEmpty()) item {
+                EmptyState(Icons.Rounded.Mic, stringResource(R.string.empty_title), stringResource(R.string.empty_body), Modifier.padding(top = 48.dp))
+            }
+            for ((day, rows) in s.items.groupBy { it.at.toLocalDate() }) {
+                item(key = "day$day") { DayHeader(day, today) }
+                items(rows, key = { it.uri?.toString() ?: "failed${it.at}" }) { RecRow(it, s.online, hasServer, s.playing, a) }
+            }
         }
-        for ((day, rows) in s.items.groupBy { it.at.toLocalDate() }) {
-            item(key = "day$day") { DayHeader(day, today) }
-            items(rows, key = { it.uri?.toString() ?: "failed${it.at}" }) { RecRow(it, s.online, hasServer, a) }
+        s.playing?.let { p -> PlayerCard(p, s.items.firstOrNull { it.name == p.name }, a) }
+    }
+}
+
+/** Pinned under the list while a recording is in the player: who it is, the close button and the player bar. */
+@Composable
+private fun PlayerCard(p: Playing, r: Item?, a: HomeActions) {
+    Surface(Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surfaceContainer, tonalElevation = 3.dp) {
+        Column(Modifier.padding(start = 20.dp, end = 4.dp, bottom = 8.dp)) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(r?.let { itemTitle(it, false) } ?: stringResource(R.string.unknown_rec), Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                IconButton(a.closePlayer) { Icon(Icons.Rounded.Close, stringResource(R.string.player_close)) }
+            }
+            PlayerBar(p.ui, r?.durationMs ?: 0, a.player, Modifier.padding(end = 16.dp))
         }
     }
 }
@@ -340,21 +364,26 @@ private fun DayHeader(day: LocalDate, today: LocalDate) {
     )
 }
 
+/** Who a recording is, for its row and the player bar: its number, or its kind when there is none. */
+@Composable
+private fun itemTitle(r: Item, failed: Boolean): String {
+    val kind = stringResource(kindRes(r.kind))
+    return when {
+        r.kind == "manual" || r.kind == null || failed -> kind
+        else -> r.number?.let(::formatNumber) ?: stringResource(R.string.number_hidden)
+    }
+}
+
 /**
  * One recording. Icons say what is fine (backup, Bluetooth, recovered: small, no words); a line of text appears only for what needs a look
  * (upload failed, transcription stuck, silenced, interrupted). The first words of the transcript sit under the time.
  */
 @Composable
-private fun RecRow(r: Item, online: Boolean, hasServer: Boolean, a: HomeActions) {
+private fun RecRow(r: Item, online: Boolean, hasServer: Boolean, now: Playing?, a: HomeActions) {
     val cs = MaterialTheme.colorScheme
     val failed = r.uri == null
     val kind = stringResource(kindRes(r.kind))
-    val title = when {
-        r.kind == "manual" -> kind
-        r.kind == null -> kind
-        failed -> kind
-        else -> r.number?.let(::formatNumber) ?: stringResource(R.string.number_hidden)
-    }
+    val title = itemTitle(r, failed)
     // the direction is the icon (described to TalkBack); the word stays only where the icon is generic
     val meta = listOfNotNull(
         "%02d:%02d".format(r.at.hour, r.at.minute), r.durationMs.takeIf { it > 0 }?.let(::mmss), kind.takeIf { r.kind == "llamada" && !failed },
@@ -381,7 +410,8 @@ private fun RecRow(r: Item, online: Boolean, hasServer: Boolean, a: HomeActions)
             if (r.interrupted) Tag(Icons.Rounded.Warning, stringResource(R.string.interrupted), cs.error)
         }
         if (!failed) {
-            IconButton({ a.play(r) }) { Icon(Icons.Rounded.PlayArrow, stringResource(R.string.play)) }
+            val on = now?.name == r.name && now.ui.playing
+            IconButton({ a.play(r) }) { Icon(if (on) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, stringResource(if (on) R.string.pause else R.string.play)) }
             IconButton({ a.share(r) }) { Icon(Icons.Rounded.Share, stringResource(R.string.share)) }
         }
     }

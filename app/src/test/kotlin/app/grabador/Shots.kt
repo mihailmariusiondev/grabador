@@ -66,7 +66,7 @@ class Shots {
         silent: String? = null, interrupted: Boolean = false, failed: Boolean = false,
     ) = Item(
         if (failed) null else Uri.parse("content://media/$daysAgo/$h/$m"), LocalDateTime.of(today.minusDays(daysAgo.toLong()), java.time.LocalTime.of(h, m)),
-        kind, number, dur * 1000, up, bt, recovered, silent, interrupted,
+        kind, number, dur * 1000, up, bt, recovered, silent, interrupted, name = "r$daysAgo-$h-$m",
     )
 
     private val several = listOf(
@@ -83,6 +83,10 @@ class Shots {
     @Test fun idleEmpty() = shot("empty", content = home(HomeState(null, fix = null, server = Server(ServerKind.Ok))))
 
     @Test fun list() = shot("list-days", content = home(HomeState(null, server = Server(ServerKind.Pending, 1), items = several)))
+
+    @Test fun listPlaying() = shot("list-playing", content = home(HomeState(null, server = Server(ServerKind.Ok), items = several, playing = app.grabador.ui.Playing(several[1].name, app.grabador.ui.PlayerUi(true, 23_000, 47_000)))))
+
+    @Test fun listPlayingDark() = shot("dark-list-playing", dark = true, content = home(HomeState(null, server = Server(ServerKind.Ok), items = several, playing = app.grabador.ui.Playing(several[0].name, app.grabador.ui.PlayerUi(false, 61_000, 192_000)))))
 
     @Test fun recordingCall() = shot("recording-call", content = home(HomeState(call, androidx.compose.runtime.mutableStateOf(83_000L to 0.55f), items = several)))
 

@@ -1,6 +1,6 @@
 # Grabador
 
-Grabador 1.14.0 is an Android app for recording calls and microphone audio, playing recordings and searching transcripts. The interface is in Spanish and anyone can use it with their own settings. The phone always transcribes with its own keys; recordings and texts stay on the device unless you connect an optional server, which only receives copies.
+Grabador 1.15.0 is an Android app for recording calls and microphone audio, playing recordings and searching transcripts. The interface is in Spanish and anyone can use it with their own settings. The phone always transcribes with its own keys; recordings and texts stay on the device unless you connect an optional server, which only receives copies.
 
 ## Build
 
@@ -36,7 +36,7 @@ Everything happens on the phone: recording, transcription with its own keys, sea
 
 Updating from 1.13.0 or earlier: a phone that was set to use a server keeps it as the place copies go, and from then on transcribes on the phone with the keys it has (the guide asks for them, or paste a configuration link); the keys that server had handed out before 1.12.0 are dropped, recordings, texts and backup receipts are untouched.
 
-You can play, share or delete individual recordings from their detail screen. When a server is configured, deletion waits for a verified copy of the audio and any current transcript. A recording being saved or transcribed cannot be deleted.
+You can play a recording from the list or its detail screen with one player (a bar to drag, time, back and forward 10 s, pause; a tap on a `[mm:ss]` stamp of the text plays from there), and share or delete it from the detail screen. When a server is configured, deletion waits for a verified copy of the audio and any current transcript. A recording being saved or transcribed cannot be deleted.
 
 ## Server
 

@@ -36,19 +36,17 @@ import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Hearing
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -59,7 +57,14 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
 import app.grabador.R
 import app.grabador.SILENT_ALL
@@ -68,13 +73,11 @@ import app.grabador.whisper
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-/** The in-app player as the screen sees it; MainActivity owns the MediaPlayer. */
-class PlayerUi(val playing: Boolean = false, val positionMs: Long = 0, val durationMs: Long = 0)
-
 class DetailActions(
     val back: () -> Unit = {},
-    val toggle: () -> Unit = {},
-    val seek: (Long) -> Unit = {},
+    val player: PlayerActions = PlayerActions(),
+    /** A tap on a `[mm:ss]` stamp of the text: play from there. */
+    val jump: (Long) -> Unit = {},
     val copy: () -> Unit = {},
     val shareAudio: () -> Unit = {},
     val shareText: () -> Unit = {},
@@ -121,12 +124,25 @@ fun DetailScreen(r: Item, text: String?, place: String?, player: PlayerUi, a: De
             if (r.earpiece) Note(Icons.Rounded.Hearing, stringResource(R.string.earpiece), MaterialTheme.extended.warning)
             r.silent?.let { Note(Icons.Rounded.MicOff, stringResource(if (it == SILENT_ALL) R.string.silent_all else R.string.silent_part), cs.error) }
 
-            Player(player, r.durationMs, a)
+            PlayerBar(player, r.durationMs, a.player, Modifier.padding(top = 20.dp))
 
             SectionTitle(Icons.AutoMirrored.Rounded.Notes, R.string.transcript, Modifier.padding(top = Spacing.xl, bottom = Spacing.sm))
             if (text != null) {
+                val jump by rememberUpdatedState(a.jump) // the links are built once per text, the action changes on every redraw
+                val link = MaterialTheme.colorScheme.primary
+                val words = remember(text, link) {
+                    buildAnnotatedString {
+                        var at = 0
+                        for ((range, ms) in stampSeeks(text)) {
+                            append(text.substring(at, range.first))
+                            withLink(LinkAnnotation.Clickable("seek", TextLinkStyles(SpanStyle(color = link, textDecoration = TextDecoration.Underline))) { jump(ms) }) { append(text.substring(range.first, range.last + 1)) }
+                            at = range.last + 1
+                        }
+                        append(text.substring(at))
+                    }
+                }
                 SelectionContainer {
-                    Text(text.ifBlank { stringResource(R.string.transcript_empty) }, style = MaterialTheme.typography.bodyLarge.copy(lineHeight = MaterialTheme.typography.bodyLarge.lineHeight * 1.15f))
+                    Text(if (text.isBlank()) AnnotatedString(stringResource(R.string.transcript_empty)) else words, style = MaterialTheme.typography.bodyLarge.copy(lineHeight = MaterialTheme.typography.bodyLarge.lineHeight * 1.15f))
                 }
                 val whisper = r.txInfo?.whisper == true
                 if (whisper) Note(Icons.Rounded.Warning, stringResource(R.string.whisper_flag), MaterialTheme.extended.warning)
@@ -218,23 +234,6 @@ private fun inputName(label: String) = when (label) { "mic" -> R.string.input_mi
 
 private fun routeName(label: String) = when (label) {
     "speaker" -> R.string.route_speaker; "earpiece" -> R.string.route_earpiece; "bt" -> R.string.route_bt; "wired" -> R.string.route_wired; else -> R.string.route_other
-}
-
-@Composable
-private fun Player(p: PlayerUi, fallbackMs: Long, a: DetailActions) {
-    val total = p.durationMs.takeIf { it > 0 } ?: fallbackMs
-    Row(Modifier.fillMaxWidth().padding(top = 20.dp), verticalAlignment = Alignment.CenterVertically) {
-        FilledIconButton(a.toggle, Modifier.size(56.dp), colors = IconButtonDefaults.filledIconButtonColors()) {
-            Icon(if (p.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, stringResource(if (p.playing) R.string.pause else R.string.play), Modifier.size(32.dp))
-        }
-        Column(Modifier.padding(start = 12.dp).weight(1f)) {
-            Slider(
-                value = if (total > 0) (p.positionMs.toFloat() / total).coerceIn(0f, 1f) else 0f,
-                onValueChange = { a.seek((it * total).toLong()) }, enabled = total > 0,
-            )
-            Text("${mmss(p.positionMs)} / ${mmss(total)}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    }
 }
 
 @Composable

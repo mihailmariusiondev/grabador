@@ -12,7 +12,10 @@ import android.os.Environment
 import android.os.StatFs
 import app.grabador.ui.DetailActions
 import app.grabador.ui.DetailScreen
+import app.grabador.ui.PlayerActions
 import app.grabador.ui.PlayerUi
+import app.grabador.ui.Playing
+import app.grabador.ui.skipTo
 import app.grabador.ui.TxState
 import app.grabador.ui.previewOf
 import app.grabador.ui.txState
@@ -150,6 +153,12 @@ private fun App(link: Uri?, clearLink: () -> Unit) {
     var query by rememberSaveable { mutableStateOf("") }
     val playback = remember { Playback(ctx) }
     DisposableEffect(Unit) { onDispose { playback.release() } }
+    val player by produceState(PlayerUi(), playback.current, playback.version) { while (playback.current != null) { value = playback.ui(); delay(200) } }
+    val playerActions = PlayerActions(
+        toggle = { playback.current?.let { diag("ui play/pause ${tag(it)}"); playback.toggle() } },
+        seek = { diag("ui seek ${it / 1000} s"); playback.seek(it) },
+        skip = { diag("ui skip ${it / 1000} s"); playback.skip(it) },
+    )
     var auto by remember { mutableStateOf(prefs.auto) }
     var bubble by remember { mutableStateOf(prefs.bubble) }
     val uploads = remember { Uploads(ctx) }
@@ -190,11 +199,11 @@ private fun App(link: Uri?, clearLink: () -> Unit) {
         check = null // what was true before leaving is not known to still be
         GrabadorService.instance?.refresh()
         diagState(ctx, "screen resumed")
-        onPauseOrDispose {}
+        onPauseOrDispose { playback.pause() } // leaving the app or turning the screen off stops the sound
     }
 
     BackHandler(settings) { settings = false }
-    BackHandler(detail != null) { playback.release(); detail = null }
+    BackHandler(detail != null) { detail = null }
 
     val live = GrabadorService.live // the service owns the state, so opening the app mid-call shows it at once
     val saved = GrabadorService.saved
@@ -286,15 +295,12 @@ private fun App(link: Uri?, clearLink: () -> Unit) {
     Box {
         if (shown != null) {
             val text = remember(shown.name, tick, saved) { Tx.text(ctx, shown.name)?.let(::tidy) } // older texts have spaced stamps and tags
-            val player by produceState(PlayerUi(), shown.name, playback.version) {
-                while (true) { value = playback.ui(); delay(200) }
-            }
             DetailScreen(
-                shown, text, place(shown.number), player,
+                shown, text, place(shown.number), if (playback.current == shown.name) player else PlayerUi(),
                 DetailActions(
-                    back = { playback.release(); detail = null },
-                    toggle = { diag("ui play/pause ${tag(shown.name)}"); playback.toggle(shown.uri!!) },
-                    seek = { playback.seek(it) },
+                    back = { detail = null },
+                    player = if (playback.current == shown.name) playerActions else PlayerActions(toggle = { diag("ui play ${tag(shown.name)}"); playback.toggle(shown.name, shown.uri!!) }),
+                    jump = { diag("ui jump to ${it / 1000} s ${tag(shown.name)}"); playback.jump(shown.name, shown.uri!!, it) },
                     copy = {
                         diag("ui copy text ${tag(shown.name)}")
                         ctx.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(shown.name, text))
@@ -306,7 +312,7 @@ private fun App(link: Uri?, clearLink: () -> Unit) {
                     redo = { diag("ui redo transcription ${tag(shown.name)}"); Tx.redo(ctx, shown.name); scope.launch { host.showSnackbar(ctx.getString(R.string.redo_started)) } },
                     delete = {
                         diag("ui delete ${tag(shown.name)}")
-                        playback.release()
+                        if (playback.current == shown.name) playback.release()
                         scope.launch {
                             if (withContext(Dispatchers.IO) { Library.delete(ctx, shown.uri!!, shown.name) }) { detail = null; tick++ }
                             else if (Library.deletable(ctx, shown.name)) { deleting = shown.name; consent.launch(IntentSenderRequest.Builder(Library.deleteRequest(ctx, shown.uri!!)).build()) } // another install's row
@@ -369,6 +375,7 @@ private fun App(link: Uri?, clearLink: () -> Unit) {
                 live, pulse, GrabadorService.error,
                 callsFix(accessibility, GrabadorService.connected, mic, phone, auto),
                 server, engines, online, items, query, results, free, languages, languagesChosen,
+                playback.current?.let { Playing(it, player) },
             ),
             HomeActions(
                 start = {
@@ -388,7 +395,9 @@ private fun App(link: Uri?, clearLink: () -> Unit) {
                         Fix.Auto -> { auto = true; prefs.auto = true; tick++ }
                     }
                 },
-                play = { r -> diag("ui play ${tag(r.name)}"); r.uri?.let { ctx.send(Intent(Intent.ACTION_VIEW).setDataAndType(it, "audio/mp4")) } },
+                play = { r -> diag("ui play ${tag(r.name)}"); r.uri?.let { playback.toggle(r.name, it) } },
+                player = playerActions,
+                closePlayer = { diag("ui player closed"); playback.release() },
                 share = { diag("ui share audio ${tag(it.name)}"); ctx.send(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("audio/mp4").putExtra(Intent.EXTRA_STREAM, it.uri), null)) },
                 retry = { diag("ui retry upload"); Sync.kick(ctx) },
                 retryTx = { diag("ui retry transcription"); Tx.now(ctx) },
@@ -470,23 +479,46 @@ internal fun upState(st: String?, url: String): Up = when {
 }
 
 /**
- * The detail screen's player: one platform MediaPlayer, created on first Play, released when the screen closes
- * (https://developer.android.com/reference/android/media/MediaPlayer: "You must call release() once you have finished").
+ * The app's one player: a platform MediaPlayer for the recording [current] (by name), created on first Play, released when another recording is played, the bar is closed or the app goes away
+ * (https://developer.android.com/reference/android/media/MediaPlayer: "You must call release() once you have finished"). [version] changes on every action so the screen re-reads [ui].
  */
 private class Playback(private val ctx: Context) {
     private var mp: MediaPlayer? = null
+    var current by mutableStateOf<String?>(null)
+        private set
     var version by mutableIntStateOf(0)
         private set
 
     fun ui() = mp?.let { PlayerUi(it.isPlaying, it.currentPosition.toLong(), it.duration.toLong()) } ?: PlayerUi()
 
-    fun toggle(uri: Uri) {
-        val p = mp ?: runCatching { MediaPlayer.create(ctx, uri) }.getOrNull()?.also { mp = it; it.setOnCompletionListener { _ -> version++ } } ?: return
-        if (p.isPlaying) p.pause() else p.start()
+    /** Play or pause the loaded recording. */
+    fun toggle() { mp?.let { if (it.isPlaying) it.pause() else it.start() }; version++ }
+
+    /** Play or pause [name]; another recording replaces the one loaded. */
+    fun toggle(name: String, uri: Uri) { if (load(name, uri)) toggle() }
+
+    /** Play [name] from [ms] (a tap on a stamp of its text). */
+    fun jump(name: String, uri: Uri, ms: Long) {
+        if (!load(name, uri)) return
+        mp?.let { it.seekTo(ms.toInt()); if (!it.isPlaying) it.start() }
         version++
     }
 
     fun seek(ms: Long) { mp?.seekTo(ms.toInt()); version++ }
 
-    fun release() { mp?.release(); mp = null; version++ }
+    fun skip(deltaMs: Long) { mp?.let { it.seekTo(skipTo(it.currentPosition.toLong(), deltaMs, it.duration.toLong()).toInt()) }; version++ }
+
+    fun pause() { mp?.takeIf { it.isPlaying }?.pause(); version++ }
+
+    fun release() { mp?.release(); mp = null; current = null; version++ }
+
+    /** [name] is the loaded recording (loading it when it is not); false when Android could not open it. */
+    private fun load(name: String, uri: Uri): Boolean {
+        if (current == name && mp != null) return true
+        release()
+        val p = runCatching { MediaPlayer.create(ctx, uri) }.onFailure { diag("player cannot open ${tag(name)}", it) }.getOrNull() ?: return false.also { diag("player cannot open ${tag(name)}") }
+        p.setOnCompletionListener { version++ }
+        mp = p; current = name
+        return true
+    }
 }
