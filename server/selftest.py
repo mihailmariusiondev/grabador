@@ -332,7 +332,7 @@ for i in range(2):
     t = Path(tmp.name, "incoming", f"dup{i}.part"); t.write_bytes(b"new d")
     receiver.H.supersede(None, t, dupf); t.unlink(missing_ok=True)
 assert dupf.read_bytes() == b"new d" and [p.read_bytes() for p in OLD.iterdir() if p.name.startswith(tn + "d.")] == [b"old d"]
-# a text is one request (the phone sends it whole): parts could add up past what GET serves
+# a text is one request (the phone sends it whole): parts could add up past TEXT_MAX
 assert req("PUT", tn + "m.txt", b"x", headers={**PT, "X-Part": "0", "X-Parts": "2", "X-Part-Sha256": hashlib.sha256(b"x").hexdigest()})[0] == 400
 
 # --- the phone's log files are a mirror: the current file takes the name, nothing is archived, no part uploads, GET never serves one ---

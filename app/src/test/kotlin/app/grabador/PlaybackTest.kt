@@ -87,4 +87,14 @@ class PlaybackTest {
         assertFalse(player(p)!!.isPlaying)
         p.cycleSpeed(); assertEquals(1.5f, p.ui().speed)
     }
+
+    /** Closing the player to delete its recording must not write a resume position for it. */
+    @Test fun releasingWithoutSavingLeavesNoPosition() {
+        val p = playback()
+        p.jump("a", uri, 50_000); idle()
+        p.release(save = false)
+        assertFalse(app.getSharedPreferences(POSITIONS, 0).contains("a"))
+        val q = playback(); q.jump("a", uri, 50_000); idle(); q.release() // the normal close does keep it
+        assertEquals(50_000L, app.getSharedPreferences(POSITIONS, 0).getLong("a", 0))
+    }
 }

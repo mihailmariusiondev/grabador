@@ -44,7 +44,7 @@ ASSEMBLY = threading.Lock()  # one assembly at a time: two requests that both co
 SUPERSEDE = threading.Lock()  # one text replacement at a time: two replacements of one name must each keep the version they find
 swept = [0.0]
 TOKEN_OK = re.compile(r"^[A-Za-z0-9._~+/=-]{8,512}$")  # what the app accepts as a password
-SHAS = {}  # (path, inode, size, mtime_ns) -> sha256 of a stored audio: it is never replaced, so the same stat is the same bytes; GET and HEAD stop re-reading hours of audio on every poll
+SHAS = {}  # (path, inode, size, mtime_ns) -> sha256 of a stored audio: it is never replaced, so the same stat is the same bytes; HEAD stops re-reading hours of audio on every poll
 
 
 def tokens_file():
@@ -190,7 +190,7 @@ class H(BaseHTTPRequestHandler):
         if replace is not None and (replace != "1" or part or final.parent.name == "audio"):  # only a whole text or log can replace one
             self.close_connection = True
             return self.reply(400, "bad request")
-        if part is False or (part and (final.parent.name != "audio" or not 0 < int(length) <= PART_MAX)):  # a text or a log is one request: parts could add up past what GET serves
+        if part is False or (part and (final.parent.name != "audio" or not 0 < int(length) <= PART_MAX)):  # a text or a log is one request: parts could add up past TEXT_MAX / LOG_MAX
             self.close_connection = True
             return self.reply(400 if part is False or final.parent.name != "audio" or not int(length) else 413, "bad request")
         if not SLOTS.acquire(blocking=False):

@@ -75,7 +75,9 @@ class DeleteTest {
             for (k in listOf(Marks.BT, Marks.EARPIECE, SILENT_PART)) marks.add(k, id)
         }
         marks.add(Marks.FAILED, "1|manual")
+        val pos = c.getSharedPreferences(POSITIONS, 0); pos.edit().putLong(a, 50_000).putLong(b, 60_000).commit() // where the player left each
         Library.forget(c, a)
+        assertFalse(pos.contains(a)); assertEquals(60_000L, pos.getLong(b, 0)) // a deleted recording leaves no resume position behind
         val id = "0a1b2c3d4e5f"
         assertNull(Tx.text(c, a))
         assertEquals(listOf(b), Search.get(c).search("hola").map { it.name })

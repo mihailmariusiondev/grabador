@@ -9,6 +9,9 @@ import app.grabador.ui.PlayerUi
 import app.grabador.ui.skipTo
 
 /** A recording stopped this close to its start or end is played from the start next time; in between, play resumes where it was left. */
+/** The prefs file holding where each recording was left, by recording name; [Library.forget] clears an entry when its recording goes. */
+internal const val POSITIONS = "positions"
+
 internal const val RESUME_MARGIN_MS = 5_000L
 
 /** Where to start [name] again: the position it was left at, unless that was within [RESUME_MARGIN_MS] of either end. */
@@ -25,7 +28,7 @@ class Playback(app: Application) : AndroidViewModel(app) {
     private var ready = false
     private var wantPlay = false
     private var wantAt = 0L
-    private val positions = app.getSharedPreferences("positions", 0)
+    private val positions = app.getSharedPreferences(POSITIONS, 0)
 
     var current by mutableStateOf<String?>(null)
         private set
@@ -77,7 +80,8 @@ class Playback(app: Application) : AndroidViewModel(app) {
         version++
     }
 
-    fun release() { remember(); mp?.release(); mp = null; ready = false; wantPlay = false; current = null; version++ }
+    /** Closes the player; [save] = keep where it was for next time (not when the recording is about to be deleted). */
+    fun release(save: Boolean = true) { if (save) remember(); mp?.release(); mp = null; ready = false; wantPlay = false; current = null; version++ }
 
     override fun onCleared() = release()
 

@@ -86,6 +86,10 @@ class Prefs(private val c: Context) {
     /** `X-Device` of every upload. */
     val device: String get() = deviceName(android.os.Build.MODEL, installId)
 
+    /** Permissions the person refused at their last answer: a second refusal of one of them is the one that opens the app's settings. */
+    var refused: Set<String>
+        get() = sp.getStringSet("refused", emptySet())!!
+        set(v) = sp.edit().putStringSet("refused", v).apply()
     /** The accessibility service has run at least once: from then on, its loss is worth one notification. */
     var everConnected: Boolean
         get() = sp.getBoolean("ever_connected", false)
@@ -166,9 +170,9 @@ class TxInfos(c: Context) {
     fun forget(key: String) = sp.edit().remove(key).apply()
 }
 
-// The languages of the person's calls: a setting of the phone, sent to the server with each audio and told to Gemini.
+// The languages of the person's calls: a setting of the phone, told to Gemini.
 
-/** Most languages one person can pick: what the server accepts in `X-Languages`. */
+/** Most languages one person can pick. */
 const val MAX_LANGUAGES = 5
 
 private val CODE = Regex("[a-z]{2,3}")
@@ -192,7 +196,7 @@ fun languageName(code: String, inLocale: Locale = Locale.forLanguageTag("es")): 
 /** "Español, Rumano". */
 fun languagesText(codes: List<String>) = codes.joinToString(", ") { languageName(it) }
 
-/** The `X-Languages` header value: "es,ro". */
+/** The stored form of the languages: "es,ro". */
 fun languagesHeader(codes: List<String>) = codes.joinToString(",")
 
 /** "Spanish and Romanian", "Spanish, Romanian and English": the names in English for the model. */

@@ -98,11 +98,14 @@ class HomeTest {
         assertEquals(mapOf(numberKey("600111222") to "Marta"), Library.contactNames(app))
     }
 
-    /** A permission refused for good (the system answers "no" at once and offers no explanation) sends the person to the app's settings; a first refusal, which the system lets us ask about again, does not. */
-    @Test fun aPermissionAndroidWillNotAskAgainOpensTheAppSettings() {
+    /** The app's settings open only on a second refusal of a permission that Android will not ask about again: a first "no" (also a dismissed dialog on Android 11+, which leaves the explanation off too) never does. */
+    @Test fun aPermissionRefusedTwiceAndNotAskableOpensTheAppSettings() {
         val mic = "android.permission.RECORD_AUDIO"
-        assertEquals(true, blocked(mapOf(mic to false)) { false })
-        assertEquals(false, blocked(mapOf(mic to false)) { true }) // refused once: asking again is still possible
-        assertEquals(false, blocked(mapOf(mic to true)) { false }) // granted
+        assertEquals(false, blocked(mapOf(mic to false), { false }) { false }) // first refusal, even with the explanation off
+        assertEquals(true, blocked(mapOf(mic to false), { true }) { false }) // refused before, refused again, not askable
+        assertEquals(false, blocked(mapOf(mic to false), { true }) { true }) // refused before but asking again is still possible
+        assertEquals(false, blocked(mapOf(mic to true), { true }) { false }) // granted
+        val prefs = Prefs(ApplicationProvider.getApplicationContext())
+        prefs.refused = setOf(mic); assertEquals(setOf(mic), prefs.refused)
     }
 }

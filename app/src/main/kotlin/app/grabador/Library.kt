@@ -211,7 +211,7 @@ object Library {
      */
     fun deleteRequest(c: Context, uri: Uri) = MediaStore.createDeleteRequest(c.contentResolver, listOf(uri)).intentSender
 
-    /** Text, search row, backup receipts, marks and transcription state of [name]; the audio is not touched. */
+    /** Text, search row, backup receipts, marks, transcription state and resume position of [name]; the audio is not touched. */
     fun forget(c: Context, name: String) {
         val key = idOf(name) ?: name
         Tx.file(c, name).delete() // before Search.get: a rebuild must not bring the row back
@@ -224,6 +224,7 @@ object Library {
         Marks(c).forget(idOf(name) ?: name.take(19))
         TxStates(c)[key] = null
         TxStates(c)[Tx.BAD + key] = null
+        c.getSharedPreferences(POSITIONS, 0).edit().remove(name).apply() // where the player left it
     }
 
     /** Call-log rows that started in the 2 minutes around [start] (needs READ_CALL_LOG). */

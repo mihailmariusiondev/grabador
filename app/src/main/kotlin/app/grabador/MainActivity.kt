@@ -115,7 +115,9 @@ private fun App(link: Uri?, playback: Playback, clearLink: () -> Unit) {
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
         diag("ui permission answer ${res.entries.joinToString { "${it.key.substringAfterLast('.')}=${it.value}" }}")
         tick++; GrabadorService.instance?.refresh(); diagState(ctx, "permission answer")
-        if (blocked(res) { (ctx as? Activity)?.shouldShowRequestPermissionRationale(it) == true }) ctx.appSettings() // Android will not ask again: the button leads to the app's settings instead of doing nothing
+        val before = prefs.refused
+        if (blocked(res, { it in before }) { (ctx as? Activity)?.shouldShowRequestPermissionRationale(it) == true }) ctx.appSettings() // Android will not ask again: the button leads to the app's settings instead of doing nothing
+        prefs.refused = before + res.filterValues { !it }.keys - res.filterValues { it }.keys
     }
 
     DisposableEffect(Unit) { // workers write backup and transcription states from the background: redraw when they change
@@ -259,7 +261,7 @@ private fun App(link: Uri?, playback: Playback, clearLink: () -> Unit) {
                     redo = { diag("ui redo transcription ${tag(shown.name)}"); Tx.redo(ctx, shown.name); scope.launch { host.showSnackbar(ctx.getString(R.string.redo_started)) } },
                     delete = {
                         diag("ui delete ${tag(shown.name)}")
-                        if (playback.current == shown.name) playback.release()
+                        if (playback.current == shown.name) playback.release(save = false) // a position written now would outlive the recording
                         scope.launch {
                             val (gone, another) = withContext(Dispatchers.IO) { Library.delete(ctx, shown.uri!!, shown.name).let { it to (!it && Library.deletable(ctx, shown.name)) } }
                             if (gone) { detail = null; tick++ }
@@ -369,8 +371,11 @@ private fun App(link: Uri?, playback: Playback, clearLink: () -> Unit) {
     }
 }
 
-/** True when one of the answers is a "no" Android will not ask about again: it was refused and [rationale] (the system's "show an explanation") is off, which is also what it says before the first ask, but that one is never an answer. */
-internal fun blocked(answers: Map<String, Boolean>, rationale: (String) -> Boolean) = answers.any { !it.value && !rationale(it.key) }
+/**
+ * True when one of the answers is a "no" Android will not ask about again: refused now, refused once [before] too (a first "no" is never final, and from Android 11 dismissing the dialog is a "no" that also
+ * leaves the system's "show an explanation" off), and [rationale] still off.
+ */
+internal fun blocked(answers: Map<String, Boolean>, before: (String) -> Boolean, rationale: (String) -> Boolean) = answers.any { !it.value && before(it.key) && !rationale(it.key) }
 
 /** Stores a pasted key under its provider, recognised from the format ([classifyKey]); anything else is ignored (the dialog does not let it through). */
 internal fun addKey(prefs: Prefs, text: String) {
