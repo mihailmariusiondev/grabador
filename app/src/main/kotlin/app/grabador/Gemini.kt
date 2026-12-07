@@ -130,16 +130,11 @@ fun nextPacificMidnightMs(now: Long): Long {
 private const val MAX_COOL_WAIT_MS = 3 * 60_000L
 
 /**
- * The Gemini keys over the [models] chain. [transcribe] gives the result of one piece ([Gem]); each request goes to the first model with a usable key, and among its keys to the one whose next free slot comes first.
- * What a key knows is kept in [ledger]: requests start at least [gapMs] of the model apart per (key, model) across every call and re-transcription (the free tier counts requests a minute per model, [geminiGapMs]); a 429 cools that (key, model) (its retryDelay, or until
- * midnight Pacific for a daily quota) and the same turn goes on with another key or the next model at once, and the key stays free for the other models; a model that does not exist (404) is left for the day the same way;
- * 401/403/invalid key refuses the key itself for every model (that may be account-level and temporary: tomorrow it is tried again). A 5xx (503 "high demand") leaves that (key, model) alone for the rest of the turn (nothing is stored)
- * and the same turn goes on with the next key at once; after [MAX_5XX_KEYS] keys the model is busy for all of them (it is the model's, and every try sends the audio again) and the turn goes on with the next
- * model, so the top model keeps its priority. Once nothing usable is left in a turn, and after 408, other 4xx, a network error or an
- * answer that fails [geminiProblem] (those are model-wide, not a key's fault), the turn ends and the request is tried again after each of [waitsMs] (plus
- * jitter), so a 503 burst is waited out instead of handed to another engine; still failing = [Gem.Later]. Waits are short (a WorkManager worker may run 10 min,
- * https://developer.android.com/develop/background-work/background-tasks/persistent/how-to/long-running): the caller's WorkManager backoff does the long waiting.
- * Several keys of one Google project share its limits (https://ai.google.dev/gemini-api/docs/rate-limits.md.txt): rotation only helps with keys of different projects.
+ * The Gemini keys over the [models] chain; [transcribe] gives the result of one piece ([Gem]). Each request goes to the first model with a usable key, and among its keys to the one whose next slot comes first;
+ * what a key knows lives in [ledger] (pacing per (key, model) [gapMs], cooldowns, refusals). A 429 cools that (key, model) (retryDelay, or midnight Pacific for a daily quota) and the turn goes on with another key or model at once;
+ * 404 leaves a model for the day; 401/403/invalid refuses the key for every model until tomorrow. A 5xx goes to the next key at once, and after [MAX_5XX_KEYS] keys the model counts as busy for all of them (each try uploads the audio again).
+ * When nothing usable is left, or on 408, other 4xx, a network error or an answer failing [geminiProblem], the turn ends and is tried again after each of [waitsMs] (plus jitter), then [Gem.Later]: waits stay short, WorkManager's backoff does the long waiting.
+ * Keys of one Google project share its limits (https://ai.google.dev/gemini-api/docs/rate-limits.md.txt): rotation only helps with keys of different projects.
  */
 class Gemini(keys: List<String>, private val ledger: Ledger, private val languages: List<String>, private val models: List<String> = GEMINI_MODELS, private val api: String = GEMINI_API,
              private val gapMs: (String) -> Long = ::geminiGapMs, private val waitsMs: List<Long> = listOf(30_000, 120_000), private val coolWaitMs: Long = MAX_COOL_WAIT_MS,

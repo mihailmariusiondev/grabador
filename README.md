@@ -1,6 +1,6 @@
 # Grabador
 
-Grabador 1.15.1 is an Android app for recording calls and microphone audio, playing recordings and searching transcripts. The interface is in Spanish and anyone can use it with their own settings. The phone always transcribes with its own keys; recordings and texts stay on the device unless you connect an optional server, which only receives copies.
+Grabador 1.16.0 is an Android app for recording calls and microphone audio, playing recordings and searching transcripts. The interface is in Spanish and anyone can use it with their own settings. The phone always transcribes with its own keys; recordings and texts stay on the device unless you connect an optional server, which only receives copies.
 
 ## Build
 
@@ -20,7 +20,7 @@ The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`. On a fr
 
 ## Recording on Android
 
-The minimum Android version is 12. On first launch, and whenever a needed permission or every transcription key is missing, a guide (**Puesta en marcha**) opens: permissions (one card per missing one), the languages of your calls, a transcription key (typed, or from a configuration link) and a final check. The guide can be closed and is reachable later from **Ajustes**. Phone state and call log permissions allow the app to label calls. The main screen starts and stops manual recordings, searches the transcripts, lists the recordings and has one status line: **Todo funciona**, or the one problem with the one button that fixes it.
+The minimum Android version is 12. On first launch, and whenever a needed permission or every transcription key is missing, a guide (**Puesta en marcha**) opens: permissions (one card per missing one), the languages of your calls, a transcription key (typed, or from a configuration link) and a final check. The guide can be closed and is reachable later from **Ajustes**. Phone state and call log permissions allow the app to label calls, and the contact names the call log already holds replace the numbers in the list, the player and the detail (the number stays under the name). The main screen starts and stops manual recordings, searches the transcripts, lists the recordings and has one status line: **Todo funciona**, or the one problem with the one button that fixes it.
 
 ## The phone transcribes, a server is optional
 
@@ -36,7 +36,7 @@ Everything happens on the phone: recording, transcription with its own keys, sea
 
 Updating from 1.13.0 or earlier: a phone that was set to use a server keeps it as the place copies go, and from then on transcribes on the phone with the keys it has (the guide asks for them, or paste a configuration link); the keys that server had handed out before 1.12.0 are dropped, recordings, texts and backup receipts are untouched.
 
-You can play a recording from the list or its detail screen with one player (a bar to drag, time, back and forward 10 s, pause; a tap on a `[mm:ss]` stamp of the text plays from there), and share or delete it from the detail screen. When a server is configured, deletion waits for a verified copy of the audio and any current transcript. A recording being saved or transcribed cannot be deleted.
+You can play a recording from the list or its detail screen with one player (a bar to drag, time, back and forward 10 s, pause, a speed button 1×, 1,5×, 2×; a tap on a `[mm:ss]` stamp of the text plays from there; a recording left half heard resumes where it was left, and a rotation does not stop the sound), and share or delete it from the detail screen. When a server is configured, deletion waits for a verified copy of the audio and any current transcript. A recording being saved or transcribed cannot be deleted.
 
 ## Server
 

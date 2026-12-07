@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -17,6 +18,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.grabador.R
@@ -72,4 +74,14 @@ fun barsPadding(extra: Dp = 24.dp, bottomBar: Boolean = true): PaddingValues {
     val b = WindowInsets.systemBars.asPaddingValues()
     val d = LocalLayoutDirection.current
     return PaddingValues(b.calculateStartPadding(d), b.calculateTopPadding(), b.calculateEndPadding(d), (if (bottomBar) b.calculateBottomPadding() else 0.dp) + extra)
+}
+
+/** The bar every screen but the main one starts with: back, the title and, at the end, an action. */
+@Composable
+fun TopBar(title: String, back: () -> Unit, trailing: @Composable () -> Unit = {}) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        IconButton(back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.back)) }
+        Text(title, Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.headlineMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        trailing()
+    }
 }

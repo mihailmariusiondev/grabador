@@ -1,10 +1,8 @@
 package app.grabador.ui
 
-import androidx.compose.foundation.background
+import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Notes
@@ -55,11 +53,7 @@ fun DetailScreen(r: Item, text: String?, place: String?, player: PlayerUi, a: De
     }
     var asking by rememberSaveable { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().background(cs.background).systemBarsPadding()) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 4.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(a.back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.back)) }
-            Text(title, Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.headlineMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            IconButton({ asking = true }) { Icon(Icons.Rounded.Delete, stringResource(R.string.delete)) }
-        }
+        TopBar(title, a.back) { IconButton({ asking = true }) { Icon(Icons.Rounded.Delete, stringResource(R.string.delete)) } }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = Spacing.gutter)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 KindBadge(r.kind, label = false, size = 48.dp)

@@ -2,23 +2,15 @@ package app.grabador
 
 import android.accessibilityservice.AccessibilityService
 import android.app.*
-import android.content.BroadcastReceiver
-import android.content.Context
-import android.content.Intent
+import android.content.*
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
-import android.graphics.Canvas
-import android.graphics.Paint
-import android.graphics.PixelFormat
+import android.graphics.*
 import android.graphics.drawable.Icon
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
-import android.os.Handler
-import android.os.Looper
-import android.os.SystemClock
-import android.telephony.PhoneStateListener
-import android.telephony.TelephonyCallback
-import android.telephony.TelephonyManager
+import android.os.*
+import android.telephony.*
 import android.view.*
 import android.view.accessibility.AccessibilityEvent
 import android.widget.Toast

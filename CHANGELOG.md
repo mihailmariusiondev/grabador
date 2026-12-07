@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.16.0
+
+- Contact names: a call from a number the phone has a name for shows the name (from the call log's own cache, the permission recording already asks for; no new permission) in the list, the player card and the detail, with the number under it. A number without a name looks as before.
+- The player: a speed button (1×, 1,5×, 2×, kept for every recording), a recording left half heard resumes where it was left (not within 5 s of either end), the sound keeps going through a rotation (the player outlives the screen), and the file is opened with `prepareAsync`, never on the main thread; a play, a position or a tap on a stamp asked while it opens is applied when it is ready.
+- The main screen: the search field sits under the record panel, next to the list it searches, instead of between the status line and the button; the idle `00:00` is gone, so the first recording starts about a third of a screen higher; Grabar and Parar give a haptic tick.
+- Android audit fixes: the app log is appended by one background thread (a tap on the screen no longer waits for the disk; the log is flushed before it is shared, mirrored or when the process dies); the text of a recording and the delete checks are read off the main thread; lists scroll behind the system bars (`contentPadding`, keyed items with content types), the window resizes for the keyboard (`adjustResize`, `imePadding`); a permission that Android will not ask about again (also notifications on Android 12) opens the app's settings instead of a button that does nothing.
+- The server no longer transcribes: removed the transcription command (`GRABADOR_TRANSCRIBE_CMD`, its queue, retries and process-group kill), `GET /texto` with `X-Audio-Sha256` and `X-Wait`, and the `lang/` files. `GET /config` stays and answers `{"transcribes": false}` (phones read the field to tell a receiver from any other server); every other GET is a 404. The phone no longer sends `X-Languages` (an older phone's header is ignored). `server/e2e.py` is an upload-only check (synthetic audio and text, HEAD confirms the stored sha256; `GRABADOR_E2E=0` skips it). `server/` goes from 1407 to 931 lines.
+- Smaller code: one `Theme.kt`, `Perm` as one enum with its icon and texts, one `ConfirmDialog`, one `TopBar`, thin files merged, wildcard imports. Behaviour is unchanged.
+- Tests: the player with a shadow `MediaPlayer` (error state, a bar on a recording not loaded, resume, speed), the contact names (pure and through a fake call-log provider), the permission rule, the search field's focus (1.15.1).
+
 ## 1.15.1
 
 - Fixed: typing in the search field of the main screen closed the keyboard on the first key. The list items above the field (the status line, which hides while searching) changed its position and rebuilt it; the items now have stable keys, so the field keeps its focus while the list switches to results.

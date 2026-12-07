@@ -1,10 +1,8 @@
 package app.grabador.ui
 
-import androidx.compose.foundation.background
+import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.*
@@ -55,10 +53,7 @@ fun SetupScreen(s: SetupState, a: SetupActions) {
     Column(
         Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).verticalScroll(rememberScrollState()).padding(barsPadding(Spacing.xl)),
     ) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 4.dp, end = Spacing.gutter), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(a.close) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.back)) }
-            Text(stringResource(R.string.setup_title), Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineMedium)
-        }
+        TopBar(stringResource(R.string.setup_title), a.close)
         Text(
             stringResource(R.string.setup_intro), Modifier.padding(horizontal = Spacing.gutter).padding(bottom = Spacing.sm),
             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,

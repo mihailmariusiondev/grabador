@@ -1,14 +1,10 @@
 package app.grabador
 
-import android.telephony.TelephonyManager.CALL_STATE_IDLE
-import android.telephony.TelephonyManager.CALL_STATE_OFFHOOK
-import android.telephony.TelephonyManager.CALL_STATE_RINGING
+import android.telephony.TelephonyManager.*
 import java.io.File
 import java.io.RandomAccessFile
 import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
-import java.util.UUID
+import java.util.*
 
 // Pure logic of a recording session (no Android services), unit-tested in ModelTest/SessionTest.
 

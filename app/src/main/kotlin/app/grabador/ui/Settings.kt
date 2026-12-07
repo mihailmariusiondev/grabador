@@ -20,9 +20,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import app.grabador.*
@@ -93,12 +91,7 @@ fun SettingsScreen(s: SettingsState, a: SettingsActions) {
         Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
         contentPadding = barsPadding(),
     ) {
-        item {
-            Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 4.dp, end = 20.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(a.back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.back)) }
-                Text(stringResource(R.string.settings), Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineMedium)
-            }
-        }
+        item { TopBar(stringResource(R.string.settings), a.back) }
 
         item { Section(Icons.Rounded.Mic, R.string.options) }
         item {
