@@ -153,7 +153,9 @@ private fun App(link: Uri?, clearLink: () -> Unit) {
     var query by rememberSaveable { mutableStateOf("") }
     val playback = remember { Playback(ctx) }
     DisposableEffect(Unit) { onDispose { playback.release() } }
-    val player by produceState(PlayerUi(), playback.current, playback.version) { while (playback.current != null) { value = playback.ui(); delay(200) } }
+    val player by produceState(PlayerUi(), playback.current, playback.version) { // one read per action, and a read every 200 ms only while the sound runs
+        while (playback.current != null) { value = playback.ui(); if (!value.playing) break; delay(200) }
+    }
     val playerActions = PlayerActions(
         toggle = { playback.current?.let { diag("ui play/pause ${tag(it)}"); playback.toggle() } },
         seek = { diag("ui seek ${it / 1000} s"); playback.seek(it) },
@@ -299,7 +301,11 @@ private fun App(link: Uri?, clearLink: () -> Unit) {
                 shown, text, place(shown.number), if (playback.current == shown.name) player else PlayerUi(),
                 DetailActions(
                     back = { detail = null },
-                    player = if (playback.current == shown.name) playerActions else PlayerActions(toggle = { diag("ui play ${tag(shown.name)}"); playback.toggle(shown.name, shown.uri!!) }),
+                    player = if (playback.current == shown.name) playerActions else PlayerActions( // not loaded yet: the bar loads it and plays from where it was pointed
+                        toggle = { diag("ui play ${tag(shown.name)}"); playback.toggle(shown.name, shown.uri!!) },
+                        seek = { diag("ui seek ${it / 1000} s ${tag(shown.name)}"); playback.jump(shown.name, shown.uri!!, it) },
+                        skip = { diag("ui skip ${it / 1000} s ${tag(shown.name)}"); playback.jump(shown.name, shown.uri!!, skipTo(0, it, shown.durationMs)) },
+                    ),
                     jump = { diag("ui jump to ${it / 1000} s ${tag(shown.name)}"); playback.jump(shown.name, shown.uri!!, it) },
                     copy = {
                         diag("ui copy text ${tag(shown.name)}")
@@ -489,7 +495,8 @@ private class Playback(private val ctx: Context) {
     var version by mutableIntStateOf(0)
         private set
 
-    fun ui() = mp?.let { PlayerUi(it.isPlaying, it.currentPosition.toLong(), it.duration.toLong()) } ?: PlayerUi()
+    /** Where the player is; a player in the Error state throws, and the screen polls this on the main thread. */
+    fun ui() = runCatching { mp?.let { PlayerUi(it.isPlaying, it.currentPosition.toLong(), it.duration.toLong()) } }.getOrNull() ?: PlayerUi()
 
     /** Play or pause the loaded recording. */
     fun toggle() { mp?.let { if (it.isPlaying) it.pause() else it.start() }; version++ }
@@ -518,6 +525,7 @@ private class Playback(private val ctx: Context) {
         release()
         val p = runCatching { MediaPlayer.create(ctx, uri) }.onFailure { diag("player cannot open ${tag(name)}", it) }.getOrNull() ?: return false.also { diag("player cannot open ${tag(name)}") }
         p.setOnCompletionListener { version++ }
+        p.setOnErrorListener { _, what, extra -> diag("player error $what/$extra ${tag(name)}"); release(); true }
         mp = p; current = name
         return true
     }

@@ -30,7 +30,7 @@ import androidx.compose.ui.unit.dp
 import app.grabador.R
 
 /** The in-app player as the screen sees it; MainActivity owns the MediaPlayer. */
-class PlayerUi(val playing: Boolean = false, val positionMs: Long = 0, val durationMs: Long = 0)
+data class PlayerUi(val playing: Boolean = false, val positionMs: Long = 0, val durationMs: Long = 0)
 
 /** What the player bar can ask for: pause/resume, a position, or a jump of [SKIP_MS] either way (negative = back). */
 class PlayerActions(val toggle: () -> Unit = {}, val seek: (Long) -> Unit = {}, val skip: (Long) -> Unit = {})

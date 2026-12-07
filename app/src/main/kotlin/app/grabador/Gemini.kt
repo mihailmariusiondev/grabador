@@ -116,6 +116,8 @@ sealed interface Gem {
     class Out(val untilMs: Long) : Gem
 }
 
+/** Keys asked on one model after it answered 5xx, in one turn, before it counts as busy for every key. */
+private const val MAX_5XX_KEYS = 2
 /** A cooldown longer than this is a daily quota, not a minute's: [Gem.Out]. shortcut: a retryDelay over 30 min would read as daily, Gemini has none that long. */
 private const val DAILY_FROM_MS = 30 * 60_000L
 /** Gemini's next day (quota reset at midnight Pacific) plus 5 minutes of margin. */
@@ -131,7 +133,8 @@ private const val MAX_COOL_WAIT_MS = 3 * 60_000L
  * What a key knows is kept in [ledger]: requests start at least [gapMs] of the model apart per (key, model) across every call and re-transcription (the free tier counts requests a minute per model, [geminiGapMs]); a 429 cools that (key, model) (its retryDelay, or until
  * midnight Pacific for a daily quota) and the same turn goes on with another key or the next model at once, and the key stays free for the other models; a model that does not exist (404) is left for the day the same way;
  * 401/403/invalid key refuses the key itself for every model (that may be account-level and temporary: tomorrow it is tried again). A 5xx (503 "high demand") leaves that (key, model) alone for the rest of the turn (nothing is stored)
- * and the same turn goes on with the next key at once, like a 429; once every (key, model) pair has failed that way in a turn, and after 408, other 4xx, a network error or an
+ * and the same turn goes on with the next key at once; after [MAX_5XX_KEYS] keys the model is busy for all of them (it is the model's, and every try sends the audio again) and the turn goes on with the next
+ * model, so the top model keeps its priority. Once nothing usable is left in a turn, and after 408, other 4xx, a network error or an
  * answer that fails [geminiProblem] (those are model-wide, not a key's fault), the turn ends and the request is tried again after each of [waitsMs] (plus
  * jitter), so a 503 burst is waited out instead of handed to another engine; still failing = [Gem.Later]. Waits are short (a WorkManager worker may run 10 min,
  * https://developer.android.com/develop/background-work/background-tasks/persistent/how-to/long-running): the caller's WorkManager backoff does the long waiting.
@@ -154,9 +157,10 @@ class Gemini(keys: List<String>, private val ledger: Ledger, private val languag
         var bad = false // the last try got an answer that failed the checks
         if (ks.isEmpty()) return Gem.Out(0)
         val busy = mutableSetOf<Pair<CfKey, String>>() // (key, model) pairs that answered 5xx in this turn: not asked again before the wait
+        val fives = mutableMapOf<String, Int>() // 5xx answers per model in this turn
         for (w in listOf(0L) + waitsMs) {
             if (w > 0) Thread.sleep(w + (Math.random() * w / 4).toLong())
-            busy.clear()
+            busy.clear(); fives.clear()
             var limited = 0
             turn@ while (true) {
                 val now = System.currentTimeMillis()
@@ -200,6 +204,7 @@ class Gemini(keys: List<String>, private val ledger: Ledger, private val languag
                     code == 404 -> { ledger.cool(k, model, nextPacificMidnightMs(System.currentTimeMillis())); onProblem("HTTP 404 $model") } // no such model for this key: the next one, and again tomorrow
                     code >= 500 -> { // 503 "high demand": the next key is asked at once (it answered in 12 s in a real log), the model order unchanged; every pair tried once: next wait
                         busy += k to model; why = "HTTP $code"; onProblem("HTTP $code ${body.take(200)}")
+                        if (fives.merge(model, 1, Int::plus)!! >= MAX_5XX_KEYS) ks.forEach { busy += it to model } // a 503 is the model's: after two keys it is busy for all of them, and each audio sent costs an upload
                         if (++limited >= ks.size * models.size) break@turn
                     }
                     else -> { why = "HTTP $code"; onProblem("HTTP $code ${body.take(200)}"); break@turn }

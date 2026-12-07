@@ -384,11 +384,24 @@ class GeminiTest {
         assertEquals(listOf("k2"), seen.map(tokenOf))
     }
 
-    @Test fun aBusyModelIsAskedOnEveryKeyOnceInATurnThenTheWaitStarts() {
+    @Test fun aBusyModelIsAskedOnTwoKeysAtMostPerTurnThenTheWaitStarts() {
         val api = fake { busy() }
         val e = failure { recording(whisper(api, gem(api, ledger(), keys = listOf("k1", "k2", "k3"))), 1) }!!
         assertEquals(TxFail.BUSY, e.kind)
-        assertEquals(List(3) { listOf("k1", "k2", "k3") }.flatten(), seen.map(tokenOf)) // every key once in a turn, three turns (the waits)
+        val keys = seen.map(tokenOf)
+        assertEquals(6, keys.size) // the audio went up 6 times (three turns of two keys), not 9
+        assertTrue(keys.chunked(2).all { it.toSet().size == 2 }) // two different keys in each turn; the one asked last waits its turn at the front next time
+    }
+
+    @Test fun aBusyTopModelIsAskedOnTwoKeysThenTheNextModelTakesOver() {
+        val asked = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val api = fake { r -> asked += modelOf(r) + ":" + tokenOf(r); if (modelOf(r) == GEMINI_MODELS[0]) busy() else reply(full) }
+        val g = Gemini(listOf("k1", "k2", "k3"), ledger(), LANGS, GEMINI_MODELS, "$api/v1beta", { 0L }, listOf(60_000L), 0L) // a minute of waiting would fail the test
+        val t0 = System.currentTimeMillis()
+        val r = g.transcribe(ByteArray(10), 598.0)
+        assertTrue(System.currentTimeMillis() - t0 < 10_000)
+        assertTrue(r is Gem.Text && r.model == GEMINI_MODELS[1])
+        assertEquals(listOf("${GEMINI_MODELS[0]}:k1", "${GEMINI_MODELS[0]}:k2", "${GEMINI_MODELS[1]}:k1"), asked) // not the third key of the busy model
     }
 
     /** A 503 from one key does not cost the wait: the next key is asked at once (a real log: 503 on key 1, then 37 s later a 200 on key 2 in 12 s). */

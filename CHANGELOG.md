@@ -3,7 +3,7 @@
 ## 1.15.0
 
 - A real player. Pressing play on a recording, in the list or in its detail, plays it in the app (the list no longer hands it to another app) with one player: a bar to drag (the sound jumps when the finger lifts), the time as "now / total", back 10 s, pause/resume and forward 10 s. In the list the player is pinned under the recordings while one is loaded, with its name and a close button, and the playing row shows pause. Playing another recording replaces the first; leaving the app pauses it. In a detail, tapping a `[mm:ss]` stamp of the text plays from there.
-- Gemini: a 5xx answer (503 "high demand") no longer costs the 30 s wait before the next try. The next key is asked at once, with the model order unchanged (the top model's other keys come before any other model); only when every key has failed in a turn does the existing wait start.
+- Gemini: a 5xx answer (503 "high demand") no longer costs the 30 s wait before the next try. The next key is asked at once, model order unchanged; after two keys the model counts as busy for all of them (each try uploads the audio again) and the next model is asked; only when nothing usable is left in a turn does the existing wait start.
 
 ## 1.14.1
 

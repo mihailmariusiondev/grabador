@@ -152,6 +152,7 @@ private val ES = Locale.forLanguageTag("es-ES")
 @Composable
 fun HomeScreen(s: HomeState, a: HomeActions, today: LocalDate = LocalDate.now()) {
     val hasServer = s.server.kind != ServerKind.Unset // no server, no upload state on any row
+    val soundOn = s.playing?.takeIf { it.ui.playing }?.name // the row whose play button says pause: a row only gets a yes or no, so the list does not follow the position
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).systemBarsPadding()) {
         LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 24.dp)) {
             item {
@@ -167,7 +168,7 @@ fun HomeScreen(s: HomeState, a: HomeActions, today: LocalDate = LocalDate.now())
                 if (s.results.isEmpty()) item {
                     EmptyState(Icons.Rounded.SearchOff, stringResource(R.string.search_none_title), stringResource(R.string.search_none_body), Modifier.padding(top = 48.dp))
                 }
-                items(s.results, key = { "hit" + it.name }) { RecRow(it, s.online, hasServer, s.playing, a) }
+                items(s.results, key = { "hit" + it.name }) { RecRow(it, s.online, hasServer, it.name == soundOn, a) }
                 return@LazyColumn
             }
             // One recording at a time: the top is either the idle panel or the live one, never both, never a start option while recording.
@@ -178,7 +179,7 @@ fun HomeScreen(s: HomeState, a: HomeActions, today: LocalDate = LocalDate.now())
             }
             for ((day, rows) in s.items.groupBy { it.at.toLocalDate() }) {
                 item(key = "day$day") { DayHeader(day, today) }
-                items(rows, key = { it.uri?.toString() ?: "failed${it.at}" }) { RecRow(it, s.online, hasServer, s.playing, a) }
+                items(rows, key = { it.uri?.toString() ?: "failed${it.at}" }) { RecRow(it, s.online, hasServer, it.name == soundOn, a) }
             }
         }
         s.playing?.let { p -> PlayerCard(p, s.items.firstOrNull { it.name == p.name }, a) }
@@ -379,7 +380,7 @@ private fun itemTitle(r: Item, failed: Boolean): String {
  * (upload failed, transcription stuck, silenced, interrupted). The first words of the transcript sit under the time.
  */
 @Composable
-private fun RecRow(r: Item, online: Boolean, hasServer: Boolean, now: Playing?, a: HomeActions) {
+private fun RecRow(r: Item, online: Boolean, hasServer: Boolean, on: Boolean, a: HomeActions) {
     val cs = MaterialTheme.colorScheme
     val failed = r.uri == null
     val kind = stringResource(kindRes(r.kind))
@@ -410,7 +411,6 @@ private fun RecRow(r: Item, online: Boolean, hasServer: Boolean, now: Playing?, 
             if (r.interrupted) Tag(Icons.Rounded.Warning, stringResource(R.string.interrupted), cs.error)
         }
         if (!failed) {
-            val on = now?.name == r.name && now.ui.playing
             IconButton({ a.play(r) }) { Icon(if (on) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, stringResource(if (on) R.string.pause else R.string.play)) }
             IconButton({ a.share(r) }) { Icon(Icons.Rounded.Share, stringResource(R.string.share)) }
         }

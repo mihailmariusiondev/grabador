@@ -45,6 +45,11 @@ class PlayerTest {
         assertEquals(0L, skipTo(4_000, -10_000, 200_000)); assertEquals(200_000L, skipTo(195_000, 10_000, 200_000)); assertEquals(0L, skipTo(0, 10_000, 0))
     }
 
+    /** The poll writes a new PlayerUi every 200 ms while playing: an unchanged one must be equal, so the screen does not redraw for nothing. */
+    @Test fun anUnchangedPlayerStateIsEqual() {
+        assertEquals(PlayerUi(true, 42_000, 192_000), PlayerUi(true, 42_000, 192_000)); assertTrue(PlayerUi(true, 42_000, 192_000) != PlayerUi(false, 42_000, 192_000))
+    }
+
     @Test fun everyStampOfTheTextPointsAtItsSecond() {
         val text = "[00:05] hola\n[01:30] adiós [74:12] y [1:2] no [12:60] tampoco"
         assertEquals(listOf(5_000L, 90_000L, 74 * 60_000L + 12_000L), stampSeeks(text).map { it.second })
