@@ -93,8 +93,8 @@ interface Store {
 }
 
 /**
- * A file to back up: [receipt] key, receiver [path], where its bytes come from. [replace] = the phone itself rewrote this text (a copy of the earlier version is in texto/old) or it is a log,
- * so it is always sent as a replacement, also over a "conflict:" an earlier pass left.
+ * A file to back up: [receipt] key, receiver [path], where its bytes come from. [replace] = the phone's file is the current one (every text, and a log): where the receiver holds other bytes under the name
+ * it is sent as a replacement (the receiver keeps what it held), also over a "conflict:" an earlier pass left, which this clears. Audio never replaces: other bytes stay a conflict.
  */
 class Job(val receipt: String, val path: String, val replace: Boolean = false, val open: () -> InputStream) {
     /** Texts and logs may change under their name (the phone rewrites them): their receipt vouches for the bytes it confirmed only. Audio never changes. */

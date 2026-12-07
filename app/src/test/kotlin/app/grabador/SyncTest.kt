@@ -3,6 +3,7 @@ package app.grabador
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.Configuration
+import app.grabador.ui.Up
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import java.util.concurrent.Executors
@@ -36,5 +37,28 @@ class SyncTest {
         fun passes() = wm.getWorkInfosForUniqueWork("sync").get().filter { !it.state.isFinished }
         repeat(8) { Sync.kick(c); Thread.sleep(150) } // each waits for the answer of the one before: the real kicks come minutes apart
         assertTrue("passes: ${passes().map { it.state }}", passes().size in 1..2)
+    }
+
+    /** The sync builds every text job with this: a text of the phone replaces whatever the receiver holds (and clears an old conflict, see TransferTest). */
+    @Test fun everyTextTheSyncBuildsIsAReplacement() {
+        val rec = Library.Rec(android.net.Uri.parse("content://media/external/audio/media/1"), "2026-12-02_10-00-00_manual_0a1b2c3d4e5f", 0, 0)
+        val job = textJob(rec, java.io.File.createTempFile("text", ".txt").apply { deleteOnExit() })
+        assertTrue(job.replace); assertTrue(job.mutable)
+        assertEquals("texto/${rec.name}.txt", job.path); assertEquals(Uploads.TEXT + rec.key, job.receipt)
+    }
+
+    @Test fun failuresAndConflictsBelongToTheServerThatSaidThemConfirmedReceiptsStay() {
+        val up = Uploads(c)
+        up["a"] = "err:HTTP 500"; up["b"] = "conflict:" + "f".repeat(64); up[Uploads.TEXT + "a"] = "err:timeout"; up["c"] = receipt("1".repeat(64), "https://s.example", 5); up[Uploads.LAST] = "error https://s.example"
+        up.forgetFailures()
+        assertEquals(null, up["a"]); assertEquals(null, up["b"]); assertEquals(null, up[Uploads.TEXT + "a"])
+        assertEquals(receipt("1".repeat(64), "https://s.example", 5), up["c"]); assertEquals("error https://s.example", up[Uploads.LAST])
+    }
+
+    @Test fun withoutAServerNoReceiptShowsAFailure() {
+        for (st in listOf(null, "err:HTTP 500", "conflict:" + "f".repeat(64), receipt("1".repeat(64), "https://s.example"))) assertEquals(Up.Pending, upState(st, ""))
+        assertEquals(Up.Done, upState(receipt("1".repeat(64), "https://s.example"), "https://s.example"))
+        assertEquals(Up.Pending, upState(receipt("1".repeat(64), "https://old.example"), "https://s.example")) // another server's receipt: uploaded again to this one
+        assertTrue(upState("err:HTTP 500", "https://s.example") is Up.Failed); assertEquals(Up.Conflict, upState("conflict:" + "f".repeat(64), "https://s.example"))
     }
 }

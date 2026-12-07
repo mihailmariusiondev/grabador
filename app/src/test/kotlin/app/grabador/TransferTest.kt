@@ -110,7 +110,7 @@ class TransferTest {
         assertEquals(1, rx.requests); assertEquals(1, rx.archive.size)
     }
 
-    // --- a text the phone rewrote is always a replacement; a conflict of a text it never rewrote stays one ---
+    // --- a text of the phone is always a replacement (the sync builds its jobs with replace = true, see textJob); a conflict of an audio stays one ---
 
     private fun text(b: String, replace: Boolean = false) = Job("t:k", "texto/k.txt", replace) { ByteArrayInputStream(b.toByteArray()) }
 
@@ -129,7 +129,7 @@ class TransferTest {
         assertEquals(listOf("v1", "v2"), rx.archive.map { String(it) })
     }
 
-    @Test fun aTextNeverRewrittenByThePhoneStaysAConflict() {
+    @Test fun aJobThatDoesNotReplaceStaysAConflict() {
         val rx = FakeReceiver(Random(1)); val up = MapStore()
         rx.files["phone-a1b2c3/texto/k.txt"] = "other".toByteArray()
         assertEquals("ok", pass(listOf(text("mine")), up, rx)!!.last)
@@ -140,11 +140,11 @@ class TransferTest {
         assertTrue(rx.archive.isEmpty())
     }
 
-    @Test fun aConflictOnATextThePhoneRewroteHealsOnTheNextPass() {
+    @Test fun aConflictOnATextHealsOnTheNextPassAndTheServersTextIsKept() {
         val rx = FakeReceiver(Random(1)); val up = MapStore()
         rx.files["phone-a1b2c3/texto/k.txt"] = "old server text".toByteArray()
-        up["t:k"] = "conflict:" + sha("new".toByteArray()) // what the buggy 1.9.0 left behind
-        assertEquals("ok", pass(listOf(text("new", replace = true)), up, rx)!!.last) // replace = a copy of the earlier version exists on the phone
+        up["t:k"] = "conflict:" + sha("new".toByteArray()) // what 1.9.0 and a server that transcribed first left behind
+        assertEquals("ok", pass(listOf(text("new", replace = true)), up, rx)!!.last)
         assertTrue(up["t:k"]!!.startsWith("ok:" + sha("new".toByteArray())))
         assertEquals(listOf("old server text"), rx.archive.map { String(it) })
     }

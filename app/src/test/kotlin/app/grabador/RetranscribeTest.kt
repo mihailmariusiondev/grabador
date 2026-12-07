@@ -93,8 +93,6 @@ class RetranscribeTest {
         assertEquals("[00:00] Hola, ¿qué tal?", Tx.text(c, name))
         assertTrue(Uploads(c)[Uploads.TEXT + key]!!.startsWith("ok:")) // no marker: the receipt is the old text's, and the new bytes do not match it
         assertFalse(Library.deletable(c, name)) // the delete rule waits for the new upload
-        assertTrue(Tx.rewritten(c, name)) // what makes the upload a replacement; a text never replaced is not
-        assertFalse(Tx.rewritten(c, "2026-12-02_10-00-00_+34600_entrante_ba9876543210"))
         assertEquals(listOf("Nu uitați să vă abonați la canal"), java.io.File(Tx.dir(c), "old").listFiles()!!.map { it.readText() })
         assertTrue(Search.get(c).search("Hola").any { it.name == name })
         Library.forget(c, name)

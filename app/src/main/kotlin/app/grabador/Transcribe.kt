@@ -473,12 +473,9 @@ object Tx {
         if (kick) Sync.kick(c)
     }
 
-    /** The phone itself rewrote this text: [replace] left a copy of the earlier version in texto/old. */
-    fun rewritten(c: Context, name: String) = File(dir(c), OLD).list { _, n -> n.startsWith("$name.") }?.isNotEmpty() == true
-
     /**
-     * [save] for a recording that has a text: the old one is copied to texto/old first ([rewritten]), so the sync, which finds the new bytes differ from what its receipt confirmed,
-     * sends them with `X-Replace` and the receiver keeps the old version under its own name.
+     * [save] for a recording that has a text: the old one is copied to texto/old first; the sync finds the new bytes differ from what its receipt confirmed
+     * and sends them with `X-Replace`, and the receiver keeps the old version under its own name.
      */
     fun replace(c: Context, name: String, text: String, kick: Boolean = true) {
         val f = file(c, name)

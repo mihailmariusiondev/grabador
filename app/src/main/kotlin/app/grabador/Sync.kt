@@ -34,6 +34,9 @@ class Uploads(c: Context) : Store {
     override operator fun set(key: String, v: String) = sp.edit().putString(key, v).apply()
     fun forget(key: String) = sp.edit().remove(key).remove(TEXT + key).apply()
 
+    /** A different server (or none) starts without the failures and conflicts the old one caused: they carry no address, so none can be told apart. Confirmed receipts name their server and stay. */
+    fun forgetFailures() = sp.edit().apply { sp.all.filterValues { it is String && (it.startsWith("err:") || it.startsWith("conflict:")) }.keys.forEach(::remove) }.apply()
+
     /** Result of the last pass against [url], null if none yet. */
     fun last(url: String): String? = get(LAST)?.split(' ', limit = 2)?.takeIf { it.getOrNull(1) == url }?.get(0)
 
@@ -72,8 +75,8 @@ object Sync {
 /**
  * Copies every recording and every text the receiver has not confirmed ([runPass]): `PUT <url>/audio/<name>.m4a` and
  * `PUT <url>/texto/<name>.txt`, whole or in parts, with `X-Sha256` and `X-Device`. The receiver never replaces a stored file
- * (200 same bytes, 409 other bytes), so a repeat is harmless; the one exception is a re-transcribed text (a copy of its earlier version is in texto/old; `X-Replace: 1`), which becomes the newest
- * version while the old one is kept on the server. The sync never deletes anything on the phone. A server only receives: it never transcribes for the phone, and a failing sync never holds a text back.
+ * (200 same bytes, 409 other bytes), so a repeat is harmless; the one exception is a text: the phone's text is the current one (it transcribes, the server never does for it), so it is always sent with `X-Replace: 1` and
+ * becomes the newest version while any other text the server holds under that name (a transcription command of an older setup, an earlier version) is kept in its texto/old. The sync never deletes anything on the phone. A server only receives: it never transcribes for the phone, and a failing sync never holds a text back.
  * After the pass the app's log files go too (`PUT <url>/log/<name>`, the server's copy is replaced by the phone's); how that ends does not change how the pass ended.
  */
 class SyncWorker(private val c: Context, p: WorkerParameters) : Worker(c, p) {
@@ -91,7 +94,7 @@ class SyncWorker(private val c: Context, p: WorkerParameters) : Worker(c, p) {
             val text = Tx.file(c, r.name)
             listOfNotNull(
                 Job(r.key, "audio/${r.name}.m4a") { c.contentResolver.openInputStream(r.uri) ?: throw java.io.IOException("cannot open") },
-                if (text.isFile) Job(Uploads.TEXT + r.key, "texto/${r.name}.txt", Tx.rewritten(c, r.name)) { text.inputStream() } else null,
+                if (text.isFile) textJob(r, text) else null,
             )
         }
         val wire = HttpWire(url, target.token) { conn = it }
@@ -100,21 +103,29 @@ class SyncWorker(private val c: Context, p: WorkerParameters) : Worker(c, p) {
         val end = runPass(jobs, up, url, wire, prefs.device, stopped = stop, languages = languagesHeader(prefs.languages)) ?: return@traced Result.retry()
         diag("sync pass jobs=${jobs.size} end=${end.last} retry=${end.retry}")
         up[Uploads.LAST] = "${end.last} $url"
-        if (end.last == "ok" || end.last == "error") runPass(logJobs(c, up, url), up, url, wire, prefs.device, stopped = stop)
+        if (end.last == "ok" || end.last == "error") sendLogs(c, up, url, wire, prefs.device, stop)
         if (end.retry) Result.retry() else Result.success()
     }
 }
 
-/** The current log is copied at most this often: every pass writes lines to it, so it is never "unchanged", and a megabyte on every 15-minute pass would cost the person's data plan. */
+/** The phone's text of [r]: always a replacement (the phone transcribes, so its text is the current one), also over a `conflict:` receipt; whatever else the receiver held goes to its texto/old. */
+internal fun textJob(r: Library.Rec, file: java.io.File) = Job(Uploads.TEXT + r.key, "texto/${r.name}.txt", replace = true) { file.inputStream() }
+
+/** The log files are offered at most this often: every pass writes lines to the current one, so it is never "unchanged", a megabyte on every 15-minute pass would cost the person's data plan, and a receiver without `/log` would be asked on every pass. */
 internal const val LOG_EVERY_MS = 30 * 60_000L
+private const val LOG_AT = "~logat"
 
 /**
- * The log files as they are now (a copy in memory: the file goes on growing while it is hashed and sent), each one replacing the server's copy of the same name; the current one only when
- * [LOG_EVERY_MS] have passed since [ups] last confirmed it. The older ones are the same bytes until the next rotation, so the pass's hash check skips them.
+ * Copies the log files (a copy in memory: the file goes on growing while it is hashed and sent) to the receiver at [url], each replacing the receiver's copy of the same name, unless [ups] says they were offered to this
+ * receiver less than [LOG_EVERY_MS] ago, whatever the answer was (an unchanged older file is skipped by the pass's hash check; a receiver that answers 400 is asked again only after the interval, so an update of it is picked up).
+ * How it ends never changes how the backup pass ended.
  */
-internal fun logJobs(c: Context, ups: Store, url: String, now: Long = System.currentTimeMillis()) = AppLog.files(c)
-    .filter { f -> f.name != AppLog.NAME || confirmedAt(ups["~log:${f.name}"], url)?.let { now - it >= LOG_EVERY_MS } != false }
-    .mapNotNull { f -> runCatching { f.readBytes() }.getOrNull()?.let { b -> Job("~log:${f.name}", "log/${f.name}", replace = true) { b.inputStream() } } } // a file rotated away at this very moment is simply not sent this time
+internal fun sendLogs(c: Context, ups: Store, url: String, wire: Wire, device: String?, stopped: () -> Boolean, now: () -> Long = System::currentTimeMillis) {
+    val last = ups[LOG_AT]?.split(' ', limit = 2)?.takeIf { it.getOrNull(1) == url }?.get(0)?.toLongOrNull()
+    if (last != null && now() - last < LOG_EVERY_MS) return
+    val jobs = AppLog.files(c).mapNotNull { f -> runCatching { f.readBytes() }.getOrNull()?.let { b -> Job("~log:${f.name}", "log/${f.name}", replace = true) { b.inputStream() } } } // a file rotated away at this very moment is simply not sent this time
+    if (runPass(jobs, ups, url, wire, device, stopped = stopped, now = now) != null) ups[LOG_AT] = "${now()} $url"
+}
 
 /**
  * Every 15 minutes: queues a backup pass (when a server is set) and a transcription pass for leftovers, and posts the one "calls are not being

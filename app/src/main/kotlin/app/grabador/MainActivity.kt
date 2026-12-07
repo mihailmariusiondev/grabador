@@ -237,6 +237,7 @@ private fun App(link: Uri?, clearLink: () -> Unit) {
         if (target == prefs.backup) return
         diag("ui sync server ${if (target != null) "set host=${target.url.removePrefix("https://")}" else "removed"}")
         prefs.configureBackup(target)
+        uploads.forgetFailures() // "No se pudo subir" and conflicts belong to the server that said them
         check = null
         androidx.work.WorkManager.getInstance(ctx).cancelUniqueWork("sync")
         tick++
@@ -435,13 +436,7 @@ private fun loadItems(ctx: Context, uploads: Uploads, url: String): List<Item> {
     val tx = TxStates(ctx)
     val facts = Facts(ctx)
     val txInfos = TxInfos(ctx)
-    fun up(st: String?) = when {
-        st == null -> Up.Pending
-        confirmed(st, url) != null -> Up.Done
-        st.startsWith("conflict:") -> Up.Conflict
-        st.startsWith("err:") -> Up.Failed(st.removePrefix("err:"))
-        else -> Up.Pending // a receipt from another receiver or from before 0.6: uploaded again to this one
-    }
+    fun up(st: String?) = upState(st, url)
     val recs = Library.list(ctx, 100_000).mapIndexed { i, r ->
         val p = parseName(r.name, r.added)
         val key = idOf(r.name) ?: r.name.take(19) // marks: id since 0.6, date and time before
@@ -463,6 +458,15 @@ private fun loadItems(ctx: Context, uploads: Uploads, url: String): List<Item> {
         Item(null, at, kind, null, 0, Up.Pending, failWhy = f.split('|').getOrNull(2))
     }
     return (recs + failed).sortedByDescending { it.at }
+}
+
+/** What a backup receipt says about a recording for the server at [url]; without a server (empty [url]) nothing, whatever an earlier server left behind. */
+internal fun upState(st: String?, url: String): Up = when {
+    st == null || url.isEmpty() -> Up.Pending
+    confirmed(st, url) != null -> Up.Done
+    st.startsWith("conflict:") -> Up.Conflict
+    st.startsWith("err:") -> Up.Failed(st.removePrefix("err:"))
+    else -> Up.Pending // a receipt from another receiver or from before 0.6: uploaded again to this one
 }
 
 /**

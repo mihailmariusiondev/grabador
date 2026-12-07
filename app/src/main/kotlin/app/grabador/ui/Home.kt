@@ -141,6 +141,7 @@ private val ES = Locale.forLanguageTag("es-ES")
 
 @Composable
 fun HomeScreen(s: HomeState, a: HomeActions, today: LocalDate = LocalDate.now()) {
+    val hasServer = s.server.kind != ServerKind.Unset // no server, no upload state on any row
     LazyColumn(
         Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).systemBarsPadding(),
         contentPadding = PaddingValues(bottom = 24.dp),
@@ -158,7 +159,7 @@ fun HomeScreen(s: HomeState, a: HomeActions, today: LocalDate = LocalDate.now())
             if (s.results.isEmpty()) item {
                 EmptyState(Icons.Rounded.SearchOff, stringResource(R.string.search_none_title), stringResource(R.string.search_none_body), Modifier.padding(top = 48.dp))
             }
-            items(s.results, key = { "hit" + it.name }) { RecRow(it, s.online, a) }
+            items(s.results, key = { "hit" + it.name }) { RecRow(it, s.online, hasServer, a) }
             return@LazyColumn
         }
         // One recording at a time: the top is either the idle panel or the live one, never both, never a start option while recording.
@@ -169,7 +170,7 @@ fun HomeScreen(s: HomeState, a: HomeActions, today: LocalDate = LocalDate.now())
         }
         for ((day, rows) in s.items.groupBy { it.at.toLocalDate() }) {
             item(key = "day$day") { DayHeader(day, today) }
-            items(rows, key = { it.uri?.toString() ?: "failed${it.at}" }) { RecRow(it, s.online, a) }
+            items(rows, key = { it.uri?.toString() ?: "failed${it.at}" }) { RecRow(it, s.online, hasServer, a) }
         }
     }
 }
@@ -344,7 +345,7 @@ private fun DayHeader(day: LocalDate, today: LocalDate) {
  * (upload failed, transcription stuck, silenced, interrupted). The first words of the transcript sit under the time.
  */
 @Composable
-private fun RecRow(r: Item, online: Boolean, a: HomeActions) {
+private fun RecRow(r: Item, online: Boolean, hasServer: Boolean, a: HomeActions) {
     val cs = MaterialTheme.colorScheme
     val failed = r.uri == null
     val kind = stringResource(kindRes(r.kind))
@@ -365,7 +366,7 @@ private fun RecRow(r: Item, online: Boolean, a: HomeActions) {
             Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(if (r.snippet != null) "${r.at.format(DateTimeFormatter.ofPattern("d MMM", ES))} · $meta" else meta, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
-                if (!failed) Marks(r, online)
+                if (!failed) Marks(r, online, hasServer)
             }
             val words = r.snippet?.let { highlighted(it) } ?: r.preview?.let { AnnotatedString(it) }
             words?.let { Text(it, Modifier.padding(top = Spacing.xs), style = MaterialTheme.typography.bodyMedium, color = if (r.snippet != null) cs.onSurface else cs.onSurfaceVariant, maxLines = if (r.snippet != null) 3 else 2, overflow = TextOverflow.Ellipsis) }
@@ -374,7 +375,7 @@ private fun RecRow(r: Item, online: Boolean, a: HomeActions) {
                 r.failWhy?.let { Text(stringResource(failText(it)), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant) }
                 return@Column
             }
-            UpProblem(r.up, a.retry)
+            if (hasServer) UpProblem(r.up, a.retry)
             if (r.tx != TxState.Done) TxTag(r.tx)
             r.silent?.let { Tag(Icons.Rounded.MicOff, stringResource(if (it == SILENT_ALL) R.string.silent_all else R.string.silent_part), cs.error) }
             if (r.interrupted) Tag(Icons.Rounded.Warning, stringResource(R.string.interrupted), cs.error)
@@ -388,10 +389,10 @@ private fun RecRow(r: Item, online: Boolean, a: HomeActions) {
 
 /** The quiet icons after the time: backup state (when it is not an error) and the marks that only inform. Each one is described to TalkBack. */
 @Composable
-private fun Marks(r: Item, online: Boolean) {
+private fun Marks(r: Item, online: Boolean, hasServer: Boolean) {
     val cs = MaterialTheme.colorScheme
     Row(Modifier.padding(start = Spacing.sm), horizontalArrangement = Arrangement.spacedBy(Spacing.sm), verticalAlignment = Alignment.CenterVertically) {
-        when (r.up) {
+        if (hasServer) when (r.up) {
             Up.Done -> Mark(Icons.Rounded.CloudDone, R.string.u_done, MaterialTheme.extended.success)
             Up.Pending -> if (online) Mark(Icons.Rounded.Schedule, R.string.u_pending, cs.onSurfaceVariant) else Mark(Icons.Rounded.CloudOff, R.string.u_offline, MaterialTheme.extended.warning)
             else -> {}

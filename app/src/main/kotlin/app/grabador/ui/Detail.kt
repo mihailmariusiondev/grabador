@@ -143,14 +143,14 @@ fun DetailScreen(r: Item, text: String?, place: String?, player: PlayerUi, a: De
                     }
                 }
             }
-            Row(Modifier.padding(top = Spacing.lg), verticalAlignment = Alignment.Top) {
+            if (backup) Row(Modifier.padding(top = Spacing.lg), verticalAlignment = Alignment.Top) {
                 Icon(Icons.Rounded.CloudDone, null, Modifier.padding(top = 2.dp).size(16.dp), cs.onSurfaceVariant)
                 Text(
                     stringResource(R.string.backup_line, upWord(r.up), r.textUp?.let { upWord(it) } ?: stringResource(R.string.backup_text_none)),
                     Modifier.padding(start = Spacing.sm), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant,
                 )
             }
-            Info(r)
+            Info(r, backup)
             Spacer(Modifier.height(Spacing.lg))
         }
         // the actions stay reachable at the bottom while the text scrolls
@@ -179,7 +179,7 @@ fun DetailScreen(r: Item, text: String?, place: String?, player: PlayerUi, a: De
 
 /** What the app knows about this recording: how it was made, who transcribed it, whether the server holds the same bytes. */
 @Composable
-private fun Info(r: Item) {
+private fun Info(r: Item, backup: Boolean) {
     val none = stringResource(R.string.info_none)
     val dateTime = DateTimeFormatter.ofPattern("d MMM yyyy, HH:mm", ES)
     fun at(ms: Long) = java.time.Instant.ofEpochMilli(ms).atZone(java.time.ZoneId.systemDefault()).format(dateTime)
@@ -198,7 +198,7 @@ private fun Info(r: Item) {
     InfoRow(Icons.AutoMirrored.Rounded.Notes, R.string.info_tx, r.txInfo?.let { t ->
         (t.used.map(::providerName) + listOfNotNull(stringResource(R.string.info_lang, t.lang ?: stringResource(R.string.info_lang_auto)), at(t.at))).joinToString(" · ")
     } ?: none)
-    InfoRow(Icons.Rounded.CloudDone, R.string.info_server, if (r.up == Up.Done) listOfNotNull(
+    if (backup) InfoRow(Icons.Rounded.CloudDone, R.string.info_server, if (r.up == Up.Done) listOfNotNull(
         stringResource(R.string.info_server_match), r.upSha?.take(12)?.let { "sha256 $it…" }, r.upAt?.let(::at),
     ).joinToString(" · ") else stringResource(R.string.info_server_not_yet))
 }

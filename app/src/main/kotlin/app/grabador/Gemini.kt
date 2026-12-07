@@ -202,8 +202,8 @@ class Gemini(keys: List<String>, private val ledger: Ledger, private val languag
         return if (soon - System.currentTimeMillis() > DAILY_FROM_MS) Gem.Out(soon) else Gem.Later(why, bad) // every pair on a daily 429 after the last try
     }
 
-    /** Why Google said no, for the log: the error's status and message (never the audio or a text), cut short. */
-    private fun rejection(body: String) = runCatching { JSONObject(body).getJSONObject("error") }.getOrNull()?.let { "${it.optString("status")} ${it.optString("message").take(160)}".trim() } ?: "no error object"
+    /** Why Google said no, for the log: the error's status and message (never the audio or a text), cut short, with runs of digits removed (a 403 names the project number). */
+    private fun rejection(body: String) = runCatching { JSONObject(body).getJSONObject("error") }.getOrNull()?.let { AppLog.scrub("${it.optString("status")} ${it.optString("message").take(160)}".trim(), digits = true) } ?: "no error object"
 
     private fun cool(k: CfKey, model: String, body: String, retryAfter: Double?) {
         val delay = runCatching { JSONObject(body).getJSONObject("error").getJSONArray("details") }.getOrNull()

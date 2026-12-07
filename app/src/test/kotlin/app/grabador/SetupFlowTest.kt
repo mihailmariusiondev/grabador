@@ -348,6 +348,35 @@ class SetupFlowTest {
         assertEquals(0, rule.count("Todo funciona")); assertEquals(1, rule.count("No se pudo subir alguna grabación"))
     }
 
+    // --- a phone without a server shows no upload state at all ---
+
+    private var rows = 0
+    private fun row(up: Up) = app.grabador.ui.Item(android.net.Uri.parse("content://media/external/audio/media/${++rows}"), java.time.LocalDateTime.now(), "manual", null, 5_000, up, name = "x$rows", textUp = up)
+    private fun ComposeRule.described(d: String) = onAllNodes(androidx.compose.ui.test.hasContentDescription(d)).fetchSemanticsNodes().size
+
+    @Test fun withoutAServerNoRowShowsAnUploadMarkOrFailure() {
+        rule.setContent { AppTheme(false) { HomeScreen(HomeState(null, server = Server(ServerKind.Unset), items = listOf(row(Up.Pending), row(Up.Done), row(Up.Failed("HTTP 500")), row(Up.Conflict))), HomeActions()) } }
+        for (d in listOf("Pendiente de subir", "Esperando conexión", "Subida")) assertEquals(d, 0, rule.described(d))
+        for (t in listOf("No se pudo subir", "El servidor tiene otro audio", "HTTP 500")) assertEquals(t, 0, rule.count(t, sub = true))
+        assertEquals(0, rule.count("Reintentar"))
+    }
+
+    @Test fun withAServerTheRowsKeepTheirUploadMarks() {
+        rule.setContent { AppTheme(false) { HomeScreen(HomeState(null, server = Server(ServerKind.Pending, 1), items = listOf(row(Up.Pending), row(Up.Done))), HomeActions()) } }
+        assertEquals(1, rule.described("Pendiente de subir")); assertEquals(1, rule.described("Subida"))
+    }
+
+    @Test fun theDetailOfARecordingSaysNothingOfTheServerWithoutOne() {
+        fun detail(backup: Boolean) = rule.setContent { AppTheme(false) { app.grabador.ui.DetailScreen(row(Up.Done), "hola", null, app.grabador.ui.PlayerUi(), app.grabador.ui.DetailActions(), backup = backup) } }
+        detail(false)
+        assertEquals(0, rule.count("Copia en el servidor", sub = true))
+    }
+
+    @Test fun theDetailOfARecordingWithAServerShowsTheCopy() {
+        rule.setContent { AppTheme(false) { app.grabador.ui.DetailScreen(row(Up.Done), "hola", null, app.grabador.ui.PlayerUi(), app.grabador.ui.DetailActions(), backup = true) } }
+        assertTrue(rule.count("Copia en el servidor", sub = true) >= 1)
+    }
+
     @Test fun aHomeScreenWithAFailedTranscriptionDoesNotSayAllWorks() {
         var retried = 0
         val item = app.grabador.ui.Item(android.net.Uri.parse("content://media/external/audio/media/1"), java.time.LocalDateTime.now(), "manual", null, 5_000, Up.Done, name = "x", tx = app.grabador.ui.TxState.Failed)
