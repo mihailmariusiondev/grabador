@@ -1,8 +1,19 @@
-# Grabador
+# grabador
+Android app (Kotlin) that records audio and transcribes on the phone; an optional Python receiver (`server/`) stores audio, text and log copies for devices that opt in.
+Skill: `skill/SKILL.md`
 
-This Kotlin Android app records and plays audio. The phone records and transcribes by itself; the optional Python receiver stores copies (audio, text, log) for devices that explicitly opt in.
+## Commands
+| Task | Command |
+|------|---------|
+| Build, test, lint | `./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug` |
+| Test one | `./gradlew :app:testDebugUnitTest --tests 'app.grabador.GeminiTest'` |
+| Receiver self-test | `python3 server/selftest.py` |
+| Command inventory | `python3 scripts/command-inventory.py` (refreshes the README Gradle task list; CI runs it with `--check`) |
 
-- App code and resources are under `app/src/main`, unit tests under `app/src/test`, and the receiver under `server/`.
-- Run `./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug` and `python3 server/selftest.py`.
-- Never commit personal data, recordings, transcripts, device identifiers, tokens or local configuration. Use synthetic fixtures. Server settings come from environment variables or private files under `$XDG_CONFIG_HOME`. Devices are configured through the app.
-- To run the real pre-publish check, wire `server/e2e.py` into a pre-push hook: one real upload (audio and text, HEAD confirms the stored sha) against a running receiver. `GRABADOR_E2E=0` is the skip convention for such a hook. Never run it on a schedule.
+## Runtime
+- JDK 21 and the Android SDK (platform 36, build-tools 36.0.0; `sdk.dir` in `local.properties`), Python 3 for `server/`.
+
+## Gotchas
+- Receiver settings are environment variables only: `GRABADOR_TOKEN`, `GRABADOR_BIND`, `GRABADOR_DIR` (template: `server/config.example`). Per-phone passwords live in `$XDG_CONFIG_HOME/grabador/tokens` (`<label> <token>` lines, read on every request); data defaults to `$XDG_DATA_HOME/grabador`.
+- `server/e2e.py` does one real upload and transcription against a running receiver: run it by hand only, before publishing; `GRABADOR_E2E=0` skips it. Its settings come from the environment or `$XDG_CONFIG_HOME/grabador/e2e`.
+- Devices are configured in the app, not in files. Test fixtures are synthetic.
