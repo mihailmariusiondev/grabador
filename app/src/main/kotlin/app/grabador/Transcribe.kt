@@ -14,12 +14,11 @@ import java.nio.ByteBuffer
 import java.time.LocalDate
 import java.time.ZoneOffset
 import java.util.Base64
-import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import org.json.JSONArray
 import org.json.JSONObject
 
-// Transcription always happens on the phone, with the person's own keys: Gemini first (Gemini.kt), Cloudflare Workers AI (model @cf/openai/whisper-large-v3-turbo) as the last resort for a piece.
+// Transcription always happens on the phone, with the person's own keys, through Gemini only (Gemini.kt): one model writes a whole recording, and Whisper never runs on its own. The Cloudflare Workers AI engine below is not wired to the transcription any more.
 // A server, when there is one, only receives the audio, the text and the log: it never transcribes for the phone and the phone never waits for it.
 // Docs: https://developers.cloudflare.com/workers-ai/models/whisper-large-v3-turbo/ (input: `audio` = base64 string, output
 // `text`), pricing 46.63 neurons per audio minute and a free 10,000 neurons per day: https://developers.cloudflare.com/workers-ai/platform/pricing/
@@ -34,11 +33,6 @@ class Frame(val data: ByteArray, val us: Long)
 /** ADTS bytes of one request and the audio seconds they hold. */
 class Chunk(val bytes: ByteArray, val seconds: Double)
 
-/**
- * A Whisper request is a whole Gemini piece (up to 10 min): the docs give no per-request size or duration limit (measured 02/12/2026: a 10-min piece, 6.6 MB of base64,
- * was answered in 80 s with the whole text, 466 neurons), so there is no chunking and no stitching.
- */
-const val PARALLEL = 4
 const val NEURONS_PER_SECOND = 46.63 / 60
 const val CF_API = "https://api.cloudflare.com/client/v4"
 private const val MODEL = "@cf/openai/whisper-large-v3-turbo"
@@ -73,12 +67,15 @@ class TxFail(val kind: String, msg: String, /** earlier retry than the next UTC 
              /** BUSY because Gemini's answers fail the checks, not because it is unreachable: asking again today would give the same */ val bad: Boolean = false) : Exception(msg) {
     /** The message for the log: "line repeated: <words of the call>" keeps only its first two words. */
     val loggable: String get() = message.orEmpty().replace(Regex("line repeated:.*"), "line repeated")
+    /** What the pass reports once no model is left: the day's quota when the model is out until [retryMs], else busy. */
+    fun final() = TxFail(if (retryMs != null) QUOTA else BUSY, message.orEmpty(), retryMs, bad)
     companion object {
         const val OFFLINE = "offline"  // no route to Cloudflare: retried when the network is back
         const val QUOTA = "quota"      // every key used its daily budget, got 3036 or was refused (Workers AI), or Gemini is out for the day: retried after 00:00 UTC or when Gemini is back
         const val KEY = "key"          // no key at all
         const val ERROR = "error"      // anything else (5xx, 429 busy, bad answer): retried with backoff
         const val BUSY = "busy"        // Gemini failed (503, network, invalid answer) through every wait of the pass: the pass ends, WorkManager retries with backoff
+        const val MODEL = "model"      // this model cannot finish the recording (out for the day, bad answer, busy for [MODEL_BUSY_PASSES] passes): [Tx.overModels] restarts the WHOLE recording on the next model
     }
 }
 
@@ -120,22 +117,20 @@ class Ledger(private val sp: SharedPreferences,
     @Synchronized fun addRetx(n: Int) { sp.edit().putInt("retx:${pacific()}", retx() + n).apply() }
 }
 
-/** Gemini's text of the pieces of one recording that are already done, so a later pass never asks for them again, and when the recording first asked. */
+/** Gemini's text of the pieces of one recording that are already done, so a later pass never asks for them again; also the passes a model ended busy. */
 interface PieceStore {
     operator fun get(key: String): String?
     operator fun set(key: String, text: String)
-    /** Epoch ms of the first try of this recording (set when first read). */
-    val firstAt: Long
 }
 
-class MemPieces(override val firstAt: Long = System.currentTimeMillis()) : PieceStore {
+class MemPieces : PieceStore {
     private val m = java.util.concurrent.ConcurrentHashMap<String, String>()
     override fun get(key: String) = m[key]
     override fun set(key: String, text: String) { m[key] = text }
 }
 
-/** [PieceStore] in a folder of the app: one `<key>.txt` per piece (temp file + rename), and `first` with the epoch ms of the first try. */
-class FilePieces(private val dir: File, private val now: () -> Long = System::currentTimeMillis) : PieceStore {
+/** [PieceStore] in a folder of the app: one `<key>.txt` per entry (temp file + rename). */
+class FilePieces(private val dir: File) : PieceStore {
     override fun get(key: String) = File(dir, "$key.txt").takeIf { it.isFile }?.readText()
     override fun set(key: String, text: String) {
         dir.mkdirs()
@@ -143,18 +138,23 @@ class FilePieces(private val dir: File, private val now: () -> Long = System::cu
         tmp.writeText(text)
         check(tmp.renameTo(File(dir, "$key.txt"))) { "rename failed" }
     }
-    override val firstAt: Long get() = synchronized(this) {
-        val f = File(dir, "first")
-        f.takeIf { it.isFile }?.readText()?.trim()?.toLongOrNull() ?: now().also { dir.mkdirs(); f.writeText(it.toString()) }
-    }
 }
 
-/** A Gemini piece unanswered for this long (since the recording first asked) goes through Whisper rather than leave the person with no text. */
-const val GIVE_UP_MS = 24L * 3600 * 1000
+/** Passes in a row that ended with a model busy (503, network) before the model counts as unable to finish: WorkManager's backoff makes six of them about an hour. */
+const val MODEL_BUSY_PASSES = 6
+/** Lines of the piece before that the next piece of a long recording is told, and the most speaker names. */
+private const val CONTEXT_LINES = 8
+private val SPEAKER = Regex("(?m)^\\s*([\\p{L}][\\p{L}\\p{N} .'-]{0,30}):")
+
+/** What a piece after the first is told: the last lines of the piece before (no stamps), and the speaker names its lines start with ("Ana: hola"). */
+internal fun contextOf(text: String): String {
+    val lines = withoutStamps(text).lines().map { it.trim() }.filter { it.isNotEmpty() }
+    val speakers = lines.mapNotNull { SPEAKER.find(it)?.groupValues?.get(1) }.distinct().take(8)
+    return (if (speakers.isEmpty()) "" else "Speakers so far: ${speakers.joinToString(", ")}\n") + lines.takeLast(CONTEXT_LINES).joinToString("\n")
+}
 
 /**
- * Gemini first, piece by piece ([PARALLEL] at a time); the last resort for a piece is Workers AI, the whole piece as one request, rotating keys while the free share
- * ([budget] neurons a day) lasts. A key that answered 3036 is skipped until the next UTC day, a refused key (401/403) too (a 403 can be temporary). Text or a [TxFail].
+ * Gemini only. The class keeps its old name; its Workers AI engine ([cfChunk]) is no longer called by a recording. [keys] and [budget] only feed that engine.
  */
 class Whisper(private val keys: List<CfKey>, private val ledger: Ledger, private val budget: Double, private val api: String = CF_API, private val gemini: Gemini? = null) {
     /** Engines ("<provider>:<model>") and languages the providers reported for the recording last passed to [transcribeRecording] (only those that wrote words). */
@@ -168,66 +168,48 @@ class Whisper(private val keys: List<CfKey>, private val ledger: Ledger, private
     }
 
     /**
-     * A whole recording in pieces of 10 min, [PARALLEL] at a time, joined by newlines. A piece already in [store] is not asked again. A piece Gemini cannot give is NOT
-     * sent to Whisper (it invents phrases on quiet audio): with [fallback] it ends the pass with [TxFail.BUSY] (retried later, the pieces done are kept) until [giveUpMs]
-     * after the recording's first try, or at once when Gemini is out for the day or every key is refused or on its daily quota; only then the piece goes to Workers AI, with a stamp of its own
-     * (Workers AI gives no times). Without a Gemini key every piece does. Without [fallback] (re-doing a text that exists) Whisper is never used and an empty piece is
-     * Gemini's answer, unless the old text had words ([keepOld]) and the piece is over 90 s: that is a failed answer ([TxFail.bad]), the old text stays.
+     * A whole recording on [model] alone (default: the first of Gemini's), in order: one request up to [wholeUs], else pieces of [maxUs], each told how the one before ended.
+     * A piece already in [store] is not asked again. A piece Gemini cannot give is never sent to Whisper (it invents phrases on quiet audio):
+     * the pass ends with [TxFail.BUSY] (retried later on the same model, the pieces done are kept), or with [TxFail.MODEL] when this model cannot finish: out for the day,
+     * answers that fail the checks, or busy for [MODEL_BUSY_PASSES] passes in a row; [Tx.overModels] then restarts the WHOLE recording on the next model, so one text never mixes models.
+     * Without a Gemini key it is [TxFail.KEY]. An empty piece is Gemini's answer, unless the old text had words ([keepOld]) and the piece is over 90 s: that is a failed answer ([TxFail.bad]), the old text stays.
      * A [silent] recording is not sent anywhere: its text is empty. shortcut: only a whole recording is judged (its peak, see [soundless]); a silent stretch inside a long call goes to Gemini and only the prompt guards it.
-     * shortcut: a piece that fell back has one stamp per 10 min, not per 30 s; add Workers AI segments if it matters.
      */
     fun transcribeRecording(
-        frames: Sequence<Frame>, rate: Int, channels: Int, objectType: Int, store: PieceStore = MemPieces(), fallback: Boolean = true, giveUpMs: Long = GIVE_UP_MS, keepOld: Boolean = false, silent: Boolean = false,
+        frames: Sequence<Frame>, rate: Int, channels: Int, objectType: Int, store: PieceStore = MemPieces(), model: String? = null, keepOld: Boolean = false, silent: Boolean = false,
+        maxUs: Long = PIECE_US, wholeUs: Long = WHOLE_US,
     ): String {
         used.clear(); langs.clear()
         if (silent) { used += "silence:"; return "" } // [silent]: the recording has no sound at all, and models invent speech for that (Gemini: «Las matemáticas son muy difíciles.»): no request
-        val first = store.firstAt
-        return parallel(framePieces(frames, rate), PARALLEL) { p ->
-            val key = "${Math.round(p.startS)}_${Math.round(p.seconds)}"
-            store[key]?.let { used += "gemini:" + store["$key.model"].orEmpty(); return@parallel it } // a piece kept from an earlier pass: Gemini wrote it (the model is "" for a piece kept before 1.12)
-            fun keep(text: String, model: String) { store["$key.model"] = model; store[key] = text }
-            val whole = adtsChunk(p.frames, rate, channels, objectType)
-            fun chain() = cfChunk(whole).replace(Regex("\\s+"), " ").trim().let { if (it.isEmpty()) it else stamp(Math.round(p.startS).toInt()) + " " + it }
-            fun say(m: String) = diag("tx piece ${Math.round(p.startS)}s/${Math.round(p.seconds)}s $m")
+        val g = gemini ?: throw TxFail(TxFail.KEY, "no Gemini key")
+        val m = model ?: g.models.first()
+        val busyKey = "busy_$m"
+        val parts = ArrayList<String>()
+        var before = ""
+        for (p in framePieces(frames, rate, maxUs, wholeUs)) {
+            val key = "${m}_${Math.round(p.startS)}_${Math.round(p.seconds)}"
+            fun say(t: String) = diag("tx piece ${Math.round(p.startS)}s/${Math.round(p.seconds)}s $t")
             fun lost(): Nothing = throw TxFail(TxFail.BUSY, "Gemini: nothing said in ${p.seconds.toInt()} s", bad = true)
-            fun nothing(model: String): String = if (fallback) chain() else if (keepOld && p.seconds > 90) lost() else { used += "gemini:$model"; keep("", model); "" }
-            if (gemini == null) return@parallel chain()
-            when (val g = gemini.transcribe(whole.bytes, p.seconds)) {
-                is Gem.Text -> {
-                    say("gemini ok ${g.model}"); used += "gemini:${g.model}"
-                    shiftStamps(tidy(g.text.trim()), p.startS).also { if (it.isBlank() && !fallback && keepOld && p.seconds > 90) lost(); keep(it, g.model) }
+            val text = store[key]?.also { used += "gemini:$m" } ?: // a piece kept from an earlier pass: this model wrote it
+                when (val r = g.transcribe(adtsChunk(p.frames, rate, channels, objectType).bytes, p.seconds, listOf(m), before)) {
+                    is Gem.Text -> {
+                        say("gemini ok $m"); used += "gemini:$m"; store[busyKey] = "0"
+                        shiftStamps(tidy(r.text.trim()), p.startS).also { if (it.isBlank() && keepOld && p.seconds > 90) lost(); store[key] = it }
+                    }
+                    is Gem.Empty -> { say("gemini empty"); if (keepOld && p.seconds > 90) lost(); used += "gemini:$m"; store[key] = ""; "" } // STOP with nothing: the answer, silence or not
+                    is Gem.Out -> { say("gemini out until=${r.untilMs}"); throw if (r.untilMs > 0) TxFail(TxFail.MODEL, "Gemini $m out", r.untilMs - System.currentTimeMillis()) else TxFail(TxFail.KEY, "Gemini out") }
+                    is Gem.Later -> { // the reason without its tail: "line repeated: <text>" carries words of the call
+                        val n = (store[busyKey]?.toIntOrNull() ?: 0) + 1
+                        store[busyKey] = n.toString()
+                        val gone = r.bad || n >= MODEL_BUSY_PASSES
+                        say("gemini later (${r.why.substringBefore(':')}), ${if (gone) "next model" else "retry later"}")
+                        throw TxFail(if (gone) TxFail.MODEL else TxFail.BUSY, "Gemini $m: ${r.why}", bad = r.bad)
+                    }
                 }
-                is Gem.Empty -> { say("gemini empty, ${if (fallback) "whisper" else "kept empty"}"); nothing(g.model) }
-                is Gem.Out -> { say("gemini out until=${g.untilMs}, ${if (fallback) "whisper" else "stop"}"); if (fallback && (keys.isNotEmpty() || g.untilMs == 0L)) chain() else throw TxFail(if (g.untilMs > 0) TxFail.QUOTA else TxFail.KEY, "Gemini out", g.untilMs.takeIf { it > 0 }?.minus(System.currentTimeMillis())) }
-                is Gem.Later -> { // the reason without its tail: "line repeated: <text>" carries words of the call
-                    val whisper = fallback && System.currentTimeMillis() - first >= giveUpMs
-                    say("gemini later (${g.why.substringBefore(':')}), ${if (whisper) "whisper" else "retry later"}")
-                    if (whisper) chain() else throw TxFail(TxFail.BUSY, "Gemini: ${g.why}", bad = g.bad)
-                }
-            }
-        }.filter { it.isNotBlank() }.joinToString("\n")
-    }
-
-    /** [work] on every item, [width] at a time, results in order; after the first failure nothing more is sent. */
-    private fun <T> parallel(items: Sequence<T>, width: Int, work: (T) -> String): List<String> {
-        val pool = Executors.newFixedThreadPool(width)
-        val gate = java.util.concurrent.Semaphore(width) // bounds the items held in memory on a long call
-        val failed = java.util.concurrent.atomic.AtomicReference<Throwable>()
-        try {
-            // after the first failure nothing more is sent: the whole recording is retried later, extra uploads would only spend neurons
-            val parts = items.takeWhile { failed.get() == null }.map { c ->
-                gate.acquire()
-                pool.submit<String> {
-                    try { if (failed.get() == null) work(c) else "" } catch (t: Throwable) { failed.compareAndSet(null, t); throw t } finally { gate.release() }
-                }
-            }.toList()
-            // every started item is waited for, even after a failure: its result may be a Gemini piece the next pass will not have to ask for again
-            val done = parts.map { f -> runCatching { f.get() } }
-            done.firstOrNull { it.isFailure }?.exceptionOrNull()?.let { e -> throw (e as? java.util.concurrent.ExecutionException)?.cause ?: e }
-            return done.map { it.getOrThrow() }
-        } finally {
-            pool.shutdownNow()
+            parts += text
+            before = contextOf(text)
         }
+        return parts.filter { it.isNotBlank() }.joinToString("\n")
     }
 
     private fun pick(estimate: Double): CfKey = synchronized(ledger) {
@@ -378,12 +360,13 @@ object Tx {
         val gemini = keys.takeIf { it.isNotEmpty() }?.let { Gemini(it, ledger, prefs.languages) }
         val lite = keys.takeIf { it.isNotEmpty() }?.let { Gemini(it, ledger, prefs.languages, GEMINI_LITE) }
         val whisper = Whisper(prefs.cfKeys, ledger, CF_BUDGET, gemini = gemini)
+        val models = gemini?.models ?: GEMINI_MODELS
         diag("tx pass: recordings=${recs.size} withText=${recs.count { file(c, it.name).isFile }} geminiKeys=${keys.size} cfKeys=${prefs.cfKeys.size}")
         for (r in recs) {
             if (file(c, r.name).isFile || r.key in Library.busy) continue
             running = r.key
             try {
-                val text = Library.frames(c, r.uri) { rate, ch, obj, frames -> whisper.transcribeRecording(frames, rate, ch, obj, FilePieces(pieces(c, r.key)), silent = soundless(c, r)) }
+                val text = overModels(models) { m -> Library.frames(c, r.uri) { rate, ch, obj, frames -> whisper.transcribeRecording(frames, rate, ch, obj, FilePieces(pieces(c, r.key)), m, silent = soundless(c, r)) } }
                 TxInfos(c)[r.key] = info(whisper)
                 save(c, r.name, text)
                 diag("tx ${tag(r.key)} text saved (transcribed)")
@@ -405,7 +388,7 @@ object Tx {
         val redoWhisper = Whisper(prefs.cfKeys, ledger, CF_BUDGET, gemini = lite)
         return redoAll(c, recs, states, ledger, stopped, { lite.requests.get() }) { r ->
             val keepOld = text(c, r.name).orEmpty().isNotBlank()
-            val text = Library.frames(c, r.uri) { rate, ch, obj, frames -> redoWhisper.transcribeRecording(frames, rate, ch, obj, FilePieces(pieces(c, r.key)), fallback = false, keepOld = keepOld, silent = soundless(c, r)) }
+            val text = overModels(GEMINI_LITE) { m -> Library.frames(c, r.uri) { rate, ch, obj, frames -> redoWhisper.transcribeRecording(frames, rate, ch, obj, FilePieces(pieces(c, r.key)), m, keepOld = keepOld, silent = soundless(c, r)) } }
             text to info(redoWhisper)
         }
     }
@@ -450,6 +433,17 @@ object Tx {
             }
         }
         return null
+    }
+
+    /** [work] on each of [models] in order, the whole recording each time; a [TxFail.MODEL] (this model cannot finish) moves to the next model, any other failure ends the pass. When none is left, the last one's [TxFail.final]. */
+    internal fun overModels(models: List<String>, work: (String) -> String): String {
+        var last: TxFail? = null
+        for (m in models) try { return work(m) } catch (e: TxFail) {
+            if (e.kind != TxFail.MODEL) throw e
+            diag("tx model $m cannot finish (${e.loggable}): the whole recording starts again on the next one")
+            last = e
+        }
+        throw (last ?: TxFail(TxFail.KEY, "no model")).let { if (it.kind == TxFail.MODEL) it.final() else it }
     }
 
     /** The loudest sample recorded for [r] never rose above the noise floor ([silence] says SILENT_ALL); an unknown peak (-1: made before 1.5.0) is not silence. */

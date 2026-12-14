@@ -14,6 +14,7 @@ Skill: `skill/SKILL.md`
 - JDK 21 and the Android SDK (platform 36, build-tools 36.0.0; `sdk.dir` in `local.properties`), Python 3 for `server/`.
 
 ## Gotchas
+- Engine rule: Gemini only, one model per recording (order `gemini-4-hydrogen`, `gemini-3.8-flash`, `gemini-3.6-flash`); whole recording in one request up to 1 h, else 30-min pieces on the same model; a busy model is retried on later passes, and only a model that cannot finish restarts the WHOLE recording on the next. Whisper (Cloudflare) never runs on its own: `Whisper.transcribeRecording` has no fallback. Keep README and the changelog in line.
 - Receiver settings are environment variables only: `GRABADOR_TOKEN`, `GRABADOR_BIND`, `GRABADOR_DIR` (template: `server/config.example`). Per-phone passwords live in `$XDG_CONFIG_HOME/grabador/tokens` (`<label> <token>` lines, read on every request); data defaults to `$XDG_DATA_HOME/grabador`.
 - `server/e2e.py` does one real upload and transcription against a running receiver: run it by hand only, before publishing; `GRABADOR_E2E=0` skips it. Its settings come from the environment or `$XDG_CONFIG_HOME/grabador/e2e`.
 - Devices are configured in the app, not in files. Test fixtures are synthetic.

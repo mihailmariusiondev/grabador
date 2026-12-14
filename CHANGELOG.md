@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Transcription is Gemini only: the automatic fallback to Cloudflare Whisper (after a day of failures, or when Gemini is out for the day) is gone, so a text never holds Whisper's invented phrases. The Cloudflare engine and key entry stay in the code, not called.
+- One model per recording, in the order `gemini-4-hydrogen`, `gemini-3.8-flash`, `gemini-3.6-flash` (the two lite models no longer take new recordings; they still serve re-transcription). Up to an hour the whole recording is one request; longer ones go in 30-minute pieces, one after the other, each told the last lines and speaker names of the piece before. A model that is busy is asked again on later passes; only a model that cannot finish (out for the day, answers failing the checks, six busy passes in a row) hands the whole recording to the next model.
+- Pieces already done are kept per model (`<model>_<start>_<seconds>`), so a later pass resumes on the same model.
+
 ## 1.16.0
 
 - Contact names: a call from a number the phone has a name for shows the name (from the call log's own cache, the permission recording already asks for; no new permission) in the list, the player card and the detail, with the number under it. A number without a name looks as before.

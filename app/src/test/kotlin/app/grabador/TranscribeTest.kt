@@ -159,11 +159,11 @@ class TranscribeTest {
         expect(TxFail.ERROR) { Whisper(listOf(k1), ledger(), 10_000.0, fake { cfError(429, 3040) }).transcribe(chunk()) } // busy, not quota
     }
 
-    @Test fun firstFailureStopsTheUploads() {
-        val api = fake { 500 to "" }
-        val pieces = (0 until 50).asSequence().map { Frame(ByteArray(93), it * PIECE_US) } // 50 pieces: one frame each, 10 min apart
-        expect(TxFail.ERROR) { Whisper(listOf(k1), ledger(), 10_000.0, api).transcribeRecording(pieces, 44100, 1, 2) } // no Gemini key: every piece goes to Workers AI
-        assertTrue("${seen.size} requests", seen.size <= PARALLEL + 1) // only what was in flight, not all 50
+    @Test fun withoutAGeminiKeyARecordingIsNeverSentToWorkersAi() {
+        val api = fake { ok("x") }
+        val pieces = (0 until 50).asSequence().map { Frame(ByteArray(93), it * PIECE_US) }
+        expect(TxFail.KEY) { Whisper(listOf(k1), ledger(), 10_000.0, api).transcribeRecording(pieces, 44100, 1, 2) } // Whisper never runs on its own
+        assertTrue("${seen.size} requests", seen.isEmpty())
     }
 
     /** Fault injection: whatever the transcription or the backup answers, the audio bytes stay as they were and nothing is deleted. */

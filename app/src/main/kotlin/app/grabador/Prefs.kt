@@ -205,9 +205,13 @@ private fun englishNames(codes: List<String>): String {
     return if (names.size == 1) names[0] else names.dropLast(1).joinToString(", ") + " and " + names.last()
 }
 
-/** What Gemini is asked: no language is built in, the ones the person speaks are told (measured: this hint stops invented text and garbled mixed phrases). */
-fun geminiPrompt(languages: List<String>): String =
+/**
+ * What Gemini is asked: no language is built in, the ones the person speaks are told (measured: this hint stops invented text and garbled mixed phrases).
+ * [context] is how the piece before ended (its last lines), given to every piece after the first of a recording over an hour.
+ */
+fun geminiPrompt(languages: List<String>, context: String = ""): String =
     "Transcribe this entire phone call verbatim, from the first second to the last, in the original language(s) as spoken. " +
         "Start a new line at least every 30 seconds with a timestamp [mm:ss]. Do not skip, summarize or translate anything; continue until the audio ends. " +
         "If there is no intelligible speech, output nothing at all; never invent text for silence, music or noise. " +
-        "The speakers use ${englishNames(languages)}" + (if (languages.size > 1) ", possibly mixed in the same sentence." else ".")
+        "The speakers use ${englishNames(languages)}" + (if (languages.size > 1) ", possibly mixed in the same sentence." else ".") +
+        (if (context.isEmpty()) "" else " This is the next part of the same call, starting at 00:00; keep the speaker names or labels the lines before use. The part before it ended with these lines, which you must not repeat:\n$context")

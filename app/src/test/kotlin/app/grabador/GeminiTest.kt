@@ -25,7 +25,7 @@ private class Seen(val path: String, val headers: Map<String, String>, val body:
     val marker get() = audio[7].toInt()
 }
 
-/** Gemini pieces, stamps, validity, fallback and retries against a local fake of Gemini + Workers AI (never the network). */
+/** Gemini only: whole recording on one model, pieces, stamps, validity, retries and the model chain against a local fake of Gemini (never the network). */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class GeminiTest {
@@ -67,10 +67,12 @@ class GeminiTest {
     private val frameUs = 1024L * 1_000_000 / rate
 
     /** [minutes] of 44.1 kHz mono AAC frames of 20 bytes; every frame of piece n carries payload byte n, so the fake can tell the pieces apart. */
-    private fun frames(minutes: Int, seconds: Int = 0): Sequence<Frame> {
+    private fun frames(minutes: Int, seconds: Int = 0, maxUs: Long = TEN, wholeUs: Long = 0): Sequence<Frame> {
         val raw = (0 until ((minutes * 60 + seconds) * 1_000_000L / frameUs).toInt()).asSequence().map { i -> Frame(ByteArray(0), i * frameUs) }
-        return framePieces(raw, rate).flatMapIndexed { n, p -> p.frames.map { Frame(ByteArray(20) { n.toByte() }, it.us) } }
+        return framePieces(raw, rate, maxUs, wholeUs).flatMapIndexed { n, p -> p.frames.map { Frame(ByteArray(20) { n.toByte() }, it.us) } }
     }
+    /** Most tests cut in 10-min pieces whatever the length (wholeUs 0), to tell the pieces apart; the real defaults (whole up to an hour, then 30 min) have their own tests. */
+    private val TEN = 600_000_000L
     private fun whisper(api: String, gemini: Gemini?, l: Ledger = ledger()) = Whisper(listOf(CfKey("acc1", "tok1")), l, 10_000.0, "$api/client/v4", gemini = gemini)
     /** Three tries (two waits of 0 ms) and no waiting out of a cooldown, so a test never sleeps. */
     private val M = GEMINI_LITE.first() // the one model of the older tests: the chain has its own tests below
@@ -78,8 +80,8 @@ class GeminiTest {
     private fun gem(api: String, l: Ledger, gap: Long = 0, keys: List<String> = listOf("gk"), models: List<String> = listOf(M), languages: List<String> = LANGS) =
         Gemini(keys, l, languages, models, "$api/v1beta", { gap }, listOf(0L, 0L), 0L)
     private fun busy() = 503 to """{"error":{"code":503,"status":"UNAVAILABLE","message":"high demand"}}"""
-    private fun recording(w: Whisper, minutes: Int, seconds: Int = 0, store: PieceStore = MemPieces(), fallback: Boolean = true, giveUpMs: Long = GIVE_UP_MS) =
-        w.transcribeRecording(frames(minutes, seconds), rate, 1, 2, store, fallback, giveUpMs)
+    private fun recording(w: Whisper, minutes: Int, seconds: Int = 0, store: PieceStore = MemPieces(), model: String? = null) =
+        w.transcribeRecording(frames(minutes, seconds), rate, 1, 2, store, model, maxUs = TEN, wholeUs = 0)
     private fun failure(block: () -> Unit) = try { block(); null } catch (e: TxFail) { e }
     private fun lines(from: Int, to: Int) = (from..to step 30).joinToString("\n") { "[%02d:%02d] línea número $it del tramo con palabras distintas $it".format(it / 60, it % 60) }
     private val full = lines(0, 598) // 0:00 ... 9:58
@@ -88,7 +90,7 @@ class GeminiTest {
 
     @Test fun piecesAreConsecutiveWithNoOverlapAndNoFrameLost() {
         val all = frames(25).toList()
-        val ps = framePieces(all.asSequence(), rate).toList()
+        val ps = framePieces(all.asSequence(), rate, TEN, 0).toList()
         assertEquals(listOf(600.0, 600.0, 300.0), ps.map { Math.round(it.seconds).toDouble() })
         assertEquals(listOf(0.0, 600.0, 1200.0), ps.map { Math.round(it.startS).toDouble() })
         assertTrue(ps.all { it.seconds <= 600.0 })
@@ -99,12 +101,20 @@ class GeminiTest {
 
     @Test fun aShortLastPieceJoinsThePreviousOne() {
         fun raw(sec: Int) = (0 until (sec * 1_000_000L / frameUs).toInt()).asSequence().map { i -> Frame(ByteArray(0), i * frameUs) }
-        val one = framePieces(raw(620), rate).toList()
+        val one = framePieces(raw(620), rate, TEN, 0).toList()
         assertEquals(listOf(620.0), one.map { Math.round(it.seconds).toDouble() }) // 20 s is not worth a request of its own
         assertEquals(raw(620).count(), one.sumOf { it.frames.size })
-        assertEquals(listOf(600.0, 40.0), framePieces(raw(640), rate).map { Math.round(it.seconds).toDouble() }.toList()) // 40 s stays apart
-        assertEquals(listOf(5.0), framePieces(raw(5), rate).map { Math.round(it.seconds).toDouble() }.toList()) // a short call is its own piece
-        assertEquals(listOf(0.0, 600.0), framePieces(raw(1250), rate).map { Math.round(it.startS).toDouble() }.toList().take(2))
+        assertEquals(listOf(600.0, 40.0), framePieces(raw(640), rate, TEN, 0).map { Math.round(it.seconds).toDouble() }.toList()) // 40 s stays apart
+        assertEquals(listOf(5.0), framePieces(raw(5), rate, TEN, 0).map { Math.round(it.seconds).toDouble() }.toList()) // a short call is its own piece
+        assertEquals(listOf(0.0, 600.0), framePieces(raw(1250), rate, TEN, 0).map { Math.round(it.startS).toDouble() }.toList().take(2))
+    }
+
+    @Test fun aRecordingUpToAnHourIsOnePieceAndALongerOneIs30MinutePieces() {
+        fun raw(sec: Int) = (0 until (sec * 1_000_000L / frameUs).toInt()).asSequence().map { i -> Frame(ByteArray(0), i * frameUs) }
+        fun cut(sec: Int) = framePieces(raw(sec), rate).map { Math.round(it.seconds).toDouble() }.toList()
+        assertEquals(listOf(5.0), cut(5)); assertEquals(listOf(3590.0), cut(3590)); assertEquals(listOf(1800.0, 1810.0), cut(3610)) // over the hour: 30 min, and the 10 s tail joins
+        assertEquals(listOf(1800.0, 1800.0, 1800.0, 1800.0, 1800.0, 1200.0), cut(170 * 60)) // the 2 h 50 call: six pieces, one model
+        assertEquals(1, framePieces(raw(3500), rate).count()) // the whole hour is held in memory, no more
     }
 
     // --- the request: the audio exactly as recorded ---
@@ -150,7 +160,7 @@ class GeminiTest {
         assertEquals("sin marcas", shiftStamps("sin marcas", 600.0))
         val api = fake { r -> if (r.marker == 0) reply(lines(0, 598)) else reply(lines(0, 238)) }
         val w = whisper(api, gem(api, ledger()))
-        val ls = w.transcribeRecording(frames(14).asSequence(), rate, 1, 2).lines()
+        val ls = recording(w, 14).lines()
         assertEquals(20 + 8, ls.size)
         assertTrue(ls[0].startsWith("[00:00] ") && ls[19].startsWith("[09:30] ") && ls[20].startsWith("[10:00] ") && ls.last().startsWith("[13:30] "))
         assertEquals(setOf("gemini:gemini-3.5-flash-lite"), w.used)
@@ -193,23 +203,50 @@ class GeminiTest {
         assertEquals("[00:00] Hola\n12:30 te llamo", parseGemini(body.replace("00:00 - Hola\\n- Sí\\n09:41 Adiós, a las ", "[00:00] Hola\\n")).text) // brackets used: a time at a line start is speech
     }
 
-    @Test fun aBurstOf503DoesNotProduceWhisperTextAndTheDonePiecesAreNotAskedAgain() {
+    @Test fun aBurstOf503KeepsTheDonePiecesAndTheNextPassResumesOnTheSameModel() {
         var down = true
-        val api = fake { r -> if (!isGemini(r)) cfOk("texto de cloudflare") else if (r.marker == 0 || !down) reply(if (r.marker == 2) lines(0, 238) else lines(0, 598)) else busy() }
+        val api = fake { r -> if (r.marker == 0 || !down) reply(if (r.marker == 2) lines(0, 238) else lines(0, 598)) else busy() }
         val store = MemPieces()
         val w = whisper(api, gem(api, ledger()))
-        val e = failure { recording(w, 24, store = store) } // 10 + 10 + 4 min; pieces 1 and 2 get 503 through every try
-        assertEquals(TxFail.BUSY, e!!.kind)
-        assertTrue(seen.all(isGemini)) // not one request to Workers AI: the pass ends, the recording stays pending
-        assertEquals(1, seen.count { it.marker == 0 }); assertEquals(3, seen.count { it.marker == 1 }) // piece 0 done once, piece 1 tried 3 times (0 ms waits here)
-        assertEquals("[00:00] línea número 0 del tramo con palabras distintas 0", store["0_600"]!!.lines().first()) // the done piece is kept
+        val e = failure { recording(w, 24, store = store) } // 10 + 10 + 4 min, in order; piece 1 gets 503 through every try
+        assertEquals(TxFail.BUSY, e!!.kind) // not the next model yet: one pass busy
+        assertEquals(1, seen.count { it.marker == 0 }); assertEquals(3, seen.count { it.marker == 1 }); assertEquals(0, seen.count { it.marker == 2 }) // pieces go one after the other: piece 2 was never asked
+        assertEquals("[00:00] línea número 0 del tramo con palabras distintas 0", store["${M}_0_600"]!!.lines().first()) // the done piece is kept, under its model
         down = false; seen.clear()
         val text = recording(w, 24, store = store)
         assertEquals(0, seen.count { it.marker == 0 }) // the persisted piece is not requested again
-        assertEquals(setOf(1, 2), seen.map { it.marker }.toSet())
+        assertEquals(listOf(1, 2), seen.map { it.marker })
         assertEquals(20 + 20 + 8, text.lines().size)
         assertTrue(text.lines()[20].startsWith("[10:00] ") && text.lines()[40].startsWith("[20:00] "))
         assertEquals(setOf("gemini:gemini-3.5-flash-lite"), w.used)
+    }
+
+    @Test fun aRecordingOverAnHourGoesInOrderOnOneModelEachPieceToldHowTheOneBeforeEnded() {
+        val api = fake { r -> if (r.marker == 0) reply("[00:00] Ana: hola\n[00:30] Bob: qué tal\n[29:50] Ana: adiós") else reply("[00:00] Bob: sigo") }
+        val w = whisper(api, gem(api, ledger()))
+        val text = w.transcribeRecording(frames(60, 10, 1_800_000_000L, 3_600_000_000L), rate, 1, 2).lines()
+        assertEquals(listOf(0, 1), seen.map { it.marker }) // two 30-min pieces, one request each, in order
+        assertEquals(setOf(M), seen.map(modelOf).toSet())
+        assertEquals("[30:00] Bob: sigo", text.last()) // the second piece on the call's clock
+        val prompts = seen.map { JSONObject(it.body.decodeToString()).getJSONArray("contents").getJSONObject(0).getJSONArray("parts").getJSONObject(1).getString("text") }
+        assertEquals(geminiPrompt(LANGS), prompts[0]) // nothing before the first piece
+        assertTrue(prompts[1], prompts[1].contains("next part") && prompts[1].contains("Speakers so far: Ana, Bob") && prompts[1].endsWith("Ana: adiós")) // its last lines, no stamps, and who spoke
+        assertEquals(setOf("gemini:$M"), w.used)
+    }
+
+    @Test fun aWholeRecordingUnderAnHourIsOneRequestOnTheBestModel() {
+        val api = fake { reply(full) }
+        val w = whisper(api, gem(api, ledger(), models = chain))
+        assertEquals(full, w.transcribeRecording(frames(58, 0, TEN, 3_600_000_000L), rate, 1, 2)) // 58 min, defaults: no cutting
+        assertEquals(listOf("m-top"), seen.map(modelOf)); assertEquals(1, seen.size)
+    }
+
+    @Test fun contextIsTheLastLinesWithoutStampsAndTheNamesThatSpoke() {
+        val text = (1..12).joinToString("\n") { "[00:%02d] ${if (it % 2 == 0) "Ana" else "Bob Smith"}: línea $it".format(it) }
+        val ctx = contextOf(text)
+        assertEquals("Speakers so far: Bob Smith, Ana", ctx.lines().first())
+        assertEquals(8, ctx.lines().size - 1); assertTrue(ctx.lines().last() == "Ana: línea 12" && !ctx.contains("["))
+        assertEquals("", contextOf(""))
     }
 
     @Test fun networkErrorsAreWaitedOutLikeBusy() {
@@ -219,18 +256,20 @@ class GeminiTest {
         assertFalse(failure { recording(whisper(api, gem(api, ledger())), 9, 58) }!!.bad) // unreachable, not a bad answer
     }
 
-    @Test fun anAnswerThatFailsTheChecksIsRetriedAndNeverBecomesWhisperText() {
-        val api = fake { r -> if (isGemini(r)) reply(lines(0, 100), "MAX_TOKENS") else cfOk("cf") }
+    @Test fun anAnswerThatFailsTheChecksIsRetriedThenThisModelCannotFinish() {
+        val api = fake { reply(lines(0, 100), "MAX_TOKENS") }
         val e = failure { recording(whisper(api, gem(api, ledger())), 9, 58) }!!
-        assertEquals(TxFail.BUSY, e.kind); assertTrue(e.bad) // the same answer would come tomorrow: the redo loop leaves it for the day
-        assertEquals(3, seen.size); assertTrue(seen.all(isGemini))
+        assertEquals(TxFail.MODEL, e.kind); assertTrue(e.bad) // the same answer would come tomorrow: the next model gets the whole recording
+        assertEquals(3, seen.size) // three tries on this model first
+        val last = failure { Tx.overModels(listOf(M)) { m -> recording(whisper(api, gem(api, ledger())), 9, 58, model = m) } }!!
+        assertEquals(TxFail.BUSY, last.kind); assertTrue(last.bad) // no model left: the redo loop leaves it for the day
     }
 
     /** Re-doing a text that has words: an empty answer for a long piece would silently drop its old text. */
     @Test fun anEmptyLongPieceOfARedoThatHasOldTextIsAFailureNotAnAnswer() {
         val api = fake { reply("") }
         val w = whisper(api, gem(api, ledger()))
-        fun redo(m: Int, s: Int = 0, keep: Boolean = true) = w.transcribeRecording(frames(m, s), rate, 1, 2, MemPieces(), fallback = false, keepOld = keep)
+        fun redo(m: Int, s: Int = 0, keep: Boolean = true) = w.transcribeRecording(frames(m, s), rate, 1, 2, MemPieces(), keepOld = keep, maxUs = TEN, wholeUs = 0)
         val e = failure { redo(3) }!!
         assertEquals(TxFail.BUSY, e.kind); assertTrue(e.bad)
         assertEquals("", redo(1)) // 60 s: Gemini hearing nothing where Whisper invented words is the point of re-doing it
@@ -238,77 +277,83 @@ class GeminiTest {
         seen.clear(); server?.close()
         val music = fake { reply("[00:00] [MUSIC]\n[00:30] [NOISE]") }
         val w2 = whisper(music, gem(music, ledger()))
-        assertTrue(failure { w2.transcribeRecording(frames(3), rate, 1, 2, MemPieces(), fallback = false, keepOld = true) }!!.bad) // only tags: nothing of what was said
+        assertTrue(failure { w2.transcribeRecording(frames(3), rate, 1, 2, MemPieces(), keepOld = true, maxUs = TEN, wholeUs = 0) }!!.bad) // only tags: nothing of what was said
     }
 
-    @Test fun afterADayOfFailuresThePieceGoesThroughWhisperAndTheRestStaysGemini() {
-        val api = fake { r -> if (isGemini(r)) { if (r.marker == 1) reply(lines(0, 100), "MAX_TOKENS") else reply(if (r.marker == 0) lines(0, 598) else lines(0, 238)) } else cfOk("texto de cloudflare") }
-        val w = whisper(api, gem(api, ledger()))
-        val ls = recording(w, 24, store = MemPieces(System.currentTimeMillis() - GIVE_UP_MS - 1000)).lines() // the first try was over 24 h ago
-        assertEquals(setOf("gemini:gemini-3.5-flash-lite", "cloudflare:@cf/openai/whisper-large-v3-turbo"), w.used)
-        assertTrue(ls[0].startsWith("[00:00] "))
-        assertEquals(20, ls.indexOfFirst { it.startsWith("[10:00] texto de cloudflare") }) // the piece that failed: one stamp, Workers AI text
-        assertTrue(ls[21].startsWith("[20:00] ")) // the next piece is Gemini again, on the right clock
-        assertEquals(3, seen.count { r -> isGemini(r) && r.marker == 1 }) // every try first
-        // 23 hours: still waiting
+    @Test fun aModelBusyForSixPassesInARowCannotFinishAndTheNextModelGetsTheWholeRecording() {
+        val api = fake { r -> if (modelOf(r) == "m-top") busy() else reply(full) }
+        val store = MemPieces()
+        val g = gem(api, ledger(), models = chain)
+        val w = whisper(api, g)
+        repeat(MODEL_BUSY_PASSES - 1) { assertEquals(TxFail.BUSY, failure { recording(w, 9, 58, store, "m-top") }!!.kind) } // each pass waits and gives up: retried later on the same model
+        assertEquals(TxFail.MODEL, failure { recording(w, 9, 58, store, "m-top") }!!.kind) // the sixth: this model cannot finish
         seen.clear()
-        assertEquals(TxFail.BUSY, failure { recording(w, 24, store = MemPieces(System.currentTimeMillis() - GIVE_UP_MS + 3_600_000)) }!!.kind)
+        assertEquals(full, Tx.overModels(chain) { m -> recording(w, 9, 58, store, m) }) // the seventh pass: m-top is still busy and the whole recording goes to m-mid
+        assertEquals(listOf("m-top", "m-top", "m-top", "m-mid"), seen.map(modelOf))
     }
 
-    @Test fun firstTryTimeIsKeptInTheFolderAcrossPasses() {
+    @Test fun oneOutputNeverMixesModels() {
+        val api = fake { r -> if (modelOf(r) == "m-top" && r.marker == 1) dailyQuota else if (modelOf(r) == "m-top") reply("[00:00] DE-TOP") else reply(if (r.marker == 0) "[00:00] de-mid uno" else "[00:00] de-mid dos") }
+        val w = whisper(api, gem(api, ledger(), models = chain))
+        val text = Tx.overModels(chain) { m -> recording(w, 14, model = m) } // piece 0 works on m-top, piece 1 hits its daily quota
+        assertEquals("[00:00] de-mid uno\n[10:00] de-mid dos", text) // nothing of m-top survives: the whole recording was redone on m-mid
+        assertEquals(setOf("gemini:m-mid"), w.used)
+        assertEquals(listOf("m-top", "m-top", "m-mid", "m-mid"), seen.map(modelOf))
+    }
+
+    @Test fun thePiecesFolderKeepsEntriesAcrossPasses() {
         val dir = java.nio.file.Files.createTempDirectory("pieces").toFile()
-        var t = 1_000L
-        val a = FilePieces(dir) { t++ }
-        assertEquals(1_000L, a.firstAt); assertEquals(1_000L, FilePieces(dir) { 99_999 }.firstAt) // a later pass reads the same first try
-        assertNull(a["0_600"]); a["0_600"] = "[00:00] hola"; assertEquals("[00:00] hola", FilePieces(dir)["0_600"])
-        a["10_5"] = ""; assertEquals("", a["10_5"]) // an empty piece (silence) is an answer too
+        val a = FilePieces(dir)
+        assertNull(a["m_0_600"]); a["m_0_600"] = "[00:00] hola"; assertEquals("[00:00] hola", FilePieces(dir)["m_0_600"]) // a later pass reads the same piece
+        a["m_10_5"] = ""; assertEquals("", a["m_10_5"]) // an empty piece (silence) is an answer too
+        a["busy_m"] = "3"; assertEquals("3", FilePieces(dir)["busy_m"])
     }
 
     @Test fun rateLimitCoolsTheKeyAndLaterPiecesDoNotHitGemini() {
         val l = ledger()
-        val api = fake { r -> if (isGemini(r)) 429 to """{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"34s"}]}}""" else cfOk("cf") }
+        val api = fake { 429 to """{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"34s"}]}}""" }
         val w = whisper(api, gem(api, l), l)
-        assertEquals(TxFail.BUSY, failure { recording(w, 9, 58) }!!.kind) // a minute's cooldown is not Whisper's cue
+        assertEquals(TxFail.BUSY, failure { recording(w, 9, 58) }!!.kind) // a minute's cooldown: this pass ends, the same model is retried later
         val until = l.coolUntil(CfKey("gemini", "gk"), M)
         assertTrue(until in System.currentTimeMillis() + 30_000..System.currentTimeMillis() + 40_000) // retryDelay 34 s + 1 s
-        assertEquals(1, seen.count(isGemini)) // no second request while it cools
+        assertEquals(1, seen.size) // no second request while it cools
         seen.clear()
         assertEquals(TxFail.BUSY, failure { recording(w, 9, 58) }!!.kind)
         assertEquals(0, seen.size)
-        // a daily quota cools until midnight Pacific and is "out for today": a NEW recording then goes through Whisper, a re-done one never does
+        // a daily quota cools until midnight Pacific and is "out for today": this model cannot finish, and with no model left the day's quota is the answer
         val l2 = ledger(); seen.clear(); server?.close()
-        val daily = fake { r -> if (isGemini(r)) 429 to """{"error":{"details":[{"violations":[{"quotaId":"GenerateRequestsPerDayPerProjectPerModel-FreeTier"}]}]}}""" else cfOk("cf") }
+        val daily = fake { dailyQuota }
         val w2 = whisper(daily, gem(daily, l2), l2)
-        assertEquals("[00:00] cf", recording(w2, 1))
+        val e = failure { recording(w2, 1) }!!
+        assertEquals(TxFail.MODEL, e.kind); assertTrue(e.retryMs!! > 60 * 60_000)
         assertTrue(l2.coolUntil(CfKey("gemini", "gk"), M) > System.currentTimeMillis() + 60 * 60_000)
         seen.clear()
-        val e = failure { recording(w2, 1, fallback = false) }!!
-        assertEquals(TxFail.QUOTA, e.kind); assertTrue(e.retryMs!! > 60 * 60_000); assertEquals(0, seen.size) // no request at all, Whisper not used
+        val last = failure { Tx.overModels(listOf(M)) { m -> recording(w2, 1, model = m) } }!!
+        assertEquals(TxFail.QUOTA, last.kind); assertTrue(last.retryMs!! > 60 * 60_000); assertEquals(0, seen.size) // no request at all: nothing else answers for it
     }
 
-    @Test fun refusedKeyIsCooledUntilTomorrowNewCallsFallBackAndRedosStop() {
+    @Test fun refusedKeyIsCooledUntilTomorrowAndNobodyElseAnswers() {
         val l = ledger()
-        val api = fake { r -> if (isGemini(r)) 400 to """{"error":{"code":400,"message":"API key not valid","details":[{"reason":"API_KEY_INVALID"}]}}""" else cfOk("cf") }
-        assertEquals("[00:00] cf", recording(whisper(api, gem(api, l), l), 1)) // no Gemini at all for this recording: Whisper, and its text will be re-done
+        val api = fake { 400 to """{"error":{"code":400,"message":"API key not valid","details":[{"reason":"API_KEY_INVALID"}]}}""" }
+        val e = failure { recording(whisper(api, gem(api, l), l), 1) }!!
+        assertEquals(TxFail.MODEL, e.kind); assertTrue(e.retryMs!! > 60_000) // retried after the cooldown
         assertTrue(l.refusedUntil(CfKey("gemini", "gk")) > System.currentTimeMillis() + 60_000) // until midnight Pacific, not for good
-        assertEquals(1, seen.count(isGemini))
-        assertEquals(TxFail.QUOTA, failure { recording(whisper(api, gem(api, l), l), 1, fallback = false) }!!.kind) // retried after the cooldown
-        assertEquals(1, seen.count(isGemini))
+        assertEquals(1, seen.size)
+        assertEquals(TxFail.QUOTA, failure { Tx.overModels(listOf(M)) { m -> recording(whisper(api, gem(api, l), l), 1, model = m) } }!!.kind)
+        assertEquals(1, seen.size)
         seen.clear(); server?.close()
-        val bad = fake { r -> if (isGemini(r)) 400 to """{"error":{"code":400,"message":"bad request"}}""" else cfOk("cf") }
+        val bad = fake { 400 to """{"error":{"code":400,"message":"bad request"}}""" }
         val l2 = ledger()
-        assertEquals(TxFail.BUSY, failure { recording(whisper(bad, gem(bad, l2), l2), 1) }!!.kind) // a 400 that is not the key: tried again, key kept, no Whisper
-        assertEquals(0L, l2.coolUntil(CfKey("gemini", "gk"), M)); assertEquals(0L, l2.refusedUntil(CfKey("gemini", "gk"))); assertEquals(3, seen.count(isGemini))
+        assertEquals(TxFail.BUSY, failure { recording(whisper(bad, gem(bad, l2), l2), 1) }!!.kind) // a 400 that is not the key: tried again, key kept
+        assertEquals(0L, l2.coolUntil(CfKey("gemini", "gk"), M)); assertEquals(0L, l2.refusedUntil(CfKey("gemini", "gk"))); assertEquals(3, seen.size)
     }
 
-    @Test fun aRefusedGeminiKeyWithoutCloudflareIsAQuotaWaitNotAMissingKeyAndShowsAsRefused() {
+    @Test fun aRefusedGeminiKeyIsAQuotaWaitNotAMissingKeyAndShowsAsRefused() {
         val l = ledger()
-        val api = fake { r -> if (isGemini(r)) 403 to """{"error":{"code":403}}""" else cfOk("cf") }
-        val w = Whisper(emptyList(), l, 10_000.0, "$api/client/v4", gemini = gem(api, l))
-        val e = failure { recording(w, 1) }!!
+        val api = fake { 403 to """{"error":{"code":403}}""" }
+        val e = failure { Tx.overModels(listOf(M)) { m -> recording(whisper(api, gem(api, l), l), 1, model = m) } }!!
         assertEquals(TxFail.QUOTA, e.kind); assertTrue(e.retryMs!! > 60 * 60_000) // Gemini's next day, not "no keys"
         assertEquals(KeyStatus.Refused, geminiStatus(l, "gk", models = listOf(M))) // and not a daily quota
-        assertTrue(seen.none { !isGemini(it) })
         seen.clear(); server?.close()
         val ok = fake { reply("[00:00] hola") }
         val l2 = ledger()
@@ -317,28 +362,23 @@ class GeminiTest {
         assertEquals(KeyStatus.Works, geminiStatus(l2, "gk", models = listOf(M)))
     }
 
-    @Test fun silenceIsEmptyOnlyWhenWorkersAiAgreesForNewCallsAndGeminisAnswerForRedos() {
-        val api = fake { r -> if (isGemini(r)) reply("") else cfOk("") }
+    @Test fun silenceIsGeminisEmptyAnswerAndNobodyElseIsAsked() {
+        val api = fake { reply("") }
         val w = whisper(api, gem(api, ledger()))
         assertEquals("", recording(w, 1))
-        assertEquals(1, seen.count(isGemini)) // empty is not retried
-        seen.clear()
-        assertEquals("", recording(w, 1, fallback = false)) // a re-done text: Gemini's empty is the answer, Whisper never asked
-        assertTrue(seen.all(isGemini)); assertEquals(setOf("gemini:gemini-3.5-flash-lite"), w.used)
-        seen.clear(); server?.close()
-        val api2 = fake { r -> if (isGemini(r)) reply("") else cfOk("sí se oye algo") }
-        assertEquals("[00:00] sí se oye algo", recording(whisper(api2, gem(api2, ledger())), 1))
+        assertEquals(1, seen.size) // empty is not retried and no other engine is asked
+        assertEquals(setOf("gemini:gemini-3.5-flash-lite"), w.used)
     }
 
     @Test fun aRecordingWithNoSoundAsksNobodyAndIsKeptAsEmptyAndGeminiLike() {
-        val api = fake { r -> if (isGemini(r)) reply("[00:00] Las matemáticas son muy difíciles.") else cfOk("Gracias por ver") }
+        val api = fake { reply("[00:00] Las matemáticas son muy difíciles.") }
         val w = whisper(api, gem(api, ledger()))
         assertEquals("", w.transcribeRecording(frames(0, 5), rate, 1, 2, silent = true))
-        assertTrue(seen.isEmpty()) // not Gemini, not Workers AI
+        assertTrue(seen.isEmpty()) // nobody is asked
         assertEquals(setOf("silence:"), w.used)
         assertTrue(TxInfo(w.used.toList(), null, 0).byGemini()) // never queued for a re-transcription
         assertEquals("[00:00] Las matemáticas son muy difíciles.", recording(w, 0, 5)) // the same audio, not marked silent: asked as before
-        assertEquals(1, seen.count(isGemini))
+        assertEquals(1, seen.size)
     }
 
     @Test fun soundlessIsTheRecordedPeakAtTheNoiseFloorForThreeSecondsOrMore() {
@@ -354,15 +394,15 @@ class GeminiTest {
 
     @Test fun anInvalidAnswerGetsASecondTryThatMayWork() {
         var n = 0
-        val api = fake { r -> if (isGemini(r)) (if (++n == 1) reply(lines(0, 100) + "\n[30:00] x") else reply(full)) else cfOk("cf") }
+        val api = fake { if (++n == 1) reply(lines(0, 100) + "\n[30:00] x") else reply(full) }
         assertEquals(full, recording(whisper(api, gem(api, ledger())), 9, 58)) // the first has a stamp past the end of 9:58
-        assertEquals(2, seen.count(isGemini))
+        assertEquals(2, seen.size)
     }
 
     @Test fun aBriefBusyIsWaitedOutAndThePieceIsGemini() {
         var n = 0
-        val api = fake { r -> if (isGemini(r)) (if (++n == 1) busy() else reply(full)) else cfOk("cf") }
-        assertEquals(full, recording(whisper(api, gem(api, ledger())), 9, 58))
+        val api = fake { if (++n == 1) busy() else reply(full) }
+        assertEquals(full, recording(whisper(api, gem(api, ledger())), 9, 58)) // asked again on the same model
         assertEquals(2, seen.size)
     }
 
@@ -401,12 +441,12 @@ class GeminiTest {
         assertEquals(2, keys.toSet().size)
     }
 
-    @Test fun aBusyTopModelIsAskedOnTwoKeysThenTheNextModelTakesOver() {
+    @Test fun aBusyTopModelIsAskedOnTwoKeysThenGeminiCanStillStepDownInsideOneCall() {
         val asked = java.util.Collections.synchronizedList(mutableListOf<String>())
         val api = fake { r -> asked += modelOf(r) + ":" + tokenOf(r); if (modelOf(r) == GEMINI_MODELS[0]) busy() else reply(full) }
         val g = Gemini(listOf("k1", "k2", "k3"), ledger(), LANGS, GEMINI_MODELS, "$api/v1beta", { 0L }, listOf(60_000L), 0L) // a minute of waiting would fail the test
         val t0 = System.currentTimeMillis()
-        val r = g.transcribe(ByteArray(10), 598.0)
+        val r = g.transcribe(ByteArray(10), 598.0) // the app passes one model per recording; the class keeps its own chain
         assertTrue(System.currentTimeMillis() - t0 < 10_000)
         assertTrue(r is Gem.Text && r.model == GEMINI_MODELS[1])
         assertEquals(listOf("${GEMINI_MODELS[0]}:k1", "${GEMINI_MODELS[0]}:k2", "${GEMINI_MODELS[1]}:k1"), asked) // not the third key of the busy model
@@ -433,15 +473,15 @@ class GeminiTest {
         assertEquals(listOf("${GEMINI_MODELS[0]}:k1", "${GEMINI_MODELS[0]}:k2"), asked) // the top model's second key before any other model
     }
 
-    @Test fun piecesSpreadOverTheKeysAndEveryKeyOutForTheDayMeansWhisperForNewCalls() {
+    @Test fun piecesSpreadOverTheKeysAndEveryKeyOutForTheDayEndsThisModel() {
         val api = fake { r -> reply(if (r.marker == 3) lines(0, 238) else full) }
         recording(whisper(api, gem(api, ledger(), gap = 100, keys = listOf("k1", "k2"))), 34) // 4 pieces: the key whose slot comes first takes each
         assertEquals(setOf("k1", "k2"), seen.map(tokenOf).toSet()); assertEquals(2, seen.count { tokenOf(it) == "k1" })
         seen.clear(); server?.close()
-        val daily = fake { r -> if (isGemini(r)) 429 to """{"error":{"details":[{"violations":[{"quotaId":"GenerateRequestsPerDayPerProjectPerModel-FreeTier"}]}]}}""" else cfOk("cf") }
+        val daily = fake { dailyQuota }
         val l = ledger()
-        assertEquals("[00:00] cf", recording(whisper(daily, gem(daily, l, keys = listOf("k1", "k2")), l), 1))
-        assertEquals(2, seen.count(isGemini)) // each key answered 429 once; then both are out until tomorrow
+        assertEquals(TxFail.MODEL, failure { recording(whisper(daily, gem(daily, l, keys = listOf("k1", "k2")), l), 1) }!!.kind)
+        assertEquals(2, seen.size) // each key answered 429 once; then both are out until tomorrow
         assertTrue(listOf("k1", "k2").all { l.coolUntil(CfKey("gemini", it), M) > System.currentTimeMillis() + 60 * 60_000 })
     }
 
@@ -454,7 +494,7 @@ class GeminiTest {
     @Test fun theBestModelAnswersAndTheOthersAreNotAsked() {
         val api = fake { reply(full) }
         val g = gem(api, ledger(), models = chain)
-        assertEquals(full, whisper(api, g).transcribeRecording(frames(9, 58), rate, 1, 2))
+        assertEquals(full, Tx.overModels(chain) { m -> whisper(api, g).transcribeRecording(frames(9, 58), rate, 1, 2, model = m) })
         assertEquals(listOf("m-top"), seen.map(modelOf))
     }
 
@@ -463,14 +503,15 @@ class GeminiTest {
         val k = CfKey("gemini", "gk")
         val api = fake { r -> if (modelOf(r) == "m-top") dailyQuota else reply(full) }
         val w = whisper(api, gem(api, l, models = chain), l)
-        assertEquals(full, w.transcribeRecording(frames(9, 58), rate, 1, 2))
-        assertEquals(listOf("m-top", "m-mid"), seen.map(modelOf)) // 429 on the best one, the same turn goes on with the next
+        fun run() = Tx.overModels(chain) { m -> w.transcribeRecording(frames(9, 58), rate, 1, 2, model = m) }
+        assertEquals(full, run())
+        assertEquals(listOf("m-top", "m-mid"), seen.map(modelOf)) // 429 on the best one: this model cannot finish, the whole recording goes to the next
         assertEquals(setOf("gemini:m-mid"), w.used) // the text says which model wrote it
         assertTrue(l.coolUntil(k, "m-top") > System.currentTimeMillis() + 60 * 60_000) // until midnight Pacific
         assertEquals(0L, l.coolUntil(k, "m-mid")); assertEquals(0L, l.refusedUntil(k)) // the key is not cooled for the other models
         assertEquals(KeyStatus.Works, geminiStatus(l, "gk", models = chain)) // and shows as working: one model still has room
         seen.clear()
-        assertEquals(full, w.transcribeRecording(frames(9, 58), rate, 1, 2))
+        assertEquals(full, run())
         assertEquals(listOf("m-mid"), seen.map(modelOf)) // the exhausted model is not tried again today
     }
 
@@ -478,7 +519,7 @@ class GeminiTest {
         val sp = c.getSharedPreferences("shared-ledger", Context.MODE_PRIVATE)
         fun ledgerOn() = Ledger(sp) { "2026-12-02" }
         val api = fake { dailyQuota }
-        val e = failure { whisper(api, gem(api, ledgerOn(), models = chain), ledgerOn()).transcribeRecording(frames(1), rate, 1, 2, fallback = false) }!!
+        val e = failure { Tx.overModels(chain) { m -> whisper(api, gem(api, ledgerOn(), models = chain), ledgerOn()).transcribeRecording(frames(1), rate, 1, 2, model = m) } }!!
         assertEquals(TxFail.QUOTA, e.kind); assertEquals(chain, seen.map(modelOf)) // each model once, then out for the day
         val back = Ledger(sp) { "2026-12-02" } // a new process reads the same file
         assertTrue(chain.all { back.coolUntil(CfKey("gemini", "gk"), it) > System.currentTimeMillis() + 60 * 60_000 })
@@ -492,24 +533,24 @@ class GeminiTest {
         val l = ledger()
         val api = fake { r -> if (modelOf(r) == "m-top") 404 to """{"error":{"code":404,"status":"NOT_FOUND"}}""" else reply(full) }
         val w = whisper(api, gem(api, l, models = chain), l)
-        assertEquals(full, w.transcribeRecording(frames(9, 58), rate, 1, 2))
+        assertEquals(full, Tx.overModels(chain) { m -> w.transcribeRecording(frames(9, 58), rate, 1, 2, model = m) })
         assertEquals(listOf("m-top", "m-mid"), seen.map(modelOf))
         assertTrue(l.coolUntil(CfKey("gemini", "gk"), "m-top") > System.currentTimeMillis() + 60 * 60_000)
     }
 
     @Test fun reTranscribingUsesOnlyTheLiteModels() {
         assertEquals(listOf("gemini-3.5-flash-lite", "gemini-3.1-flash-lite"), GEMINI_LITE) // the two with 500 requests a day
-        assertEquals(listOf("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash"), GEMINI_MODELS.dropLast(2)) // the three with 20
+        assertTrue(GEMINI_LITE.none { it in GEMINI_MODELS }) // never a 20-a-day model, and never a lite one for a new call
         val api = fake { r -> if (modelOf(r) == GEMINI_LITE[0]) dailyQuota else reply(full) }
         val l = ledger()
         val lite = Gemini(listOf("gk"), l, LANGS, GEMINI_LITE, "$api/v1beta", { 0L }, listOf(0L, 0L), 0L)
         val w = whisper(api, lite, l)
-        assertEquals(full, w.transcribeRecording(frames(9, 58), rate, 1, 2, fallback = false))
-        assertEquals(GEMINI_LITE, seen.map(modelOf)) // never a 20-a-day model, whatever happens
+        assertEquals(full, Tx.overModels(GEMINI_LITE) { m -> w.transcribeRecording(frames(9, 58), rate, 1, 2, model = m) })
+        assertEquals(GEMINI_LITE, seen.map(modelOf))
         seen.clear()
         val every = fake { dailyQuota }
         val l2 = ledger()
-        assertEquals(TxFail.QUOTA, failure { whisper(every, Gemini(listOf("gk"), l2, LANGS, GEMINI_LITE, "$every/v1beta", { 0L }, listOf(0L, 0L), 0L), l2).transcribeRecording(frames(1), rate, 1, 2, fallback = false) }!!.kind)
+        assertEquals(TxFail.QUOTA, failure { Tx.overModels(GEMINI_LITE) { m -> whisper(every, Gemini(listOf("gk"), l2, LANGS, GEMINI_LITE, "$every/v1beta", { 0L }, listOf(0L, 0L), 0L), l2).transcribeRecording(frames(1), rate, 1, 2, model = m) } }!!.kind)
         assertTrue(seen.map(modelOf).toSet() == GEMINI_LITE.toSet())
     }
 
@@ -527,26 +568,26 @@ class GeminiTest {
 
     @Test fun requestsStartAtLeastTheGapApart() {
         val api = fake { r -> reply(if (r.marker == 3) lines(0, 238) else full) }
-        whisper(api, gem(api, ledger(), gap = 250)).transcribeRecording(frames(34).asSequence(), rate, 1, 2) // 4 pieces
+        recording(whisper(api, gem(api, ledger(), gap = 250)), 34) // 4 pieces
         val at = seen.map { it.at }.sorted()
         assertEquals(4, at.size)
         assertTrue(at.zipWithNext().all { (a, b) -> (b - a) / 1_000_000 >= 200 }) // 250 ms gap, measured on the receiving side
     }
 
-    /** The order is the contract: a piece goes to the first model with a usable key, and gemini-3-flash (404 on the API) is gone. */
-    @Test fun theModelsAreTriedInTheAgreedOrder() {
-        assertEquals(listOf("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"), GEMINI_MODELS)
-        assertFalse("gemini-3-flash" in GEMINI_MODELS)
+    /** The order is the contract: hydrogen, 3.8, 3.6; gemini-3-flash (404 on the API) and the lite models are not new-call models. */
+    @Test fun theModelsAreTriedInTheAgreedOrderOneWholeRecordingEach() {
+        assertEquals(listOf("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash"), GEMINI_MODELS)
         val asked = java.util.Collections.synchronizedList(mutableListOf<String>())
         val api = fake { r -> asked += modelOf(r); if (modelOf(r) == GEMINI_MODELS[0] || modelOf(r) == GEMINI_MODELS[1]) dailyQuota else reply(full) }
         val g = Gemini(listOf("gk"), ledger(), LANGS, GEMINI_MODELS, "$api/v1beta", { 0L }, listOf(0L, 0L), 0L)
-        val r = g.transcribe(ByteArray(10), 598.0)
-        assertTrue(r is Gem.Text && r.model == GEMINI_MODELS[2]) // the top two are over their day: the third answers
-        assertEquals(GEMINI_MODELS.take(3), asked) // in that order, each once
+        val w = whisper(api, g)
+        assertEquals(full, Tx.overModels(GEMINI_MODELS) { m -> w.transcribeRecording(frames(9, 58), rate, 1, 2, model = m) }) // the top two are over their day: the third answers
+        assertEquals(GEMINI_MODELS, asked) // in that order, each once
+        assertEquals(setOf("gemini:${GEMINI_MODELS[2]}"), w.used)
     }
 
     @Test fun theGapFollowsTheFreeLimitOfEachModel() {
-        for (m in GEMINI_MODELS.take(3)) assertEquals(m, 12_000L, geminiGapMs(m)) // 5 requests a minute
+        for (m in GEMINI_MODELS) assertEquals(m, 12_000L, geminiGapMs(m)) // 5 requests a minute
         for (m in GEMINI_LITE) assertEquals(m, 4_000L, geminiGapMs(m)) // 15 a minute
         assertEquals(12_000L, geminiGapMs("gemini-9-unknown")) // a model we know nothing about is paced like the slow ones
     }
@@ -579,11 +620,9 @@ class GeminiTest {
         assertTrue(at.zipWithNext().all { (a, b) -> (b - a) / 1_000_000 >= 200 })
     }
 
-    @Test fun withoutAGeminiKeyEveryPieceGoesToWorkersAiWhole() {
-        val api = fake { cfOk("hola") }
-        val w = whisper(api, null)
-        assertEquals("[00:00] hola\n[10:00] hola", w.transcribeRecording(frames(14).asSequence(), rate, 1, 2)) // one request per 10-min piece, no chunks, no overlap
-        assertEquals(2, seen.size); assertTrue(seen.none(isGemini))
-        assertEquals(setOf("cloudflare:@cf/openai/whisper-large-v3-turbo"), w.used)
+    @Test fun withoutAGeminiKeyNothingIsSentAnywhere() {
+        val api = fake { reply(full) }
+        assertEquals(TxFail.KEY, failure { whisper(api, null).transcribeRecording(frames(14), rate, 1, 2) }!!.kind) // no Whisper to turn to
+        assertTrue(seen.isEmpty())
     }
 }
