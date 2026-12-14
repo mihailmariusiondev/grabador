@@ -11,6 +11,14 @@ jobs:
           persist-credentials: false
       # the runner default JDK 25 breaks Kotlin DSL scripts ("25.0.5.1"); use its preinstalled 21
       - run: echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+      # Maven Central answered one run with 429 (1.18.0); a warm cache keeps the build off it
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ hashFiles('**/*.gradle.kts', 'gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: gradle-
       - run: $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platforms;android-36" "build-tools;36.0.0"
       - run: ./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
       - run: python3 server/selftest.py
