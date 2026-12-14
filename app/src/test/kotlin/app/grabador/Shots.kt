@@ -267,7 +267,7 @@ class Shots {
     private val fiveMinutesAgo get() = System.currentTimeMillis() - 5 * 60_000
     private fun view(v: ServerResult = ServerResult.Ok, checking: Boolean = false) = ServerView("https://receiver.example.invalid", v, checking, fiveMinutesAgo)
     private val geminiKey = KeyRow("AIza…x3Fq", "Gemini", KeyStatus.Works)
-    private val twoKeys = listOf(geminiKey, KeyRow("AIza…9kLm", "Gemini", KeyStatus.Cooling(System.currentTimeMillis() + 3_600_000)), KeyRow("0123…cdef", "Cloudflare", KeyStatus.Works))
+    private val twoKeys = listOf(geminiKey, KeyRow("AIza…9kLm", "Gemini", KeyStatus.Cooling(System.currentTimeMillis() + 3_600_000)))
     private val languages = listOf("es", "ro")
     private fun settings(perms: Perms = allPerms, server: ServerView? = null, keys: List<KeyRow> = twoKeys, langs: List<String> = languages, pending: List<String> = emptyList()) =
         SettingsState(perms, true, "hidden", langs, server, keys, pending)
@@ -281,8 +281,8 @@ class Shots {
     @Test fun homeUploadFailed() = shot("home-issue-upload-failed", content = home(HomeState(null, server = Server(ServerKind.Failed, 1), items = several)))
     @Test fun homeUploadFailedDark() = shot("dark-home-issue-upload-failed", dark = true, content = home(HomeState(null, server = Server(ServerKind.Failed, 1), items = several)))
     @Test fun homeTxFailed() = shot("home-issue-tx-failed", content = home(HomeState(null, server = Server(ServerKind.Unset), items = several.map { it.copy(tx = app.grabador.ui.TxState.Failed) })))
-    @Test fun homeNoKeys() = shot("home-issue-no-keys", content = home(HomeState(null, server = Server(ServerKind.Unset), engines = Engines(0, 0), items = several)))
-    @Test fun homeNoKeysDark() = shot("dark-home-issue-no-keys", dark = true, content = home(HomeState(null, server = Server(ServerKind.Unset), engines = Engines(0, 0), items = several)))
+    @Test fun homeNoKeys() = shot("home-issue-no-keys", content = home(HomeState(null, server = Server(ServerKind.Unset), engines = Engines(0), items = several)))
+    @Test fun homeNoKeysDark() = shot("dark-home-issue-no-keys", dark = true, content = home(HomeState(null, server = Server(ServerKind.Unset), engines = Engines(0), items = several)))
     @Test fun homeLowSpace() = shot("home-issue-low-space", content = home(HomeState(null, freeBytes = 740_000_000, items = several)))
 
     private fun setup(s: SetupState) = @Composable { SetupScreen(s, SetupActions()) }

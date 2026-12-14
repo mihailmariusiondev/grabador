@@ -4,7 +4,6 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import app.grabador.ui.Engines
 import app.grabador.ui.TxState
-import app.grabador.ui.engineName
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -31,30 +30,32 @@ class CredentialsTest {
     // --- the person's own keys ---
 
     @Test fun aPastedKeyIsRecognisedFromItsFormat() {
-        assertEquals(g1, (classifyKey("  $g1\n") as Pasted.Gemini).key)
-        assertEquals(CfKey(acc, tok), (classifyKey("$acc:$tok") as Pasted.Cloudflare).key)
-        assertEquals(CfKey(acc, tok), (classifyKey(" $acc : $tok ") as Pasted.Cloudflare).key)
-        for (bad in listOf("", "hola", "AIza", acc, "$acc:", ":$tok", "$acc:short", "xyz:$tok", "$acc:$tok:more", "BIza" + "a".repeat(35))) assertNull(bad, classifyKey(bad))
+        assertEquals(g1, classifyKey("  $g1\n"))
+        for (bad in listOf("", "hola", "AIza", acc, "$acc:$tok", " $acc : $tok ", "$acc:", ":$tok", "BIza" + "a".repeat(35))) assertNull(bad, classifyKey(bad)) // a Cloudflare account is not a key any more
     }
 
-    @Test fun keysAreStoredByTheirProviderAndAddingARepeatChangesNothing() {
+    @Test fun addingARepeatOrNonsenseChangesNothing() {
         val p = Prefs(c)
         addKey(p, g1); addKey(p, "$acc:$tok"); addKey(p, g1); addKey(p, "nonsense")
-        assertEquals(listOf(g1), Prefs(c).geminiKeys); assertEquals(listOf(CfKey(acc, tok)), Prefs(c).cfKeys)
+        assertEquals(listOf(g1), Prefs(c).geminiKeys)
     }
 
     // --- configuration link ---
 
     @Test fun aLinkRoundTripsWithTheServerAndTheKeys() {
-        val link = ConfigLink.encode(SharedConfig(a, listOf(g1, g2), listOf(CfKey(acc, tok))))
+        val link = ConfigLink.encode(SharedConfig(a, listOf(g1, g2)))
         assertTrue(link, link.startsWith("grabador://config#"))
         assertFalse(link.substringAfter('#').any { it in "+/=" }) // base64url, no padding: safe in a fragment
         val back = ConfigLink.decode(link)!!
-        assertEquals(a, back.server); assertEquals(listOf(g1, g2), back.gemini); assertEquals(listOf(CfKey(acc, tok)), back.cf)
+        assertEquals(a, back.server); assertEquals(listOf(g1, g2), back.gemini)
         assertEquals(back.gemini, ConfigLink.decode(link.substringAfter('#'))!!.gemini) // the fragment alone, as Uri.encodedFragment gives it
-        val keysOnly = ConfigLink.decode(ConfigLink.encode(SharedConfig(null, listOf(g1, g1), emptyList())))!!
+        val keysOnly = ConfigLink.decode(ConfigLink.encode(SharedConfig(null, listOf(g1, g1))))!!
         assertNull(keysOnly.server); assertEquals(listOf(g1), keysOnly.gemini) // no server is fine, repeats collapse
-        assertFalse(back.toString().contains(g1) || back.toString().contains(tok) || back.toString().contains(a.token))
+        assertFalse(back.toString().contains(g1) || back.toString().contains(a.token))
+        fun old(json: String) = ConfigLink.decode("grabador://config#" + Base64.getUrlEncoder().withoutPadding().encodeToString(json.toByteArray()))
+        assertEquals(listOf(g1), old("""{"v":1,"gemini":["$g1"],"cf":[{"account":"$acc","token":"$tok"}]}""")!!.gemini) // a link made by an older version: its Cloudflare accounts are ignored
+        assertEquals(a, old("""{"v":1,"server":{"url":"${a.url}","token":"${a.token}"},"cf":[{"account":"nonsense"}]}""")!!.server) // even a malformed cf entry
+        assertNull(old("""{"v":1,"cf":[{"account":"$acc","token":"$tok"}]}""")) // only Cloudflare: nothing to apply
     }
 
     @Test fun badLinksAreRejectedWhole() {
@@ -66,23 +67,22 @@ class CredentialsTest {
             """{"v":1,"server":{"url":"http://plain.example.invalid","token":"${a.token}"}}""", // not HTTPS
             """{"v":1,"server":{"url":"${a.url}","token":"short"}}""",
             """{"v":1,"gemini":["not-a-gemini-key"]}""", """{"v":1,"gemini":["$g1","oops"]}""", // one bad key spoils the link
-            """{"v":1,"cf":[{"account":"xyz","token":"$tok"}]}""", """{"v":1,"cf":[{"account":"$acc"}]}""",
-            "[1]", "null", "not json",
+                        "[1]", "null", "not json",
         )) assertNull(bad, ConfigLink.decode(link(bad)))
         for (junk in listOf(null, "", "grabador://config", "grabador://config#", "grabador://config#%%%", "grabador://config#" + "A".repeat(20_000))) assertNull(junk, ConfigLink.decode(junk))
     }
 
     @Test fun importingAddsToWhatThePhoneHasAndWipesNothing() {
         val p = Prefs(c)
-        p.geminiKeys = listOf(g1); p.cfKeys = listOf(CfKey(acc, tok))
+        p.geminiKeys = listOf(g1)
         p.configureBackup(a)
-        p.merge(SharedConfig(null, listOf(g1, g2), emptyList())) // keys only: the server stays, g1 not repeated
-        assertEquals(a, p.backup); assertEquals(listOf(g1, g2), p.geminiKeys); assertEquals(listOf(CfKey(acc, tok)), p.cfKeys)
-        p.merge(SharedConfig(b, emptyList(), listOf(CfKey(acc, tok), CfKey("f".repeat(32), tok)))) // another server is refused while one is configured, its keys are still added
-        assertEquals(a, p.backup); assertEquals(listOf(g1, g2), p.geminiKeys); assertEquals(2, p.cfKeys.size)
+        p.merge(SharedConfig(null, listOf(g1, g2))) // keys only: the server stays, g1 not repeated
+        assertEquals(a, p.backup); assertEquals(listOf(g1, g2), p.geminiKeys)
+        p.merge(SharedConfig(b, listOf(g3))) // another server is refused while one is configured, its keys are still added
+        assertEquals(a, p.backup); assertEquals(listOf(g1, g2, g3), p.geminiKeys)
         p.configureBackup(null) // the person removed the server: the keys stay
-        p.merge(SharedConfig(b, emptyList(), emptyList()))
-        assertEquals(b, p.backup); assertEquals(listOf(g1, g2), p.geminiKeys)
+        p.merge(SharedConfig(b, emptyList()))
+        assertEquals(b, p.backup); assertEquals(listOf(g1, g2, g3), p.geminiKeys)
     }
 
     // --- status from the ledger ---
@@ -90,7 +90,7 @@ class CredentialsTest {
     private fun ledger() = Ledger(c.getSharedPreferences("l${System.nanoTime()}", Context.MODE_PRIVATE)) { "2026-12-02" }
 
     @Test fun aGeminiKeyShowsWhatTheLedgerKnows() {
-        val l = ledger(); val k = CfKey("gemini", g1); val now = 1_000_000L
+        val l = ledger(); val k = GKey(g1); val now = 1_000_000L
         val m = GEMINI_MODELS
         assertEquals(KeyStatus.Untested, geminiStatus(l, g1, now))
         l.markWorked(k)
@@ -106,37 +106,12 @@ class CredentialsTest {
         assertEquals(KeyStatus.Untested, geminiStatus(l, g2, now)) // another key is not affected
     }
 
-    @Test fun aCloudflareAccountShowsWhatTheLedgerKnows() {
-        val l = ledger(); val k = CfKey(acc, tok); val now = System.currentTimeMillis()
-        assertEquals(KeyStatus.Untested, cloudflareStatus(l, k, now))
-        l.markWorked(k); l.add(acc, 100.0)
-        assertEquals(KeyStatus.Works, cloudflareStatus(l, k, now))
-        l.add(acc, CF_BUDGET)
-        val until = (cloudflareStatus(l, k, now) as KeyStatus.Cooling).untilMs
-        assertTrue(until > now && until <= now + 25 * 3_600_000L) // out of free share: until the next UTC day
-        val l2 = ledger(); l2.block(acc)
-        assertTrue(cloudflareStatus(l2, k, now) is KeyStatus.Cooling) // 3036
-        l2.markBad(k)
-        assertEquals(KeyStatus.Refused, cloudflareStatus(l2, k, now))
-    }
-
     // --- input and texts ---
 
     @Test fun keysAreMaskedAndFormatsCheckedLoosely() {
         assertEquals("AIza…aaaa", mask(g1)); assertEquals("0123…cdef", mask(acc)); assertEquals("…", mask("short"))
         assertTrue(validGemini(g1)); assertTrue(validGemini("AIza" + "x_-".repeat(10)))
-        assertTrue(validGemini("AQ." + "Ab1_-.".repeat(8))); assertNotNull(classifyKey("AQ." + "Ab1_-.".repeat(8)) as? Pasted.Gemini)
+        assertTrue(validGemini("AQ." + "Ab1_-.".repeat(8))); assertNotNull(classifyKey("AQ." + "Ab1_-.".repeat(8)))
         for (bad in listOf("", "AIza", "BIza" + "a".repeat(35), "AIza" + "a".repeat(34) + " ", "AIza" + "a".repeat(80))) assertFalse(bad, validGemini(bad))
-        assertTrue(validCf(acc, tok)); assertTrue(validCf(acc.uppercase(), tok))
-        assertFalse(validCf(acc.drop(1), tok)); assertFalse(validCf(acc.replace('0', 'g'), tok)); assertFalse(validCf(acc, "short"))
-    }
-
-    @Test fun helpTextsNameTheEngineThatFailed() {
-        val both = Engines(2, 1)
-        assertEquals("Gemini y Cloudflare", engineName(TxState.Quota, both))
-        assertEquals("Gemini", engineName(TxState.Quota, Engines(1, 0)))
-        assertEquals("Cloudflare", engineName(TxState.Quota, Engines(0, 1)))
-        assertEquals("Cloudflare", engineName(TxState.Failed, both)) // only Workers AI errors end in Failed
-        assertEquals("Gemini", engineName(TxState.Waiting, both)); assertEquals("Cloudflare", engineName(TxState.Waiting, Engines(0, 1)))
     }
 }

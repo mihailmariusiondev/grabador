@@ -7,25 +7,16 @@ import android.media.MediaFormat
 import android.net.Uri
 import androidx.work.*
 import java.io.File
-import java.io.IOException
-import java.net.ConnectException
-import java.net.UnknownHostException
 import java.nio.ByteBuffer
 import java.time.LocalDate
 import java.time.ZoneOffset
-import java.util.Base64
 import java.util.concurrent.TimeUnit
-import org.json.JSONArray
-import org.json.JSONObject
 
-// Transcription always happens on the phone, with the person's own keys, through Gemini only (Gemini.kt): one model writes a whole recording, and Whisper never runs on its own. The Cloudflare Workers AI engine below is not wired to the transcription any more.
+// Transcription always happens on the phone, with the person's own keys, through Gemini only (Gemini.kt): one model writes a whole recording, and Whisper never runs.
 // A server, when there is one, only receives the audio, the text and the log: it never transcribes for the phone and the phone never waits for it.
-// Docs: https://developers.cloudflare.com/workers-ai/models/whisper-large-v3-turbo/ (input: `audio` = base64 string, output
-// `text`), pricing 46.63 neurons per audio minute and a free 10,000 neurons per day: https://developers.cloudflare.com/workers-ai/platform/pricing/
-// Error 3036 (HTTP 429) = the daily free allocation is used up: https://developers.cloudflare.com/workers-ai/platform/errors/
 
-/** One Workers AI account and its token (Workers AI permission only). */
-data class CfKey(val account: String, val token: String)
+/** A Gemini API key. */
+data class GKey(val token: String)
 
 /** One encoded AAC access unit and its presentation time. */
 class Frame(val data: ByteArray, val us: Long)
@@ -33,16 +24,10 @@ class Frame(val data: ByteArray, val us: Long)
 /** ADTS bytes of one request and the audio seconds they hold. */
 class Chunk(val bytes: ByteArray, val seconds: Double)
 
-const val NEURONS_PER_SECOND = 46.63 / 60
-const val CF_API = "https://api.cloudflare.com/client/v4"
-private const val MODEL = "@cf/openai/whisper-large-v3-turbo"
-/** Neurons per account per UTC day the app may use: the free allocation of Workers AI (pricing page). Nothing is ever paid. */
-const val CF_BUDGET = 10_000.0
 /** Gemini requests a day the re-transcription of old texts may use: the lite models allow 500 a day per project, the rest is left for new calls. */
 const val RETX_DAILY = 300
-private const val FREE_EXHAUSTED = 3036
 
-private val ADTS_RATES = intArrayOf(96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350)
+internal val ADTS_RATES = intArrayOf(96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350)
 
 /** 7-byte ADTS header (ISO 14496-3) for a [payload]-byte AAC frame; [objectType] 2 = AAC-LC. */
 fun adtsHeader(payload: Int, sampleRate: Int, channels: Int, objectType: Int = 2): ByteArray {
@@ -70,8 +55,8 @@ class TxFail(val kind: String, msg: String, /** earlier retry than the next UTC 
     /** What the pass reports once no model is left: the day's quota when the model is out until [retryMs], else busy. */
     fun final() = TxFail(if (retryMs != null) QUOTA else BUSY, message.orEmpty(), retryMs, bad)
     companion object {
-        const val OFFLINE = "offline"  // no route to Cloudflare: retried when the network is back
-        const val QUOTA = "quota"      // every key used its daily budget, got 3036 or was refused (Workers AI), or Gemini is out for the day: retried after 00:00 UTC or when Gemini is back
+        const val OFFLINE = "offline"  // kept for the state an older version stored: no route to the provider, retried when the network is back
+        const val QUOTA = "quota"      // every Gemini key is on its daily quota or refused: retried when Gemini is back
         const val KEY = "key"          // no key at all
         const val ERROR = "error"      // anything else (5xx, 429 busy, bad answer): retried with backoff
         const val BUSY = "busy"        // Gemini failed (503, network, invalid answer) through every wait of the pass: the pass ends, WorkManager retries with backoff
@@ -80,32 +65,23 @@ class TxFail(val kind: String, msg: String, /** earlier retry than the next UTC 
 }
 
 /**
- * Daily neuron use per account (UTC day, like Cloudflare's allocation and the transcribe CLI ledger), accounts blocked
- * today by 3036 and tokens Cloudflare refused. It only saves requests the free share would refuse: 3036 is the authority.
+ * What the phone remembers about the Gemini keys: cooldowns per (key, model), refusals, pacing and the day's share of re-transcription. Kept on disk so a restart respects it.
  */
 class Ledger(private val sp: SharedPreferences,
-             /** Gemini's daily quota resets at midnight Pacific: its day is that one. (Before [today]: callers pass a trailing lambda for the UTC day.) */
-             private val pacific: () -> String = { LocalDate.now(java.time.ZoneId.of("America/Los_Angeles")).toString() },
-             private val today: () -> String = { LocalDate.now(ZoneOffset.UTC).toString() }) {
-    @Synchronized fun used(account: String) = sp.getFloat("n:$account:${today()}", 0f).toDouble()
-    @Synchronized fun add(account: String, n: Double) { sp.edit().putFloat("n:$account:${today()}", (used(account) + n).toFloat()).apply() }
-    @Synchronized fun blocked(account: String) = sp.getString("blocked:$account", null) == today()
-    @Synchronized fun block(account: String) { sp.edit().putString("blocked:$account", today()).apply() }
-    /** A Workers AI token refused today (UTC day, retried tomorrow: a 403 can be temporary). The old permanent `bad:` flags are never read. */
-    @Synchronized fun bad(k: CfKey) = sp.getString("off:${k.token.hashCode()}:${k.account}", null) == today()
-    @Synchronized fun markBad(k: CfKey) { sp.edit().putString("off:${k.token.hashCode()}:${k.account}", today()).apply() }
+             /** Gemini's daily quota resets at midnight Pacific: its day is that one. */
+             private val pacific: () -> String = { LocalDate.now(java.time.ZoneId.of("America/Los_Angeles")).toString() }) {
     /** Epoch ms until which a Gemini key waits on one model after a 429 (0 = free); the free tier counts per key AND per model, so another model is not affected. Kept on disk so a restart respects it. */
-    @Synchronized fun coolUntil(k: CfKey, model: String) = sp.getLong("cool:${k.token.hashCode()}:$model", 0)
-    @Synchronized fun cool(k: CfKey, model: String, untilMs: Long) { sp.edit().putLong("cool:${k.token.hashCode()}:$model", untilMs).apply() }
+    @Synchronized fun coolUntil(k: GKey, model: String) = sp.getLong("cool:${k.token.hashCode()}:$model", 0)
+    @Synchronized fun cool(k: GKey, model: String, untilMs: Long) { sp.edit().putLong("cool:${k.token.hashCode()}:$model", untilMs).apply() }
     /** The key answered a request once: "funciona" in Settings. Kept for good, a later refusal or cooldown outranks it. */
-    @Synchronized fun worked(k: CfKey) = sp.getBoolean("ok:${k.token.hashCode()}", false)
-    @Synchronized fun markWorked(k: CfKey) { if (!worked(k)) sp.edit().putBoolean("ok:${k.token.hashCode()}", true).apply() }
+    @Synchronized fun worked(k: GKey) = sp.getBoolean("ok:${k.token.hashCode()}", false)
+    @Synchronized fun markWorked(k: GKey) { if (!worked(k)) sp.edit().putBoolean("ok:${k.token.hashCode()}", true).apply() }
     /** Epoch ms until which a Gemini key is refused (401/403/invalid) for every model, 0 = not. */
-    @Synchronized fun refusedUntil(k: CfKey) = sp.getLong("refused:${k.token.hashCode()}", 0)
-    @Synchronized fun refuse(k: CfKey, untilMs: Long) { sp.edit().putLong("refused:${k.token.hashCode()}", untilMs).apply() }
+    @Synchronized fun refusedUntil(k: GKey) = sp.getLong("refused:${k.token.hashCode()}", 0)
+    @Synchronized fun refuse(k: GKey, untilMs: Long) { sp.edit().putLong("refused:${k.token.hashCode()}", untilMs).apply() }
     /** Epoch ms at which the caller may send its next request to [k] on [model] and reserves the one [gapMs] after it: one clock per (key, model) for every call and re-transcription, kept on disk. */
-    @Synchronized fun nextSlot(k: CfKey, model: String) = sp.getLong("next:${k.token.hashCode()}:$model", 0)
-    @Synchronized fun slot(k: CfKey, model: String, gapMs: Long): Long {
+    @Synchronized fun nextSlot(k: GKey, model: String) = sp.getLong("next:${k.token.hashCode()}:$model", 0)
+    @Synchronized fun slot(k: GKey, model: String, gapMs: Long): Long {
         val t = maxOf(System.currentTimeMillis(), nextSlot(k, model))
         sp.edit().putLong("next:${k.token.hashCode()}:$model", t + gapMs).apply()
         return t
@@ -153,25 +129,16 @@ internal fun contextOf(text: String): String {
     return (if (speakers.isEmpty()) "" else "Speakers so far: ${speakers.joinToString(", ")}\n") + lines.takeLast(CONTEXT_LINES).joinToString("\n")
 }
 
-/**
- * Gemini only. The class keeps its old name; its Workers AI engine ([cfChunk]) is no longer called by a recording. [keys] and [budget] only feed that engine.
- */
-class Whisper(private val keys: List<CfKey>, private val ledger: Ledger, private val budget: Double, private val api: String = CF_API, private val gemini: Gemini? = null) {
-    /** Engines ("<provider>:<model>") and languages the providers reported for the recording last passed to [transcribeRecording] (only those that wrote words). */
+/** The recording through Gemini: [gemini] null = no key. */
+class Transcriber(private val gemini: Gemini? = null) {
+    /** Engines ("<provider>:<model>") that wrote the recording last passed to [transcribeRecording]. */
     val used: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
-    val langs: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
-
-    /** One Workers AI request for [c]; only the tests call it (the app goes through [transcribeRecording]). */
-    internal fun transcribe(c: Chunk): String {
-        used.clear(); langs.clear()
-        return cfChunk(c)
-    }
 
     /**
      * A whole recording on [model] alone (default: the first of Gemini's), in order: one request up to [wholeUs], else pieces of [maxUs], each told how the one before ended.
-     * A piece already in [store] is not asked again. A piece Gemini cannot give is never sent to Whisper (it invents phrases on quiet audio):
+     * A piece already in [store] is not asked again. A piece Gemini cannot give is never sent anywhere else:
      * the pass ends with [TxFail.BUSY] (retried later on the same model, the pieces done are kept), or with [TxFail.MODEL] when this model cannot finish: out for the day,
-     * answers that fail the checks, or busy for [MODEL_BUSY_PASSES] passes in a row; [Tx.overModels] then restarts the WHOLE recording on the next model, so one text never mixes models.
+     * answers that fail the checks, or busy for [MODEL_BUSY_PASSES] passes in a row (then the store remembers it as `gone_<model>`: later passes skip that model); [Tx.overModels] then restarts the WHOLE recording on the next model, so one text never mixes models.
      * Without a Gemini key it is [TxFail.KEY]. An empty piece is Gemini's answer, unless the old text had words ([keepOld]) and the piece is over 90 s: that is a failed answer ([TxFail.bad]), the old text stays.
      * A [silent] recording is not sent anywhere: its text is empty. shortcut: only a whole recording is judged (its peak, see [soundless]); a silent stretch inside a long call goes to Gemini and only the prompt guards it.
      */
@@ -179,11 +146,12 @@ class Whisper(private val keys: List<CfKey>, private val ledger: Ledger, private
         frames: Sequence<Frame>, rate: Int, channels: Int, objectType: Int, store: PieceStore = MemPieces(), model: String? = null, keepOld: Boolean = false, silent: Boolean = false,
         maxUs: Long = PIECE_US, wholeUs: Long = WHOLE_US,
     ): String {
-        used.clear(); langs.clear()
+        used.clear()
         if (silent) { used += "silence:"; return "" } // [silent]: the recording has no sound at all, and models invent speech for that (Gemini: «Las matemáticas son muy difíciles.»): no request
         val g = gemini ?: throw TxFail(TxFail.KEY, "no Gemini key")
         val m = model ?: g.models.first()
         val busyKey = "busy_$m"
+        if (store["gone_$m"] != null) throw TxFail(TxFail.MODEL, "Gemini $m was ruled out for this recording") // a pass ago it said it cannot finish: no request goes to it again
         val parts = ArrayList<String>()
         var before = ""
         for (p in framePieces(frames, rate, maxUs, wholeUs)) {
@@ -203,6 +171,7 @@ class Whisper(private val keys: List<CfKey>, private val ledger: Ledger, private
                         store[busyKey] = n.toString()
                         val gone = r.bad || n >= MODEL_BUSY_PASSES
                         say("gemini later (${r.why.substringBefore(':')}), ${if (gone) "next model" else "retry later"}")
+                        if (gone) store["gone_$m"] = "1"
                         throw TxFail(if (gone) TxFail.MODEL else TxFail.BUSY, "Gemini $m: ${r.why}", bad = r.bad)
                     }
                 }
@@ -210,69 +179,6 @@ class Whisper(private val keys: List<CfKey>, private val ledger: Ledger, private
             before = contextOf(text)
         }
         return parts.filter { it.isNotBlank() }.joinToString("\n")
-    }
-
-    private fun pick(estimate: Double): CfKey = synchronized(ledger) {
-        if (keys.isEmpty()) throw TxFail(TxFail.KEY, "no usable Cloudflare key")
-        if (keys.all(ledger::bad)) throw TxFail(TxFail.QUOTA, "every Cloudflare key refused today") // tried again after 00:00 UTC
-        val ok = keys.filter { !ledger.bad(it) && !ledger.blocked(it.account) }
-        val k = ok.firstOrNull { ledger.used(it.account) + estimate <= budget } ?: throw TxFail(TxFail.QUOTA, "free share used on every key")
-        ledger.add(k.account, estimate) // reserved before the upload, corrected with the answer's usage
-        k
-    }
-
-    private fun netFail(e: IOException) = TxFail(if (e is UnknownHostException || e is ConnectException || e is java.net.NoRouteToHostException) TxFail.OFFLINE else TxFail.ERROR, e.toString())
-
-    private fun cfChunk(c: Chunk): String {
-        val estimate = c.seconds * NEURONS_PER_SECOND
-        while (true) {
-            val k = pick(estimate)
-            val t0 = System.currentTimeMillis()
-            val (code, body) = try { post(k, c.bytes) } catch (e: IOException) {
-                ledger.add(k.account, -estimate)
-                diag("cloudflare account=${mask(k.account)} bytes=${c.bytes.size} failed ms=${System.currentTimeMillis() - t0} ${AppLog.why(e)}")
-                throw netFail(e)
-            }
-            val o = runCatching { JSONObject(body) }.getOrNull()
-            val errors = o?.optJSONArray("errors") ?: JSONArray()
-            val codes = (0 until errors.length()).map { errors.optJSONObject(it)?.optInt("code") }
-            diag("cloudflare account=${mask(k.account)} bytes=${c.bytes.size} http=$code ms=${System.currentTimeMillis() - t0}${if (code == 200) "" else " errors=${codes.filterNotNull()}"}")
-            if (code == 200 && o?.optBoolean("success") == true) {
-                val r = o.getJSONObject("result")
-                ledger.markWorked(k)
-                r.optJSONObject("usage")?.optDouble("neurons")?.takeIf { it.isFinite() && it >= 0 }?.let { ledger.add(k.account, it - estimate) }
-                if (!r.has("text")) throw TxFail(TxFail.ERROR, "answer without text") // silence is "text":"", a missing field is a broken answer
-                val text = r.getString("text")
-                if (text.isNotBlank()) { // an engine that wrote nothing is not credited with the text
-                    used += "cloudflare:$MODEL"
-                    r.optJSONObject("transcription_info")?.optString("language")?.takeIf { it.isNotEmpty() }?.let { langs += it }
-                }
-                return text
-            }
-            when {
-                FREE_EXHAUSTED in codes -> { ledger.add(k.account, -estimate); ledger.block(k.account) } // next key
-                code == 401 || code == 403 -> { ledger.add(k.account, -estimate); ledger.markBad(k) }     // next key
-                else -> throw TxFail(TxFail.ERROR, "HTTP $code ${codes.filterNotNull()}")
-            }
-        }
-    }
-
-    /** POST /accounts/{id}/ai/run/{model} with {"audio": base64}; no redirects, bounded timeouts (a 10-min piece took 80 s to answer). */
-    private fun post(k: CfKey, adts: ByteArray): Pair<Int, String> {
-        val body = ("{\"audio\":\"" + Base64.getEncoder().encodeToString(adts) + "\"}").toByteArray()
-        val conn = request("$api/accounts/${k.account}/ai/run/$MODEL", k.token, 300_000)
-        try {
-            conn.requestMethod = "POST"
-            conn.doOutput = true
-            conn.setFixedLengthStreamingMode(body.size)
-            conn.setRequestProperty("Content-Type", "application/json")
-            conn.outputStream.use { it.write(body) }
-            val code = conn.responseCode
-            val text = (if (code < 400) conn.inputStream else conn.errorStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
-            return code to text
-        } finally {
-            conn.disconnect()
-        }
     }
 }
 
@@ -359,9 +265,9 @@ object Tx {
         val keys = prefs.geminiKeys
         val gemini = keys.takeIf { it.isNotEmpty() }?.let { Gemini(it, ledger, prefs.languages) }
         val lite = keys.takeIf { it.isNotEmpty() }?.let { Gemini(it, ledger, prefs.languages, GEMINI_LITE) }
-        val whisper = Whisper(prefs.cfKeys, ledger, CF_BUDGET, gemini = gemini)
+        val whisper = Transcriber(gemini)
         val models = gemini?.models ?: GEMINI_MODELS
-        diag("tx pass: recordings=${recs.size} withText=${recs.count { file(c, it.name).isFile }} geminiKeys=${keys.size} cfKeys=${prefs.cfKeys.size}")
+        diag("tx pass: recordings=${recs.size} withText=${recs.count { file(c, it.name).isFile }} geminiKeys=${keys.size}")
         for (r in recs) {
             if (file(c, r.name).isFile || r.key in Library.busy) continue
             running = r.key
@@ -385,11 +291,11 @@ object Tx {
             }
         }
         if (lite == null) return null
-        val redoWhisper = Whisper(prefs.cfKeys, ledger, CF_BUDGET, gemini = lite)
+        val redoTx = Transcriber(lite)
         return redoAll(c, recs, states, ledger, stopped, { lite.requests.get() }) { r ->
             val keepOld = text(c, r.name).orEmpty().isNotBlank()
-            val text = overModels(GEMINI_LITE) { m -> Library.frames(c, r.uri) { rate, ch, obj, frames -> redoWhisper.transcribeRecording(frames, rate, ch, obj, FilePieces(pieces(c, r.key)), m, keepOld = keepOld, silent = soundless(c, r)) } }
-            text to info(redoWhisper)
+            val text = overModels(GEMINI_LITE) { m -> Library.frames(c, r.uri) { rate, ch, obj, frames -> redoTx.transcribeRecording(frames, rate, ch, obj, FilePieces(pieces(c, r.key)), m, keepOld = keepOld, silent = soundless(c, r)) } }
+            text to info(redoTx)
         }
     }
 
@@ -449,7 +355,7 @@ object Tx {
     /** The loudest sample recorded for [r] never rose above the noise floor ([silence] says SILENT_ALL); an unknown peak (-1: made before 1.5.0) is not silence. */
     internal fun soundless(c: Context, r: Library.Rec) = Facts(c)[r.key]?.peak?.takeIf { it >= 0 }?.let { silence(r.durationMs, 0, it) == SILENT_ALL } == true
 
-    private fun info(w: Whisper) = TxInfo(w.used.sorted(), w.langs.singleOrNull() ?: w.langs.sorted().joinToString("/").ifEmpty { null }, System.currentTimeMillis())
+    private fun info(w: Transcriber) = TxInfo(w.used.sorted(), null, System.currentTimeMillis())
 
     fun save(c: Context, name: String, text: String, kick: Boolean = true) {
         val f = file(c, name)

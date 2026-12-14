@@ -33,7 +33,7 @@ class ConfigSecurityTest {
     private val tok = "t".repeat(40)
     private val pw = "ab12cd34".repeat(4)
     private val here = backupConfig("https://first.example.invalid:8443", pw)!!
-    private fun link(url: String, token: String = pw, gemini: List<String> = emptyList()) = SharedConfig(backupConfig(url, token), gemini, emptyList())
+    private fun link(url: String, token: String = pw, gemini: List<String> = emptyList()) = SharedConfig(backupConfig(url, token), gemini)
 
     // --- P0: the link may not move the recordings to another server ---
 
@@ -45,7 +45,7 @@ class ConfigSecurityTest {
         assertTrue(link("https://first.example.invalid").conflicts(here)) // same host, other port (443 against 8443)
         assertTrue(link("https://first.example.invalid:9443").conflicts(here))
         assertFalse(link("https://evil.example.invalid").conflicts(null)) // nothing configured yet: shown for confirmation, not refused
-        assertFalse(SharedConfig(null, listOf(g1), emptyList()).conflicts(here)) // keys only: always fine
+        assertFalse(SharedConfig(null, listOf(g1)).conflicts(here)) // keys only: always fine
         val refused = link("https://evil.example.invalid", gemini = listOf(g1)).forCurrent(here)
         assertNull(refused.server); assertEquals(listOf(g1), refused.gemini) // the keys stay
         assertFalse(link("https://evil.example.invalid").forCurrent(here).changes(here)) // nothing left to save: Guardar is off
@@ -68,11 +68,10 @@ class ConfigSecurityTest {
 
     @Test fun theDialogShowsTheWholeOriginTheCopyCountAndEachKeyMask() {
         val key2 = "AIza" + "z".repeat(31) + "9kLm"
-        dialog(SharedConfig(backupConfig("https://new.example.invalid:8443", pw), listOf(g1, key2), listOf(CfKey(acc, tok))), null, 3)
+        dialog(SharedConfig(backupConfig("https://new.example.invalid:8443", pw), listOf(g1, key2)), null, 3)
         rule.onNodeWithText("Servidor: https://new.example.invalid:8443").assertExists() // port included, no zero-width spaces
         rule.onNodeWithText("Se copiarán tus 3 grabaciones y sus textos a este servidor.").assertExists()
         rule.onNodeWithText("Claves de Gemini: ${mask(g1)}, ${mask(key2)}").assertExists()
-        rule.onNodeWithText("Cuentas de Cloudflare: ${mask(acc)}").assertExists()
         rule.onNodeWithText("Guardar").assertIsEnabled()
         assertTrue(rule.onAllNodesWithTextCount(g1) == 0 && rule.onAllNodesWithTextCount(tok) == 0) // never the secrets
     }

@@ -69,7 +69,7 @@ class RetranscribeTest {
 
     @Test fun theDayCountResetsAtMidnightPacific() {
         var day = "2026-12-02"
-        val l = Ledger(c.getSharedPreferences("r${System.nanoTime()}", Context.MODE_PRIVATE), pacific = { day }) { "2026-12-02" }
+        val l = Ledger(c.getSharedPreferences("r${System.nanoTime()}", Context.MODE_PRIVATE), pacific = { day })
         l.addRetx(120); l.addRetx(30)
         assertEquals(150, l.retx())
         day = "2026-12-03"

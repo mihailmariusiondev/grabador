@@ -147,7 +147,7 @@ class ReceiverTest {
         val link = p.inputStream.bufferedReader().readText().trim()
         assertEquals(0, p.waitFor())
         val cfg = ConfigLink.decode(link)!! // the app's own decoder
-        assertEquals("https://grabador.example.invalid:8443", cfg.server!!.url); assertTrue(cfg.gemini.isEmpty() && cfg.cf.isEmpty()) // the server only, no keys
+        assertEquals("https://grabador.example.invalid:8443", cfg.server!!.url); assertTrue(cfg.gemini.isEmpty()) // the server only, no keys
         val tokens = File(dir, "grabador/tokens")
         assertEquals("Test phone ${cfg.server!!.token}\n", tokens.readText())
         assertTrue(Setup.check(url, cfg.server!!.token) is Setup.Check.Ok) // a running receiver reads the file at every request

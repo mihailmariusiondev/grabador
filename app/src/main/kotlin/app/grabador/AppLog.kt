@@ -95,7 +95,7 @@ fun diagState(c: Context, why: String, force: Boolean = false) {
     val state = "mic=${granted(android.Manifest.permission.RECORD_AUDIO)} phone=${granted(android.Manifest.permission.READ_PHONE_STATE)} calllog=${granted(android.Manifest.permission.READ_CALL_LOG)} " +
         "audio=${granted(AUDIO_READ)} notif=${granted(android.Manifest.permission.POST_NOTIFICATIONS)} accessibility=${accessibilityOn(c)} service=${GrabadorService.instance != null} " +
         "battery=${c.getSystemService(android.os.PowerManager::class.java).isIgnoringBatteryOptimizations(c.packageName)} auto=${prefs.auto} bubble=${prefs.bubble} " +
-        "geminiKeys=${prefs.geminiKeys.size} cfKeys=${prefs.cfKeys.size} server=${prefs.backup?.url?.removePrefix("https://") ?: "none"}"
+        "geminiKeys=${prefs.geminiKeys.size} server=${prefs.backup?.url?.removePrefix("https://") ?: "none"}"
     if (force || state != lastState) { lastState = state; diag("state ($why) $state") }
 }
 

@@ -277,7 +277,6 @@
     <string name="cfg_import_copy_new">Las grabaciones que hagas se copiarán a este servidor. Guarda solo si reconoces la dirección.</string>
     <string name="cfg_import_password">Cambia la contraseña del servidor actual.</string>
     <string name="cfg_import_gemini">Claves de Gemini: %1$s</string>
-    <string name="cfg_import_cf">Cuentas de Cloudflare: %1$s</string>
     <string name="cfg_import_note">Las claves que escribiste en la app se conservan.</string>
     <string name="cfg_import_bad">Enlace de configuración no válido</string>
     <string name="cfg_saved">Configuración guardada</string>
@@ -326,6 +325,6 @@
     </plurals>
     <string name="key_add_title">Añadir clave</string>
     <string name="key_label">Clave</string>
-    <string name="key_hint">Pega una clave de Gemini (empieza por AIza o AQ.). Una cuenta de Cloudflare se escribe cuenta:clave.</string>
+    <string name="key_hint">Pega una clave de Gemini (empieza por AIza o AQ.).</string>
 
 </resources>

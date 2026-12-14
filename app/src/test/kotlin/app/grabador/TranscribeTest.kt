@@ -3,12 +3,8 @@ package app.grabador
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import java.io.File
-import java.net.ServerSocket
 import java.nio.file.Files
 import java.security.MessageDigest
-import java.util.Collections
-import org.json.JSONObject
-import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -19,59 +15,12 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
-/** The ADTS stream of a piece and the Workers AI client against a local fake of the API (never the network). */
+/** The ADTS stream of a piece, and that no fault touches the audio. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class TranscribeTest {
     private val c = ApplicationProvider.getApplicationContext<Context>()
-    private var server: ServerSocket? = null
-    private val seen = Collections.synchronizedList(mutableListOf<String>()) // "<path> <auth>"
-    private var retryAfter = "30" // header on every 429 of the fake
-
-    @After fun stop() { server?.close() }
-
-    /** A fake Workers AI over a plain socket (one request per connection): [answer] gets the Cloudflare account id, returns (status, body). */
-    private fun fake(answer: (String) -> Pair<Int, String>): String {
-        val s = ServerSocket(0, 50, java.net.InetAddress.getLoopbackAddress())
-        server = s
-        Thread {
-            while (!s.isClosed) {
-                val sock = runCatching { s.accept() }.getOrNull() ?: break
-                sock.use {
-                    val inp = java.io.DataInputStream(it.getInputStream().buffered())
-                    val head = generateSequence { inp.readLineCompat() }.takeWhile { l -> l.isNotEmpty() }.toList()
-                    val path = head[0].split(' ')[1]
-                    val auth = head.firstOrNull { h -> h.startsWith("Authorization:", true) }?.substringAfter(':')?.trim()
-                    val len = head.first { h -> h.startsWith("Content-Length:", true) }.substringAfter(':').trim().toInt()
-                    val body = ByteArray(len).also { b -> inp.readFully(b) }
-                    seen += "$path $auth"
-                    check(JSONObject(body.decodeToString()).getString("audio").isNotEmpty())
-                    val who = path.split('/')[4]
-                    val (code, text) = answer(who)
-                    val bytes = text.toByteArray()
-                    val wait = if (code == 429) "Retry-After: $retryAfter\r\n" else ""
-                    it.getOutputStream().write("HTTP/1.1 $code X\r\n${wait}Content-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray() + bytes)
-                }
-            }
-        }.apply { isDaemon = true }.start()
-        return "http://127.0.0.1:${s.localPort}/client/v4"
-    }
-
-    private fun java.io.DataInputStream.readLineCompat(): String? {
-        val sb = StringBuilder()
-        while (true) {
-            val b = read(); if (b < 0) return if (sb.isEmpty()) null else sb.toString()
-            if (b == '\n'.code) return sb.toString().trimEnd('\r')
-            sb.append(b.toChar())
-        }
-    }
-
-    private fun ok(text: String, neurons: Double = 10.0) = 200 to """{"success":true,"errors":[],"result":{"text":"$text","usage":{"neurons":$neurons}}}"""
-    private fun cfError(http: Int, code: Int) = http to """{"success":false,"errors":[{"code":$code,"message":"x"}]}"""
-    private fun ledger(today: String = "2026-12-01") = Ledger(c.getSharedPreferences("l${System.nanoTime()}", Context.MODE_PRIVATE)) { today }
-    private val k1 = CfKey("acc1", "tok1")
-    private val k2 = CfKey("acc2", "tok2")
-    private fun chunk() = Chunk(adtsHeader(93, 44100, 1) + ByteArray(93) { it.toByte() }, 60.0)
+    private fun ledger() = Ledger(c.getSharedPreferences("l${System.nanoTime()}", Context.MODE_PRIVATE))
 
     // --- a piece is one ADTS stream: every frame, as recorded ---
 
@@ -94,76 +43,9 @@ class TranscribeTest {
         assertArrayEquals(byteArrayOf(0xFF.toByte(), 0xF1.toByte(), 0x50, 0x40, 0x19, 0xFF.toByte(), 0xFC.toByte()), adtsHeader(200, 44100, 1))
     }
 
-    // --- the client ---
-
-    @Test fun onlyTheWorkersAiEndpointSeesTheKey() {
-        val api = fake { ok("hola") }
-        assertEquals("hola", Whisper(listOf(k1), ledger(), 10_000.0, api).transcribe(chunk()))
-        assertEquals(listOf("/client/v4/accounts/acc1/ai/run/@cf/openai/whisper-large-v3-turbo Bearer tok1"), seen.toList())
-    }
-
-    @Test fun quotaRotatesToTheNextKeyThenWaits() {
-        val l = ledger()
-        val api = fake { acc -> if (acc == "acc1") cfError(429, 3036) else ok("sigue") }
-        assertEquals("sigue", Whisper(listOf(k1, k2), l, 10_000.0, api).transcribe(chunk()))
-        assertTrue(l.blocked("acc1"))
-        assertEquals(10.0, l.used("acc2"), 0.01) // corrected to the answer's usage
-        val all = fake { cfError(429, 3036) }
-        expect(TxFail.QUOTA) { Whisper(listOf(k1, k2), ledger(), 10_000.0, all).transcribe(chunk()) }
-        val tomorrow = Ledger(c.getSharedPreferences("same", Context.MODE_PRIVATE)) { "2026-12-01" }.also { it.block("acc1") }
-        assertFalse(Ledger(c.getSharedPreferences("same", Context.MODE_PRIVATE)) { "2026-12-02" }.blocked("acc1")) // next UTC day
-        assertTrue(tomorrow.blocked("acc1"))
-    }
-
-    @Test fun anAnswerWithoutTextIsAFailureNotASilentBlock() {
-        val api = fake { 200 to """{"success":true,"errors":[],"result":{"usage":{"neurons":10}}}""" }
-        expect(TxFail.ERROR) { Whisper(listOf(k1), ledger(), 10_000.0, api).transcribe(chunk()) }
-        val empty = fake { ok("") } // real silence: a text field that is empty
-        val w = Whisper(listOf(k1), ledger(), 10_000.0, empty)
-        assertEquals("", w.transcribe(chunk()))
-        assertTrue(w.used.isEmpty()) // Whisper wrote nothing: the text is not flagged as Whisper's
-    }
-
-    @Test fun localBudgetIsAKillSwitch() {
-        val l = ledger().also { it.add("acc1", 9_990.0) }
-        val api = fake { ok("x") }
-        expect(TxFail.QUOTA) { Whisper(listOf(k1), l, 10_000.0, api).transcribe(chunk()) } // 60 s = 46.6 neurons > 10 left
-        assertTrue(seen.isEmpty()) // refused before any upload
-    }
-
-    @Test fun refusedKeyIsSkippedForTheDayNotForGood() {
-        val l = ledger()
-        val api = fake { acc -> if (acc == "acc1") cfError(401, 10000) else ok("bien") }
-        assertEquals("bien", Whisper(listOf(k1, k2), l, 10_000.0, api).transcribe(chunk()))
-        assertTrue(l.bad(k1))
-        expect(TxFail.QUOTA) { Whisper(listOf(k1), l, 10_000.0, api).transcribe(chunk()) } // retried after 00:00 UTC
-        expect(TxFail.KEY) { Whisper(emptyList(), l, 10_000.0, api).transcribe(chunk()) }
-    }
-
-    @Test fun aRefusalExpiresAtTheNextUtcDayAndOldPermanentFlagsAreIgnored() {
-        val sp = c.getSharedPreferences("l${System.nanoTime()}", Context.MODE_PRIVATE)
-        sp.edit().putBoolean("bad:${k2.token.hashCode()}:${k2.account}", true).apply() // what the old version stored: dead forever
-        val today = Ledger(sp) { "2026-12-01" }
-        assertFalse(today.bad(k2))
-        today.markBad(k1)
-        assertTrue(today.bad(k1))
-        assertFalse(Ledger(sp) { "2026-12-02" }.bad(k1)) // the next UTC day: tried again
-    }
-
-    @Test fun noNetworkAndServerErrorsStayPending() {
-        val api = fake { ok("x") }.also { server!!.close() } // nothing listens: connection refused
-        val l = ledger()
-        expect(TxFail.OFFLINE) { Whisper(listOf(k1), l, 10_000.0, api).transcribe(chunk()) }
-        assertEquals(0.0, l.used("acc1"), 0.01) // the reservation is given back
-        expect(TxFail.ERROR) { Whisper(listOf(k1), ledger(), 10_000.0, fake { 500 to "oops" }).transcribe(chunk()) }
-        expect(TxFail.ERROR) { Whisper(listOf(k1), ledger(), 10_000.0, fake { cfError(429, 3040) }).transcribe(chunk()) } // busy, not quota
-    }
-
-    @Test fun withoutAGeminiKeyARecordingIsNeverSentToWorkersAi() {
-        val api = fake { ok("x") }
+    @Test fun withoutAGeminiKeyARecordingIsNotSentAnywhere() {
         val pieces = (0 until 50).asSequence().map { Frame(ByteArray(93), it * PIECE_US) }
-        expect(TxFail.KEY) { Whisper(listOf(k1), ledger(), 10_000.0, api).transcribeRecording(pieces, 44100, 1, 2) } // Whisper never runs on its own
-        assertTrue("${seen.size} requests", seen.isEmpty())
+        expect(TxFail.KEY) { Transcriber(null).transcribeRecording(pieces, 44100, 1, 2) } // no Whisper to turn to
     }
 
     /** Fault injection: whatever the transcription or the backup answers, the audio bytes stay as they were and nothing is deleted. */
@@ -172,18 +54,8 @@ class TranscribeTest {
         val audio = File(dir, "2026-12-01_10-00-00_manual_0a1b2c3d4e5f.aac")
         audio.writeBytes((0 until 3000).flatMap { i -> (adtsHeader(150, 44100, 1) + ByteArray(150) { i.toByte() }).toList() }.toByteArray())
         val before = sha(audio)
-        val faults = listOf<(String) -> Pair<Int, String>>(
-            { cfError(429, 3036) }, { cfError(401, 10000) }, { 500 to "" }, { 200 to "{not json" }, { 413 to "" }, { cfError(429, 3040) },
-        )
-        for (f in faults) {
-            runCatching {
-                val (rate, ch, frames) = adtsFrames(audio)
-                Whisper(listOf(k1), ledger(), 10_000.0, fake(f)).transcribeRecording(frames, rate, ch, 2)
-            }
-            server?.close()
-        }
         val (rate, ch, frames) = adtsFrames(audio)
-        runCatching { Whisper(listOf(k1), ledger(), 10_000.0, "http://127.0.0.1:9/x").transcribeRecording(frames, rate, ch, 2) } // offline
+        runCatching { Transcriber(Gemini(listOf("AIza" + "a".repeat(35)), ledger(), listOf("es"), api = "http://127.0.0.1:9/x", waitsMs = emptyList(), coolWaitMs = 0L)).transcribeRecording(frames, rate, ch, 2) } // nothing listens
         assertEquals(before, sha(audio))
         assertEquals(listOf(audio.name), dir.list()!!.toList())
     }

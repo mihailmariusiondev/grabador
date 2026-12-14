@@ -62,7 +62,7 @@ class SetupTest {
         val p = Prefs(c)
         assertEquals(backupConfig("https://first.example.invalid", token), p.backup) // the server stays
         for (gone in listOf("gemini", "cf", "retx_daily", "server_keys", "storage", "server_tx")) assertTrue(gone, !old().contains(gone)) // what it handed out and the old choice are dropped
-        assertEquals(listOf("AIza" + "a".repeat(35)), p.geminiKeys); assertEquals(1, p.cfKeys.size) // the typed ones are what the phone transcribes with
+        assertEquals(listOf("AIza" + "a".repeat(35)), p.geminiKeys); // the typed ones are what the phone transcribes with
         assertEquals("calls", p.bubble); assertEquals(3, old().getInt("v", 0))
     }
 
@@ -73,11 +73,11 @@ class SetupTest {
         assertTrue(!old().contains("storage") && !old().contains("server_tx"))
         assertEquals(3, old().getInt("v", 0))
         // no keys yet: the guide asks for them (typed or from a link), and the status line says so; nothing waits for the server
-        assertTrue(needsSetup(Perms(true, true, true, true, true, true, true), p.geminiKeys.size + p.cfKeys.size))
-        assertEquals(Issue.NoKeys, issue(null, Engines(0, 0), Server(ServerKind.Ok), false))
+        assertTrue(needsSetup(Perms(true, true, true, true, true, true, true), p.geminiKeys.size))
+        assertEquals(Issue.NoKeys, issue(null, Engines(0), Server(ServerKind.Ok), false))
         addKey(p, "AIza" + "c".repeat(35))
         assertEquals(listOf("AIza" + "c".repeat(35)), Prefs(c).geminiKeys)
-        assertNull(issue(null, Engines(1, 0), Server(ServerKind.Ok), false))
+        assertNull(issue(null, Engines(1), Server(ServerKind.Ok), false))
     }
 
     @Test fun aPhoneFrom1110WithoutAServerKeepsItsKeys() {

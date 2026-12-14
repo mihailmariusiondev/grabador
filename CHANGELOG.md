@@ -2,9 +2,9 @@
 
 ## Unreleased
 
-- Transcription is Gemini only: the automatic fallback to Cloudflare Whisper (after a day of failures, or when Gemini is out for the day) is gone, so a text never holds Whisper's invented phrases. The Cloudflare engine and key entry stay in the code, not called.
+- Transcription is Gemini only: the automatic fallback to Cloudflare Whisper (after a day of failures, or when Gemini is out for the day) is gone, so a text never holds Whisper's invented phrases. The Cloudflare Workers AI engine, its key entry in Settings and the key dialog, and its daily-budget ledger are deleted; a configuration link from an older version still imports its Gemini keys and ignores its `cf` entries.
 - One model per recording, in the order `gemini-4-hydrogen`, `gemini-3.8-flash`, `gemini-3.6-flash` (the two lite models no longer take new recordings; they still serve re-transcription). Up to an hour the whole recording is one request; longer ones go in 30-minute pieces, one after the other, each told the last lines and speaker names of the piece before. A model that is busy is asked again on later passes; only a model that cannot finish (out for the day, answers failing the checks, six busy passes in a row) hands the whole recording to the next model.
-- Pieces already done are kept per model (`<model>_<start>_<seconds>`), so a later pass resumes on the same model.
+- An answer that stops more than 2 minutes before the end of a piece while the audio after its last stamp is not quiet (AAC frame sizes stand in for loudness) fails that model, and a model ruled out is remembered per recording (`gone_<model>`) so later passes skip it. Pieces already done are kept per model (`<model>_<start>_<seconds>`), so a later pass resumes on the same model.
 
 ## 1.16.0
 

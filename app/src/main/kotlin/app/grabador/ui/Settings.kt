@@ -32,7 +32,7 @@ import java.time.format.DateTimeFormatter
 /** Passwords and keys: the password keyboard (no suggestions, no learning) and no autocorrect, so a secret never reaches the keyboard's dictionary. */
 internal val SECRET_KEYBOARD = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false)
 
-/** One transcription key on screen: [label] is masked, never the key; [provider] is "Gemini" or "Cloudflare". Gemini rows come first, so a row's place is its place in the list the screen got. */
+/** One transcription key on screen: [label] is masked, never the key; [provider] is "Gemini". A row's place is its place in the list the screen got. */
 class KeyRow(val label: String, val provider: String, val status: KeyStatus)
 
 /** [autostart] has no way to be read from the app, so it is shown without a verdict. */
@@ -260,7 +260,6 @@ fun ImportDialog(link: SharedConfig, current: BackupConfig?, recordings: Int, cl
                 else if (c.server != null && current == null) Text(if (recordings > 0) pluralStringResource(R.plurals.cfg_import_copy, recordings, recordings) else stringResource(R.string.cfg_import_copy_new), color = MaterialTheme.colorScheme.error)
                 else if (c.server != null && c.server != current) Text(stringResource(R.string.cfg_import_password))
                 if (c.gemini.isNotEmpty()) Text(stringResource(R.string.cfg_import_gemini, c.gemini.joinToString(", ", transform = ::mask)))
-                if (c.cf.isNotEmpty()) Text(stringResource(R.string.cfg_import_cf, c.cf.joinToString(", ") { mask(it.account) }))
                 Text(stringResource(R.string.cfg_import_note), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         },

@@ -106,14 +106,14 @@ fun parseGemini(body: String): GeminiReply = runCatching {
 
 /**
  * Why [text] cannot be trusted as the transcript of [seconds] of audio, null when it can: it did not finish by itself (STOP), it is empty, its last
- * stamp stops more than a minute before the end of a piece longer than 90 s (the model skipped the rest) or runs a minute past it, or it is stuck in a
+ * stamp stops more than 2 minutes before the end while the audio after it is not [quietAfter] (the model gave up early; a quiet tail is a call that ended) or runs a minute past it, or it is stuck in a
  * loop: a line of more than four words four times in a row, or at least four times and over 30 % of all lines. (Three times is a hold message or a menu said by a real call.)
  */
-fun geminiProblem(text: String, finish: String?, seconds: Double): String? {
+fun geminiProblem(text: String, finish: String?, seconds: Double, quietAfter: (Double) -> Boolean = { true }): String? {
     if (finish != "STOP") return "finishReason $finish"
     if (text.isBlank()) return "empty"
     val last = STAMP.findAll(text).maxOfOrNull { it.seconds() }
-    // an early last stamp is accepted: calls often end in a long quiet tail
+    if (last != null && seconds - last > EARLY_STOP_S && !quietAfter(last.toDouble())) return "stops at $last s of ${seconds.toInt()} s with sound after it"
     if (seconds > 90 && last == null) return "no stamps in ${seconds.toInt()} s"
     if (last != null && last > seconds + 60) return "stamp $last s past the end of ${seconds.toInt()} s"
     val all = text.lines().map { STAMP.replace(it, "").lowercase().filter { ch -> ch.isLetterOrDigit() || ch == ' ' }.trim() }.filter { it.isNotEmpty() }
@@ -121,6 +121,26 @@ fun geminiProblem(text: String, finish: String?, seconds: Double): String? {
     val loop = long.windowed(4).firstOrNull { w -> w.all { it == w[0] } }?.get(0)
         ?: long.groupingBy { it }.eachCount().filterValues { it >= 4 && it * 10 > all.size * 3 }.keys.firstOrNull()
     return loop?.let { "line repeated: ${it.take(40)}" }
+}
+
+/** Uncovered audio after the last stamp that is allowed when it has sound: the stamps come every 30 s, so more than this is the model giving up. */
+private const val EARLY_STOP_S = 120
+
+/**
+ * Whether the ADTS audio [aac] is quiet from second [fromS] on: its frames average under 40 % of the bytes of the whole piece's. shortcut: AAC spends few bytes on silence, so frame sizes
+ * stand in for a decoded loudness; a noisy tail reads as sound (the piece fails over to the next model), upgrade to MediaCodec PCM if that ever rejects a real call.
+ */
+internal fun tailQuiet(aac: ByteArray, fromS: Double): Boolean {
+    val sizes = ArrayList<Int>()
+    var pos = 0
+    while (pos + 7 <= aac.size) {
+        val n = ((aac[pos + 3].toInt() and 3) shl 11) or ((aac[pos + 4].toInt() and 0xFF) shl 3) or ((aac[pos + 5].toInt() and 0xE0) shr 5)
+        if (n < 7) break
+        sizes += n; pos += n
+    }
+    val rate = ADTS_RATES.getOrElse((aac[2].toInt() shr 2) and 0xF) { 16000 }
+    val from = (fromS * rate / 1024).toInt().coerceIn(0, sizes.size)
+    return from >= sizes.size || sizes.drop(from).average() < 0.4 * sizes.average()
 }
 
 /** What one piece got from Gemini. */
@@ -159,7 +179,7 @@ class Gemini(keys: List<String>, private val ledger: Ledger, private val languag
              private val gapMs: (String) -> Long = ::geminiGapMs, private val waitsMs: List<Long> = listOf(30_000, 120_000), private val coolWaitMs: Long = MAX_COOL_WAIT_MS,
              /** Why an attempt did not give a text, for the harness. */ private val onProblem: (String) -> Unit = {}) {
 
-    private val ks = keys.map { CfKey("gemini", it) }
+    private val ks = keys.map { GKey(it) }
     /** HTTP requests sent, for the daily count of re-transcription. */
     val requests = java.util.concurrent.atomic.AtomicInteger()
 
@@ -172,7 +192,7 @@ class Gemini(keys: List<String>, private val ledger: Ledger, private val languag
         var why = "no try"
         var bad = false // the last try got an answer that failed the checks
         if (ks.isEmpty()) return Gem.Out(0)
-        val busy = mutableSetOf<Pair<CfKey, String>>() // (key, model) pairs that answered 5xx in this turn: not asked again before the wait
+        val busy = mutableSetOf<Pair<GKey, String>>() // (key, model) pairs that answered 5xx in this turn: not asked again before the wait
         val fives = mutableMapOf<String, Int>() // 5xx answers per model in this turn
         for (w in listOf(0L) + waitsMs) {
             if (w > 0) Thread.sleep(w + (Math.random() * w / 4).toLong())
@@ -208,7 +228,7 @@ class Gemini(keys: List<String>, private val ledger: Ledger, private val languag
                     code == 200 -> {
                         ledger.markWorked(k)
                         val r = parseGemini(body)
-                        why = geminiProblem(r.text, r.finish, seconds) ?: return Gem.Text(r.text, model).also { diag("$line answer chars=${r.text.length} finish=${r.finish}") }
+                        why = geminiProblem(r.text, r.finish, seconds) { from -> tailQuiet(aac, from) } ?: return Gem.Text(r.text, model).also { diag("$line answer chars=${r.text.length} finish=${r.finish}") }
                         diag("$line answer rejected: ${why.substringBefore(':')} chars=${r.text.length} finish=${r.finish}") // the tail of a "line repeated" reason is words of the call
                         bad = true
                         onProblem(why)
@@ -235,7 +255,7 @@ class Gemini(keys: List<String>, private val ledger: Ledger, private val languag
     /** Why Google said no, for the log: the error's status and message (never the audio or a text), cut short, with runs of digits removed (a 403 names the project number). */
     private fun rejection(body: String) = runCatching { JSONObject(body).getJSONObject("error") }.getOrNull()?.let { AppLog.scrub("${it.optString("status")} ${it.optString("message").take(160)}".trim(), digits = true) } ?: "no error object"
 
-    private fun cool(k: CfKey, model: String, body: String, retryAfter: Double?) {
+    private fun cool(k: GKey, model: String, body: String, retryAfter: Double?) {
         val delay = runCatching { JSONObject(body).getJSONObject("error").getJSONArray("details") }.getOrNull()
             ?.let { d -> (0 until d.length()).firstNotNullOfOrNull { d.getJSONObject(it).optString("retryDelay").removeSuffix("s").toDoubleOrNull() } }
         val now = System.currentTimeMillis()
@@ -247,7 +267,7 @@ class Gemini(keys: List<String>, private val ledger: Ledger, private val languag
     }
 
     /** POST :generateContent with the audio inline (base64 of [b64]); the key goes in `x-goog-api-key`, never in the URL; no redirects, bounded timeouts. */
-    private fun post(k: CfKey, model: String, b64: ByteArray, context: String): Triple<Int, String, Double?> {
+    private fun post(k: GKey, model: String, b64: ByteArray, context: String): Triple<Int, String, Double?> {
         val head = "{\"contents\":[{\"parts\":[{\"inlineData\":{\"mimeType\":\"audio/aac\",\"data\":\"".toByteArray()
         val tail = ("\"}},{\"text\":" + JSONObject.quote(geminiPrompt(languages, context)) + "}]}],\"generationConfig\":{\"temperature\":0,\"maxOutputTokens\":65536}}").toByteArray()
         val conn = (URL("$api/models/$model:generateContent").openConnection() as HttpURLConnection).apply {
@@ -272,7 +292,7 @@ class Gemini(keys: List<String>, private val ledger: Ledger, private val languag
 }
 
 /**
- * Phrases Whisper (Workers AI, earlier Groq) invents on quiet or empty audio, taken from its training subtitles: measured 02/12/2026 on a quiet speakerphone call, both engines
+ * Phrases Whisper (Workers AI, earlier Groq; texts made before they were removed may hold them) invents on quiet or empty audio, taken from its training subtitles: measured 02/12/2026 on a quiet speakerphone call, both engines
  * wrote «Nu uitați să vă abonați la canal», «mulțumesc pentru vizionare», «Subtitrare…», «Субтитры…», «Gracias por ver». Lowercase, no accents; matched on text
  * normalised the same way. One place: add a phrase here when a new one shows up.
  */

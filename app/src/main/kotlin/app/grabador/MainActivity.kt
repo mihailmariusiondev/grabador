@@ -180,7 +180,7 @@ private fun App(link: Uri?, playback: Playback, clearLink: () -> Unit) {
         )
     }
     val backup = remember(tick) { prefs.backup }
-    val keyCount = remember(tick) { prefs.geminiKeys.size + prefs.cfKeys.size }
+    val keyCount = remember(tick) { prefs.geminiKeys.size }
     val server = serverState(backup != null, online, last, items.filter { it.uri != null }.flatMap { listOfNotNull(it.up to it.since, it.textUp?.let { u -> u to it.textSince }) })
     val serverView = backup?.let { ServerView(it.url, verdict(check, server), checking, items.mapNotNull { i -> i.upAt }.maxOrNull()) }
     val showSetup = setupOpen || (needsSetup(perms, keyCount) && !skipped && live == null) // never over a recording: Parar lives on the main screen
@@ -226,11 +226,11 @@ private fun App(link: Uri?, playback: Playback, clearLink: () -> Unit) {
     }
     val ledger = remember { Ledger(ctx.getSharedPreferences("ledger", Context.MODE_PRIVATE)) }
     val keyTick by produceState(0, settings) { var n = 0; while (settings) { delay(5000); value = ++n } } // the ledger changes from workers without a prefs listener: statuses re-read while Settings is open
-    val engines = remember(tick) { Engines(prefs.geminiKeys.size, prefs.cfKeys.size) }
+    val engines = remember(tick) { Engines(prefs.geminiKeys.size) }
     val languages = remember(tick) { prefs.languages }
     val languagesChosen = remember(tick) { prefs.languagesChosen }
     val keys = remember(tick, keyTick) {
-        prefs.geminiKeys.map { KeyRow(mask(it), "Gemini", geminiStatus(ledger, it)) } + prefs.cfKeys.map { KeyRow(mask(it.account), "Cloudflare", cloudflareStatus(ledger, it)) }
+        prefs.geminiKeys.map { KeyRow(mask(it), "Gemini", geminiStatus(ledger, it)) }
     }
     val fromLink = remember(link) { link?.let { ConfigLink.decode(it.encodedFragment) } }
     val incoming = fromLink ?: pasted
@@ -270,7 +270,7 @@ private fun App(link: Uri?, playback: Playback, clearLink: () -> Unit) {
                         }
                     },
                 ),
-                backup = prefs.backup != null, engines = engines,
+                backup = prefs.backup != null,
             )
         } else if (showSetup) SetupScreen(
             SetupState(perms, languages, keys.size, languagesChosen),
@@ -303,12 +303,11 @@ private fun App(link: Uri?, playback: Playback, clearLink: () -> Unit) {
                 addKey = { addKey(prefs, it); tick++; Tx.kick(ctx) },
                 removeKey = { i ->
                     diag("ui key removed ${keys.getOrNull(i)?.let { it.provider + " " + it.label }}")
-                    if (i < prefs.geminiKeys.size) prefs.geminiKeys = prefs.geminiKeys.filterIndexed { j, _ -> j != i }
-                    else prefs.cfKeys = prefs.cfKeys.filterIndexed { j, _ -> j != i - prefs.geminiKeys.size }
+                    prefs.geminiKeys = prefs.geminiKeys.filterIndexed { j, _ -> j != i }
                     tick++
                 },
                 shareConfig = {
-                    val shared = SharedConfig(prefs.backup, prefs.geminiKeys, prefs.cfKeys)
+                    val shared = SharedConfig(prefs.backup, prefs.geminiKeys)
                     diag("ui share configuration $shared")
                     ctx.share("text/plain", text = ctx.getString(R.string.cfg_share_text, ConfigLink.encode(shared)))
                 },
@@ -360,7 +359,7 @@ private fun App(link: Uri?, playback: Playback, clearLink: () -> Unit) {
                 val ok = c.forCurrent(prefs.backup)
                 diag("ui configuration saved $ok")
                 ok.server?.let(::applyServer)
-                prefs.merge(SharedConfig(null, ok.gemini, ok.cf)) // the server went through applyServer, which also starts the sync
+                prefs.merge(SharedConfig(null, ok.gemini)) // the server went through applyServer, which also starts the sync
                 tick++
                 Tx.kick(ctx)
                 scope.launch { host.showSnackbar(ctx.getString(R.string.cfg_saved)) }
@@ -377,12 +376,11 @@ private fun App(link: Uri?, playback: Playback, clearLink: () -> Unit) {
  */
 internal fun blocked(answers: Map<String, Boolean>, before: (String) -> Boolean, rationale: (String) -> Boolean) = answers.any { !it.value && before(it.key) && !rationale(it.key) }
 
-/** Stores a pasted key under its provider, recognised from the format ([classifyKey]); anything else is ignored (the dialog does not let it through). */
+/** Stores a pasted Gemini key ([classifyKey]); anything else is ignored (the dialog does not let it through). */
 internal fun addKey(prefs: Prefs, text: String) {
     when (val k = classifyKey(text)) {
-        is Pasted.Gemini -> { prefs.geminiKeys = (prefs.geminiKeys + k.key).distinct(); diag("ui key added Gemini ${mask(k.key)}") }
-        is Pasted.Cloudflare -> { prefs.cfKeys = (prefs.cfKeys + k.key).distinct(); diag("ui key added Cloudflare ${mask(k.key.account)}") }
-        null -> diag("ui key refused: not a Gemini or Cloudflare key")
+        null -> diag("ui key refused: not a Gemini key")
+        else -> { prefs.geminiKeys = (prefs.geminiKeys + k).distinct(); diag("ui key added Gemini ${mask(k)}") }
     }
 }
 

@@ -92,9 +92,8 @@ class SetupFlowTest {
         assertEquals(Issue.Calls, status(fix = Fix.Mic)) // calls first, whatever else is wrong
         assertEquals(Issue.Calls, status(fix = Fix.Accessibility, e = Engines(0), low = true))
         assertEquals(Issue.LowSpace, status(low = true, e = Engines(0)))
-        assertEquals(Issue.NoKeys, status(e = Engines(0, 0))) // no key: nothing is transcribed, with or without a server
-        assertEquals(Issue.NoKeys, status(e = Engines(0, 0), s = Server(ServerKind.Ok)))
-        assertNull(status(e = Engines(0, 1))) // one Cloudflare account is enough to transcribe
+        assertEquals(Issue.NoKeys, status(e = Engines(0))) // no key: nothing is transcribed, with or without a server
+        assertEquals(Issue.NoKeys, status(e = Engines(0), s = Server(ServerKind.Ok)))
         assertEquals(Issue.Rejected, status(s = Server(ServerKind.Token, 2))) // a configured server is held to account: it must take the copies
         assertEquals(Issue.ServerDown, status(s = Server(ServerKind.Stale, 3)))
         assertEquals(Issue.ServerDown, status(s = Server(ServerKind.Unreachable, 1)))
@@ -109,7 +108,7 @@ class SetupFlowTest {
         assertEquals(Issue.UploadFailed, status(s = serverState(true, true, "ok", listOf(Up.Conflict to now - 1_000), now))) // a text or audio the server refuses as other bytes
         assertEquals(Issue.TxFailed, status(txFailed = true))
         assertEquals(Issue.UploadFailed, status(s = Server(ServerKind.Failed, 1), txFailed = true)) // one line: the upload first
-        assertEquals(Issue.NoKeys, status(e = Engines(0, 0), txFailed = true))
+        assertEquals(Issue.NoKeys, status(e = Engines(0), txFailed = true))
         assertNull(status(s = Server(ServerKind.Pending, 1))) // waiting is not failing
     }
 
@@ -129,13 +128,13 @@ class SetupFlowTest {
 
     // --- the clipboard import runs the same decode and checks as the tapped link ---
 
-    private val shared = SharedConfig(backupConfig("https://new.example.invalid:8443", pw), listOf(g1), listOf(CfKey(acc, tok)))
+    private val shared = SharedConfig(backupConfig("https://new.example.invalid:8443", pw), listOf(g1))
 
     @Test fun aPastedChatMessageHoldingTheLinkIsDecodedLikeTheLink() {
         val link = ConfigLink.encode(shared)
         val msg = c.getString(R.string.cfg_share_text, link) + "\n"
         val got = ConfigLink.fromText(msg)!!
-        assertEquals(shared.server, got.server); assertEquals(shared.gemini, got.gemini); assertEquals(shared.cf, got.cf)
+        assertEquals(shared.server, got.server); assertEquals(shared.gemini, got.gemini)
         assertNotNull(ConfigLink.fromText("  $link  ")) // the bare link, with spaces around it
         assertNotNull(ConfigLink.fromText("hola\n$link\ngracias")) // words on both sides
         assertEquals(ConfigLink.decode(link)!!.server, ConfigLink.fromText(link)!!.server)
@@ -159,7 +158,7 @@ class SetupFlowTest {
     // --- what the screens say ---
 
     private val server = ServerView("https://receiver.example.invalid", ServerResult.Ok)
-    private val keys = listOf(KeyRow("AIza…x3Fq", "Gemini", KeyStatus.Works), KeyRow("0123…cdef", "Cloudflare", KeyStatus.Cooling(1_800_000_000_000)))
+    private val keys = listOf(KeyRow("AIza…x3Fq", "Gemini", KeyStatus.Works), KeyRow("AIza…9kLm", "Gemini", KeyStatus.Cooling(1_800_000_000_000)))
     private fun settings(perms: Perms = all, server: ServerView? = null, keys: List<KeyRow> = emptyList(), languages: List<String> = listOf("es", "ro")) =
         SettingsState(perms, true, "hidden", languages, server, keys)
 
@@ -193,7 +192,7 @@ class SetupFlowTest {
         show(settings(keys = keys))
         assertEquals(1, rule.count("Sincronizar con un servidor")); assertEquals(0, rule.count("Solo en este móvil")); assertEquals(0, rule.count("En un servidor")); assertEquals(0, rule.count("Conectado", sub = true))
         assertEquals(1, rule.count("AIza…x3Fq · Gemini")); assertEquals(1, rule.count("funciona"))
-        assertEquals(1, rule.count("0123…cdef · Cloudflare")); assertEquals(1, rule.count("vuelve a las", sub = true)) // from the time the limit comes back
+        assertEquals(1, rule.count("AIza…9kLm · Gemini")); assertEquals(1, rule.count("vuelve a las", sub = true)) // from the time the limit comes back
         assertEquals(1, rule.count("Añadir clave")); assertEquals(1, rule.count("aistudio.google.com/apikey", sub = true)) // and where to get one
     }
 
@@ -313,7 +312,7 @@ class SetupFlowTest {
     @Test fun theStatusLineAsksForTheLanguagesLastAndOnlyUntilTheyAreChosen() {
         assertEquals(Issue.Languages, issue(null, Engines(1), ok, false, languagesChosen = false))
         assertNull(issue(null, Engines(1), ok, false, languagesChosen = true))
-        assertEquals(Issue.NoKeys, issue(null, Engines(0, 0), ok, false, languagesChosen = false)) // a real problem comes first
+        assertEquals(Issue.NoKeys, issue(null, Engines(0), ok, false, languagesChosen = false)) // a real problem comes first
         assertEquals(Issue.Calls, issue(Fix.Mic, Engines(1), ok, false, languagesChosen = false))
     }
 

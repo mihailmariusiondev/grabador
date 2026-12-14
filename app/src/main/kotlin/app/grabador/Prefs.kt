@@ -51,9 +51,6 @@ class Prefs(private val c: Context) {
     private companion object { val BACKUP_LOCK = Any() }
 
     /** The person's own transcription keys, typed in the app or taken from a configuration link; the phone always transcribes with them. Never in the APK or the repo. */
-    var cfKeys: List<CfKey>
-        get() = parseCf(sp.getString("mcf", ""))
-        set(v) = sp.edit().putString("mcf", cfLines(v)).apply()
     /** Stored one per line. */
     var geminiKeys: List<String>
         get() = lines(sp.getString("mgemini", ""))
@@ -69,11 +66,8 @@ class Prefs(private val c: Context) {
         val c = link.forCurrent(backup) // a server of another origin is refused here too, whoever calls
         c.server?.let(::configureBackup)
         geminiKeys = (geminiKeys + c.gemini).distinct()
-        cfKeys = (cfKeys + c.cf).distinct()
     }
     private fun lines(s: String?) = s.orEmpty().lines().map { it.trim() }.filter { it.isNotEmpty() }
-    private fun parseCf(s: String?) = s.orEmpty().lines().mapNotNull { l -> l.split(' ').takeIf { it.size == 2 }?.let { CfKey(it[0], it[1]) } }
-    private fun cfLines(v: List<CfKey>) = v.joinToString("\n") { "${it.account} ${it.token}" }
     /**
      * Two phones of one model get two folders on the server. 6 hex of sha256(ANDROID_ID): Android makes that value per app-signing key, user and
      * device, so it survives an uninstall and the reinstalled phone finds its own server folder again (a factory reset changes it).

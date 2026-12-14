@@ -27,7 +27,7 @@ fun ConfirmDialog(title: Int, body: Int, confirm: Int, close: () -> Unit, danger
     dismissButton = { TextButton(close) { Text(stringResource(R.string.cancel)) } },
 )
 
-/** "Añadir clave": one field, the provider is recognised from what is pasted (Gemini `AIza…`, Cloudflare `<account>:<key>`); the hint says where to get one. */
+/** "Añadir clave": one field, a Gemini key (`AIza…` or `AQ.…`); the hint says where to get one. */
 @Composable
 fun KeyDialog(close: () -> Unit, save: (String) -> Unit) {
     var value by remember { mutableStateOf("") }

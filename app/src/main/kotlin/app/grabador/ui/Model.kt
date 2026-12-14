@@ -33,15 +33,7 @@ fun txState(state: String?, running: Boolean): TxState = when {
 }
 
 /** The phone transcribes, with the keys held per engine (the help texts name the engine that failed, the status line counts them). */
-class Engines(val gemini: Int = 0, val cf: Int = 0)
-
-/** The engine a text that is still pending is waiting on: Gemini goes first, Cloudflare answers when Gemini cannot; only Cloudflare errors reach [TxState.Failed]. */
-fun engineName(tx: TxState, e: Engines) = when {
-    tx == TxState.Failed -> if (e.cf > 0) "Cloudflare" else "Gemini"
-    tx == TxState.Quota && e.gemini > 0 && e.cf > 0 -> "Gemini y Cloudflare"
-    tx == TxState.Quota -> if (e.cf > 0) "Cloudflare" else "Gemini"
-    else -> if (e.gemini > 0) "Gemini" else "Cloudflare"
-}
+class Engines(val gemini: Int = 0)
 
 /**
  * [kind] is the word used in the file name (entrante | saliente | llamada | manual), null for a name the app did not write.
@@ -230,7 +222,7 @@ enum class Issue { Calls, LowSpace, NoKeys, Rejected, ServerDown, UploadFailed, 
 fun issue(fix: Fix?, e: Engines, s: Server, lowSpace: Boolean, languagesChosen: Boolean = true, txFailed: Boolean = false): Issue? = when {
     fix != null -> Issue.Calls
     lowSpace -> Issue.LowSpace
-    e.gemini + e.cf == 0 -> Issue.NoKeys
+    e.gemini == 0 -> Issue.NoKeys
     s.kind == ServerKind.Token -> Issue.Rejected
     s.red -> Issue.ServerDown
     s.kind == ServerKind.Failed -> Issue.UploadFailed
