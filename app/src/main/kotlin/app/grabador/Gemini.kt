@@ -131,6 +131,7 @@ private const val EARLY_STOP_S = 120
  * stand in for a decoded loudness; a noisy tail reads as sound (the piece fails over to the next model), upgrade to MediaCodec PCM if that ever rejects a real call.
  */
 internal fun tailQuiet(aac: ByteArray, fromS: Double): Boolean {
+    if (aac.size < 7) return true // not even one ADTS header: nothing to hear
     val sizes = ArrayList<Int>()
     var pos = 0
     while (pos + 7 <= aac.size) {

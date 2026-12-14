@@ -288,7 +288,7 @@ class GeminiTest {
         repeat(MODEL_BUSY_PASSES - 1) { assertEquals(TxFail.BUSY, failure { recording(w, 9, 58, store, "m-top") }!!.kind) } // each pass waits and gives up: retried later on the same model
         assertEquals(TxFail.MODEL, failure { recording(w, 9, 58, store, "m-top") }!!.kind) // the sixth: this model cannot finish
         seen.clear()
-        assertEquals("1", store["gone_m-top"]) // the store remembers it
+        assertTrue(System.currentTimeMillis() - store["gone_m-top"]!!.toLong() < 60_000) // the store remembers it, with the time
         assertEquals(full, Tx.overModels(chain) { m -> recording(w, 9, 58, store, m) }) // the next pass skips m-top without a request: the whole recording goes to m-mid
         assertEquals(listOf("m-mid"), seen.map(modelOf))
     }
@@ -299,7 +299,7 @@ class GeminiTest {
         val w = whisper(api, gem(api, ledger(), models = chain))
         val e = failure { recording(w, 3, 20, store, "m-top") }!!
         assertEquals(TxFail.MODEL, e.kind); assertTrue(e.bad)
-        assertEquals("1", store["gone_m-top"]) // a bad answer is not retried on a later pass
+        assertTrue(store["gone_m-top"]!!.toLong() > 0) // a bad answer is not retried on a later pass
         seen.clear()
         assertEquals(TxFail.MODEL, failure { recording(w, 3, 20, store, "m-top") }!!.kind)
         assertEquals(0, seen.size) // and not asked again for this recording
@@ -310,6 +310,37 @@ class GeminiTest {
         assertEquals("stops at 90 s of 600 s with sound after it", geminiProblem(lines(0, 90), "STOP", 600.0) { false })
         assertNull(geminiProblem(lines(0, 90), "STOP", 600.0) { true }) // a quiet end of a call
         assertNull(geminiProblem(lines(0, 480), "STOP", 600.0) { false }) // 2 minutes uncovered at most
+    }
+
+    @Test fun aRuledOutModelIsAskedAgainAfterADayAndWithoutAnyAudioTheTailIsQuiet() {
+        assertTrue(tailQuiet(ByteArray(0), 1.0)); assertTrue(tailQuiet(ByteArray(2), 0.0)); assertTrue(tailQuiet(ByteArray(6) { 0xFF.toByte() }, 0.0)) // too short for a header: no crash
+        val api = fake { reply(full) }
+        val store = MemPieces()
+        val w = whisper(api, gem(api, ledger()))
+        store["gone_$M"] = (System.currentTimeMillis() - GONE_MS + 60_000).toString() // ruled out 23 h 59 min ago
+        assertEquals(TxFail.MODEL, failure { recording(w, 9, 58, store) }!!.kind); assertEquals(0, seen.size)
+        store["gone_$M"] = (System.currentTimeMillis() - GONE_MS - 1_000).toString() // a day and a second ago: the marker is spent
+        assertEquals(full, recording(w, 9, 58, store)); assertEquals(1, seen.size)
+        assertEquals("0", store["gone_$M"]) // and cleared
+    }
+
+    @Test fun aRecordingWithNoUsableModelIsSkippedAndTheRestOfThePassGoesOn() {
+        val api = fake { reply(full) }
+        val g = gem(api, ledger(), models = chain)
+        val w = whisper(api, g)
+        fun rec(key: String) = Library.Rec(android.net.Uri.parse("content://x/$key"), "2026-12-05_10-00-00_manual_$key", 0, 598_000)
+        val dead = rec("aaaaaaaaaaaa"); val fine = rec("bbbbbbbbbbbb")
+        val now = System.currentTimeMillis().toString()
+        val store = MemPieces(); chain.forEach { store["gone_$it"] = now } // every model ruled out for the first recording
+        val states = TxStates(c)
+        val failed = Tx.transcribePending(c, listOf(dead, fine), states) { r ->
+            (if (r === dead) Tx.overModels(chain) { m -> recording(w, 9, 58, store, m) } else Tx.overModels(chain) { m -> recording(w, 9, 58, MemPieces(), m) }) to TxInfo(w.used.toList(), null, 0)
+        }
+        assertEquals(TxFail.BUSY, failed!!.kind); assertTrue(failed.bad) // reported, so a later pass is queued
+        assertEquals(full, Tx.text(c, fine.name)) // the second recording was done in the same pass
+        assertNull(Tx.text(c, dead.name))
+        assertEquals(TxFail.BUSY, states[dead.key])
+        assertEquals(listOf("m-top"), seen.map(modelOf)) // and the dead one asked nobody
     }
 
     @Test fun aTailOfSmallAacFramesIsQuiet() {

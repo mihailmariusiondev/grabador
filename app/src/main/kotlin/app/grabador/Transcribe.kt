@@ -118,6 +118,8 @@ class FilePieces(private val dir: File) : PieceStore {
 
 /** Passes in a row that ended with a model busy (503, network) before the model counts as unable to finish: WorkManager's backoff makes six of them about an hour. */
 const val MODEL_BUSY_PASSES = 6
+/** How long a model that could not finish a recording stays ruled out for it: Gemini's bad hours pass, and the recording must not wait for good. */
+const val GONE_MS = 24L * 3600 * 1000
 /** Lines of the piece before that the next piece of a long recording is told, and the most speaker names. */
 private const val CONTEXT_LINES = 8
 private val SPEAKER = Regex("(?m)^\\s*([\\p{L}][\\p{L}\\p{N} .'-]{0,30}):")
@@ -138,7 +140,7 @@ class Transcriber(private val gemini: Gemini? = null) {
      * A whole recording on [model] alone (default: the first of Gemini's), in order: one request up to [wholeUs], else pieces of [maxUs], each told how the one before ended.
      * A piece already in [store] is not asked again. A piece Gemini cannot give is never sent anywhere else:
      * the pass ends with [TxFail.BUSY] (retried later on the same model, the pieces done are kept), or with [TxFail.MODEL] when this model cannot finish: out for the day,
-     * answers that fail the checks, or busy for [MODEL_BUSY_PASSES] passes in a row (then the store remembers it as `gone_<model>`: later passes skip that model); [Tx.overModels] then restarts the WHOLE recording on the next model, so one text never mixes models.
+     * answers that fail the checks, or busy for [MODEL_BUSY_PASSES] passes in a row (then the store remembers it as `gone_<model>` for [GONE_MS]: later passes skip that model); [Tx.overModels] then restarts the WHOLE recording on the next model, so one text never mixes models.
      * Without a Gemini key it is [TxFail.KEY]. An empty piece is Gemini's answer, unless the old text had words ([keepOld]) and the piece is over 90 s: that is a failed answer ([TxFail.bad]), the old text stays.
      * A [silent] recording is not sent anywhere: its text is empty. shortcut: only a whole recording is judged (its peak, see [soundless]); a silent stretch inside a long call goes to Gemini and only the prompt guards it.
      */
@@ -151,7 +153,9 @@ class Transcriber(private val gemini: Gemini? = null) {
         val g = gemini ?: throw TxFail(TxFail.KEY, "no Gemini key")
         val m = model ?: g.models.first()
         val busyKey = "busy_$m"
-        if (store["gone_$m"] != null) throw TxFail(TxFail.MODEL, "Gemini $m was ruled out for this recording") // a pass ago it said it cannot finish: no request goes to it again
+        val goneAt = store["gone_$m"]?.toLongOrNull() ?: 0L
+        if (System.currentTimeMillis() - goneAt < GONE_MS) throw TxFail(TxFail.MODEL, "Gemini $m was ruled out for this recording", bad = true) // it said it cannot finish: no request goes to it until the marker expires
+        if (goneAt > 0) { store["gone_$m"] = "0"; store[busyKey] = "0" } // expired: a clean try
         val parts = ArrayList<String>()
         var before = ""
         for (p in framePieces(frames, rate, maxUs, wholeUs)) {
@@ -171,7 +175,7 @@ class Transcriber(private val gemini: Gemini? = null) {
                         store[busyKey] = n.toString()
                         val gone = r.bad || n >= MODEL_BUSY_PASSES
                         say("gemini later (${r.why.substringBefore(':')}), ${if (gone) "next model" else "retry later"}")
-                        if (gone) store["gone_$m"] = "1"
+                        if (gone) store["gone_$m"] = System.currentTimeMillis().toString()
                         throw TxFail(if (gone) TxFail.MODEL else TxFail.BUSY, "Gemini $m: ${r.why}", bad = r.bad)
                     }
                 }
@@ -268,12 +272,34 @@ object Tx {
         val whisper = Transcriber(gemini)
         val models = gemini?.models ?: GEMINI_MODELS
         diag("tx pass: recordings=${recs.size} withText=${recs.count { file(c, it.name).isFile }} geminiKeys=${keys.size}")
+        val failed = transcribePending(c, recs, states) { r ->
+            overModels(models) { m -> Library.frames(c, r.uri) { rate, ch, obj, frames -> whisper.transcribeRecording(frames, rate, ch, obj, FilePieces(pieces(c, r.key)), m, silent = soundless(c, r)) } } to info(whisper)
+        }
+        if (failed != null && !noModelLeft(failed)) return failed // Gemini itself is down or out: the same answer would come for the next recording
+        if (lite == null) return failed
+        val redoTx = Transcriber(lite)
+        return redoAll(c, recs, states, ledger, stopped, { lite.requests.get() }) { r ->
+            val keepOld = text(c, r.name).orEmpty().isNotBlank()
+            val text = overModels(GEMINI_LITE) { m -> Library.frames(c, r.uri) { rate, ch, obj, frames -> redoTx.transcribeRecording(frames, rate, ch, obj, FilePieces(pieces(c, r.key)), m, keepOld = keepOld, silent = soundless(c, r)) } }
+            text to info(redoTx)
+        } ?: failed // a recording left without a usable model still asks for a later pass
+    }
+
+    /** Every model of one recording was ruled out (bad answers, or busy for too long): this recording waits, the others in the pass go on. */
+    private fun noModelLeft(e: TxFail) = e.kind == TxFail.BUSY && e.bad
+
+    /**
+     * Every published recording without a text, newest first, one at a time: [work] gives its text and who made it. Returns the failure that stopped the pass, or the first
+     * [noModelLeft] one (the pass went on without that recording), null when all went through. Separate from [runAll] so the loop is testable without MediaStore.
+     */
+    internal fun transcribePending(c: Context, recs: List<Library.Rec>, states: TxStates, work: (Library.Rec) -> Pair<String, TxInfo>): TxFail? {
+        var skipped: TxFail? = null
         for (r in recs) {
             if (file(c, r.name).isFile || r.key in Library.busy) continue
             running = r.key
             try {
-                val text = overModels(models) { m -> Library.frames(c, r.uri) { rate, ch, obj, frames -> whisper.transcribeRecording(frames, rate, ch, obj, FilePieces(pieces(c, r.key)), m, silent = soundless(c, r)) } }
-                TxInfos(c)[r.key] = info(whisper)
+                val (text, info) = work(r)
+                TxInfos(c)[r.key] = info
                 save(c, r.name, text)
                 diag("tx ${tag(r.key)} text saved (transcribed)")
                 pieces(c, r.key).deleteRecursively()
@@ -281,7 +307,8 @@ object Tx {
             } catch (e: TxFail) {
                 diag("tx ${tag(r.key)} failed ${e.kind}: ${e.loggable}")
                 states[r.key] = e.kind
-                if (e.kind != TxFail.ERROR) return e // the same answer would come for the next one
+                if (noModelLeft(e)) { skipped = skipped ?: e; continue }
+                if (e.kind != TxFail.ERROR) return e
             } catch (e: Exception) {
                 diag("tx ${tag(r.key)} error", e)
                 states[r.key] = TxFail.ERROR // unreadable file: kept, shown, retried on the next pass
@@ -290,13 +317,7 @@ object Tx {
                 GrabadorService.bump()
             }
         }
-        if (lite == null) return null
-        val redoTx = Transcriber(lite)
-        return redoAll(c, recs, states, ledger, stopped, { lite.requests.get() }) { r ->
-            val keepOld = text(c, r.name).orEmpty().isNotBlank()
-            val text = overModels(GEMINI_LITE) { m -> Library.frames(c, r.uri) { rate, ch, obj, frames -> redoTx.transcribeRecording(frames, rate, ch, obj, FilePieces(pieces(c, r.key)), m, keepOld = keepOld, silent = soundless(c, r)) } }
-            text to info(redoTx)
-        }
+        return skipped
     }
 
     /** The automatic and by-hand re-transcription: [work] gives the new text and who made it, [requests] counts the Gemini requests sent so far. Separate from [runAll] so the loop is testable without MediaStore. */
