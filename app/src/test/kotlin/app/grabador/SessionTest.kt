@@ -118,6 +118,43 @@ class SessionTest {
         assertEquals(Act.Start("id1", "manual", null, false), b.userStart())
     }
 
+    @Test fun voipCallRecordsFromModeStartToModeEnd() {
+        val b = brain()
+        assertEquals(Act.Start("id0", "voip", null, true), b.onVoip(true, true))
+        assertEquals(Act.None, b.onCall(IDLE, true)) // a telephony state never ends a VoIP recording
+        assertEquals(Act.None, b.onCall(OFFHOOK, true)) // and a cellular call opens no second recorder
+        assertEquals(Act.Stop("id0"), b.onVoip(false, true))
+        assertEquals(Act.None, b.closed("id0"))
+        assertEquals(Act.None, b.onVoip(false, true)) // nothing to end
+    }
+
+    @Test fun voipOffOrManualIsLeftAlone() {
+        val b = brain()
+        assertEquals(Act.None, b.onVoip(true, false)) // automatic recording off
+        assertEquals(Act.Start("id0", "manual", null, false), b.userStart())
+        assertEquals(Act.None, b.onVoip(true, true)) // one at a time
+        assertEquals(Act.None, b.onVoip(false, true)) // the end of the VoIP call does not stop a manual recording
+        assertEquals("id0", b.id)
+    }
+
+    @Test fun cellularCallAfterVoipStartsOnceTheMicIsFree() {
+        val b = brain()
+        b.onVoip(true, true)
+        b.onCall(RINGING, true)
+        assertEquals(Act.Stop("id0"), b.onVoip(false, true)) // the cellular call takes the audio mode away
+        assertEquals(Act.None, b.onCall(OFFHOOK, true)) // mic still held by id0
+        assertEquals(Act.Start("id1", "entrante", null, true), b.closed("id0"))
+        assertEquals(Act.Stop("id1"), b.onCall(IDLE, true)) // the cellular recording ends the cellular way
+    }
+
+    @Test fun voipAppNames() {
+        assertEquals("WhatsApp", voipApp("com.whatsapp"))
+        assertEquals("Messenger", voipApp("com.facebook.orca"))
+        assertNull(voipApp("com.example.unknown"))
+        assertNull(voipApp(null))
+        assertEquals("2026-12-15_10-00-00_WhatsApp_voip_0a1b2c3d4e5f", fileName(java.time.LocalDateTime.of(2026, 12, 15, 10, 0, 0).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli(), "voip", "WhatsApp", "0a1b2c3d4e5f"))
+    }
+
     @Test fun recorderDeathStopsOnlyItsOwnSession() {
         val b = brain()
         b.userStart()

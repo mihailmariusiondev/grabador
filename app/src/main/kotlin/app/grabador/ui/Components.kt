@@ -52,7 +52,7 @@ fun EmptyState(icon: ImageVector, title: String, subtitle: String, modifier: Mod
 @Composable
 fun KindBadge(kind: String?, failed: Boolean = false, label: Boolean = true, size: Dp = 44.dp) {
     val cs = MaterialTheme.colorScheme
-    val icon = when { failed -> Icons.Rounded.ErrorOutline; kind == "entrante" -> Icons.Rounded.CallReceived; kind == "saliente" -> Icons.Rounded.CallMade; kind == "llamada" -> Icons.Rounded.Call; else -> Icons.Rounded.Mic }
+    val icon = when { failed -> Icons.Rounded.ErrorOutline; kind == "entrante" -> Icons.Rounded.CallReceived; kind == "saliente" -> Icons.Rounded.CallMade; kind == "llamada" || kind == "voip" -> Icons.Rounded.Call; else -> Icons.Rounded.Mic }
     val desc = if (label) stringResource(if (failed) R.string.rec_not_recorded else kindRes(kind)) else null
     Box(Modifier.size(size).clip(CircleShape).background(if (failed) cs.errorContainer else cs.primaryContainer), contentAlignment = Alignment.Center) {
         Icon(icon, desc, Modifier.size(size / 2), if (failed) cs.onErrorContainer else cs.onPrimaryContainer)

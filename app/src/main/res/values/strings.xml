@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Grabador</string>
-    <string name="accessibility_description">Detecta las llamadas para grabarlas y muestra la burbuja de grabación si la activas. No lee ni envía el contenido de la pantalla.</string>
+    <string name="accessibility_description">Detecta las llamadas, también las de WhatsApp y otras apps, para grabarlas y muestra la burbuja de grabación si la activas. No lee ni envía el contenido de la pantalla ni de las notificaciones.</string>
 
     <!-- notification and service messages -->
     <string name="recording">Grabando</string>
@@ -50,6 +50,7 @@
     <string name="kind_out">Saliente</string>
     <string name="kind_manual">Manual</string>
     <string name="kind_call">Llamada</string>
+    <string name="kind_voip">Llamada por internet</string>
     <string name="rec_not_recorded">No se pudo grabar</string>
     <string name="silent_all">Grabación en silencio: Android no dio audio</string>
     <string name="silent_part">Parte en silencio: Android cortó el audio un rato</string>

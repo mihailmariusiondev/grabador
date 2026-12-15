@@ -24,7 +24,7 @@ private val ID_AT_END = Regex("""_((?=[0-9]*[a-f])[0-9a-f]{12})$""")
 /** The recording id at the end of a name written by 0.6+, null for older names. */
 fun idOf(name: String): String? = ID_AT_END.find(name)?.groupValues?.get(1)
 
-/** `date_time_manual_id` or `date_time_<number|desconocido>_<kind>_id` (kind: entrante | saliente | llamada). */
+/** `date_time_manual_id` or `date_time_<number|desconocido>_<kind>_id` (kind: entrante | saliente | llamada | voip; for voip the number slot holds the app name). */
 fun fileName(startWall: Long, kind: String, number: String?, id: String): String {
     val stamp = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.US).format(Date(startWall))
     return if (kind == "manual") "${stamp}_manual_$id" else "${stamp}_${number ?: "desconocido"}_${kind}_$id"
@@ -58,6 +58,9 @@ class Brain(private val makeId: () -> String = ::newId) {
     var ambiguous = false
         private set
 
+    /** The current recording was opened by [onVoip]: only the end of the VoIP call ends it, never a telephony state. */
+    private var voip = false
+
     /** Number from the deprecated listener, kept only for the ringing episode it belongs to. */
     fun onNumber(state: Int, number: String?) {
         if (state == CALL_STATE_RINGING) ringNumber = number else if (state == CALL_STATE_IDLE) ringNumber = null
@@ -82,10 +85,20 @@ class Brain(private val makeId: () -> String = ::newId) {
             }
             CALL_STATE_IDLE -> {
                 hadOffhook = false; ringNumber = null; pendingCall = null
-                if (auto) return stop(id)
+                if (auto && !voip) return stop(id)
             }
         }
         return Act.None
+    }
+
+    /**
+     * A VoIP call (WhatsApp, Messenger...) never changes the telephony state; Android only sets the audio mode to MODE_IN_COMMUNICATION while it lasts.
+     * [active] = that mode is on (already settled: the service ignores a mode that flickers back within a few seconds).
+     */
+    fun onVoip(active: Boolean, autoOn: Boolean): Act = when {
+        active -> if (autoOn) start(Act.Start(makeId(), "voip", null, true)) else Act.None
+        voip -> stop(id)
+        else -> Act.None
     }
 
     fun userStart(): Act = start(Act.Start(makeId(), "manual", null, false))
@@ -101,7 +114,7 @@ class Brain(private val makeId: () -> String = ::newId) {
     /** The writer has closed and the microphone is released: the next recording may start. */
     fun closed(expected: String): Act {
         if (expected != id) return Act.None
-        id = null; auto = false; stopping = false; ambiguous = false
+        id = null; auto = false; stopping = false; ambiguous = false; voip = false
         val next = pendingCall.also { pendingCall = null }
         return if (next != null && call == CALL_STATE_OFFHOOK) start(next) else Act.None
     }
@@ -111,7 +124,7 @@ class Brain(private val makeId: () -> String = ::newId) {
             if (stopping && a.auto) pendingCall = a
             return Act.None
         }
-        id = a.id; auto = a.auto; ambiguous = a.kind == "llamada"
+        id = a.id; auto = a.auto; voip = a.kind == "voip"; ambiguous = a.kind == "llamada"
         return a
     }
 
@@ -123,6 +136,16 @@ class Brain(private val makeId: () -> String = ::newId) {
 
     private fun taint() { if (id != null && auto) ambiguous = true }
 }
+
+private val VOIP_APPS = mapOf(
+    "com.whatsapp" to "WhatsApp", "com.whatsapp.w4b" to "WhatsApp", "com.facebook.orca" to "Messenger", "com.facebook.mlite" to "Messenger",
+    "org.telegram.messenger" to "Telegram", "org.telegram.messenger.web" to "Telegram", "org.thoughtcrime.securesms" to "Signal", "com.skype.raider" to "Skype",
+    "com.google.android.apps.tachyon" to "Meet", "com.instagram.android" to "Instagram", "com.discord" to "Discord", "us.zoom.videomeetings" to "Zoom",
+    "com.microsoft.teams" to "Teams", "com.viber.voip" to "Viber",
+)
+
+/** The name a VoIP app goes by in a file name and the list, null for a package this list does not know (the recording is then just "Llamada por internet"). */
+fun voipApp(pkg: String?): String? = VOIP_APPS[pkg]
 
 /** One call-log row: [date] epoch ms of the call start, [type] CallLog.Calls.*_TYPE. */
 class CallRow(val date: Long, val type: Int, val number: String?)

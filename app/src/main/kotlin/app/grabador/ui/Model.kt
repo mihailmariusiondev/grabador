@@ -74,7 +74,7 @@ data class Item(
 )
 
 /** Label of a recording kind (also the description of its icon); a name the app did not write has kind null. */
-fun kindRes(kind: String?) = when (kind) { "entrante" -> R.string.kind_in; "saliente" -> R.string.kind_out; "llamada" -> R.string.kind_call; "manual" -> R.string.kind_manual; else -> R.string.unknown_rec }
+fun kindRes(kind: String?) = when (kind) { "entrante" -> R.string.kind_in; "saliente" -> R.string.kind_out; "llamada" -> R.string.kind_call; "voip" -> R.string.kind_voip; "manual" -> R.string.kind_manual; else -> R.string.unknown_rec }
 
 /** First words of a transcript for the list row: no stamps or non-speech tags, whitespace folded, at most 200 characters; null when there is nothing to show. */
 fun previewOf(text: String) = spoken(text).replace(Regex("\\s+"), " ").trim().takeIf { it.isNotEmpty() }?.take(200)
@@ -151,7 +151,7 @@ fun pendingLines(items: List<Item>): List<String> = items.filter { it.uri != nul
 val Server.red get() = kind == ServerKind.Stale || kind == ServerKind.Unreachable || kind == ServerKind.Token
 
 private const val DATE = """(\d{4})-(\d\d)-(\d\d)_(\d\d)-(\d\d)-(\d\d)_"""
-private val NEW = Regex(DATE + """(?:([^_]+)_)?(entrante|saliente|manual|llamada)(?:_((?=[0-9]*[a-f])[0-9a-f]{12}))?""") // date_time[_number]_kind[_id]
+private val NEW = Regex(DATE + """(?:([^_]+)_)?(entrante|saliente|manual|llamada|voip)(?:_((?=[0-9]*[a-f])[0-9a-f]{12}))?""") // date_time[_number]_kind[_id]
 private val OLD = Regex(DATE + """(entrante|saliente|manual)(?:_([^_]+))?""") // 0.3.x: date_time_kind[_number]
 
 class Parsed(val at: LocalDateTime, val kind: String?, val number: String?)

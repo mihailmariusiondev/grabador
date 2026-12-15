@@ -46,6 +46,10 @@ class ModelTest {
         val v6 = parseName("2026-12-01_14-32-05_+34612345678_entrante_0a1b2c3d4e5f", 0)
         assertEquals("entrante", v6.kind); assertEquals("+34612345678", v6.number)
         assertEquals("manual", parseName("2026-12-01_09-40-00_manual_0a1b2c3d4e5f", 0).kind)
+        val voip = parseName("2026-12-01_09-40-00_WhatsApp_voip_0a1b2c3d4e5f", 0)
+        assertEquals("voip", voip.kind); assertEquals("WhatsApp", voip.number)
+        assertNull(parseName("2026-12-01_09-40-00_desconocido_voip_0a1b2c3d4e5f", 0).number) // an app this version does not know
+        assertEquals(R.string.kind_voip, kindRes("voip"))
         val amb = parseName("2026-12-01_09-40-00_desconocido_llamada_0a1b2c3d4e5f", 0)
         assertEquals("llamada", amb.kind); assertNull(amb.number)
         assertEquals("346123456789", parseName("2026-11-30_10-00-00_saliente_346123456789", 0).number) // 0.3.x, 12 digits: not an id

@@ -49,7 +49,7 @@ fun DetailScreen(r: Item, text: String?, place: String?, player: PlayerUi, a: De
     val title = when {
         r.kind == "manual" -> stringResource(R.string.kind_manual)
         r.kind == null -> stringResource(R.string.unknown_rec)
-        else -> r.who ?: r.number?.let(::formatNumber) ?: stringResource(R.string.number_hidden)
+        else -> r.who ?: r.number?.let(::formatNumber) ?: stringResource(if (r.kind == "voip") R.string.kind_voip else R.string.number_hidden)
     }
     var asking by rememberSaveable { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().background(cs.background).systemBarsPadding()) {

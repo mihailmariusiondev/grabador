@@ -45,6 +45,8 @@ class GrabadorService : AccessibilityService() {
         private const val PILL_W_DP = 120
         private const val LONG_PRESS_MS = 600L
         private const val QUIET_FALLBACK_MS = 8_000L
+        private const val VOIP_END_GRACE_MS = 4_000L // a VoIP app may drop the audio mode for a moment inside one call
+        private const val VOIP_APP_WINDOW_MS = 120_000L // a call notification this long before the recording (ringing) still names its app
         const val EXTRA_ID = "id"
         private val BLUETOOTH = setOf(AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_HEARING_AID)
         private val mainHandler = Handler(Looper.getMainLooper())
@@ -69,6 +71,16 @@ class GrabadorService : AccessibilityService() {
     private var forceBubble = false // set when Android refused the mic foreground start: a visible window may allow it
     private var fellBack = false // the headset microphone gave only silence: this recording stays on the phone's own
     private var earpieceMs = 0L // time the current call recording spent with the call on the earpiece
+    private var modeListening = false
+    @Volatile private var callApp: Pair<String, Long>? = null // package and wall time of the last call-category notification outside a telephony call
+
+    // API 31+ (the app's minimum): no permission, no polling.
+    private val modeListener = AudioManager.OnModeChangedListener { mode ->
+        diag("audio mode ${modeName(mode)} auto=${prefs.auto}")
+        handler.removeCallbacks(voipEnded)
+        if (mode == AudioManager.MODE_IN_COMMUNICATION) act(brain.onVoip(true, prefs.auto)) else handler.postDelayed(voipEnded, VOIP_END_GRACE_MS)
+    }
+    private val voipEnded = Runnable { act(brain.onVoip(false, prefs.auto)) }
 
     private val callback = object : TelephonyCallback(), TelephonyCallback.CallStateListener {
         override fun onCallStateChanged(state: Int) {
@@ -96,6 +108,7 @@ class GrabadorService : AccessibilityService() {
             // MIN: no sound, no heads-up, no status-bar icon; Android still requires the notification for a mic foreground service.
             createNotificationChannel(NotificationChannel(CHANNEL, getString(R.string.app_name), NotificationManager.IMPORTANCE_MIN).apply { setShowBadge(false) })
         }
+        listenForVoip()
         recover()
         handler.postDelayed(::recover, 60_000) // a raw file a dying process left a moment ago, or one a full disk could not save
         refresh()
@@ -109,7 +122,23 @@ class GrabadorService : AccessibilityService() {
         Tx.now(this)
     }.start()
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+    private fun listenForVoip() {
+        if (modeListening) return
+        val am = getSystemService(AudioManager::class.java)
+        am.addOnModeChangedListener(mainExecutor, modeListener)
+        modeListening = true
+        diag("audio-mode listener registered, mode ${modeName(am.mode)}")
+        if (am.mode == AudioManager.MODE_IN_COMMUNICATION) act(brain.onVoip(true, prefs.auto)) // the service connected inside a VoIP call
+    }
+
+    /** Which app a VoIP call belongs to: Android's audio mode does not say, but the app's own call notification (category call) does. */
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event?.eventType != AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED || callState != TelephonyManager.CALL_STATE_IDLE) return
+        val pkg = event.packageName?.toString()?.takeIf { it != packageName } ?: return
+        if ((event.parcelableData as? Notification)?.category != Notification.CATEGORY_CALL) return
+        diag("call notification from $pkg")
+        callApp = pkg to System.currentTimeMillis()
+    }
     override fun onInterrupt() { diag("accessibility service interrupted") }
 
     override fun onDestroy() {
@@ -118,6 +147,8 @@ class GrabadorService : AccessibilityService() {
         connected = false
         handler.removeCallbacksAndMessages(null)
         brain.id?.let { act(brain.userStop(it)) } // the file is closed and saved by its own thread
+        if (modeListening) getSystemService(AudioManager::class.java).removeOnModeChangedListener(modeListener)
+        modeListening = false
         if (listening) getSystemService(TelephonyManager::class.java).unregisterTelephonyCallback(callback)
         listening = false
         @Suppress("DEPRECATION")
@@ -308,6 +339,7 @@ class GrabadorService : AccessibilityService() {
             r.silenceMark()?.let { marks.add(it, id) }
             val final = when {
                 m.kind == "manual" -> m
+                m.kind == "voip" -> m.with(number = voipApp(callApp?.takeIf { it.second >= m.start - VOIP_APP_WINDOW_MS }?.first))
                 ambiguous -> m.with(kind = "llamada", number = null)
                 else -> m.with(number = callLogNumber(m.kind, m.start) ?: m.number)
             }
@@ -476,6 +508,9 @@ class GrabadorService : AccessibilityService() {
         private companion object { const val RED = 0xFFE5484D.toInt() }
     }
 }
+
+/** The audio mode as the log names it. */
+private fun modeName(mode: Int) = when (mode) { AudioManager.MODE_NORMAL -> "normal"; AudioManager.MODE_RINGTONE -> "ringtone"; AudioManager.MODE_IN_CALL -> "in_call"; AudioManager.MODE_IN_COMMUNICATION -> "in_communication"; AudioManager.MODE_CALL_SCREENING -> "call_screening"; else -> "unknown($mode)" }
 
 /** The call state as the log names it. */
 private fun callName(state: Int) = when (state) { TelephonyManager.CALL_STATE_IDLE -> "idle"; TelephonyManager.CALL_STATE_RINGING -> "ringing"; TelephonyManager.CALL_STATE_OFFHOOK -> "offhook"; else -> "unknown($state)" }

@@ -176,9 +176,9 @@ private fun LivePanel(live: Live, pulse: State<Pair<Long, Float>>, onStop: (Stri
                 Text(stringResource(when { live.stopping -> R.string.rec_stopping; call -> R.string.rec_call; else -> R.string.recording }), style = MaterialTheme.typography.titleLarge)
             }
             if (call) {
-                val kind = stringResource(when (live.kind) { "entrante" -> R.string.kind_in; "saliente" -> R.string.kind_out; else -> R.string.kind_call })
+                val kind = stringResource(when (live.kind) { "entrante" -> R.string.kind_in; "saliente" -> R.string.kind_out; "voip" -> R.string.kind_voip; else -> R.string.kind_call })
                 Text(
-                    listOf(live.number?.let(::formatNumber) ?: kind, if (live.number == null) stringResource(R.string.rec_number_later) else kind).joinToString(" · "),
+                    if (live.kind == "voip") kind else listOf(live.number?.let(::formatNumber) ?: kind, if (live.number == null) stringResource(R.string.rec_number_later) else kind).joinToString(" · "),
                     Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center,
                 )
             }
@@ -309,7 +309,7 @@ private fun itemTitle(r: Item, failed: Boolean): String {
     val kind = stringResource(kindRes(r.kind))
     return when {
         r.kind == "manual" || r.kind == null || failed -> kind
-        else -> r.who ?: r.number?.let(::formatNumber) ?: stringResource(R.string.number_hidden)
+        else -> r.who ?: r.number?.let(::formatNumber) ?: if (r.kind == "voip") kind else stringResource(R.string.number_hidden)
     }
 }
 
