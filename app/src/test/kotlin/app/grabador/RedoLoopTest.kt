@@ -16,7 +16,7 @@ import org.robolectric.annotation.Config
 @Config(sdk = [35])
 class RedoLoopTest {
     private val c = ApplicationProvider.getApplicationContext<Context>()
-    private val gem = TxInfo(listOf("gemini:gemini-3.5-flash-lite"), null, 0)
+    private val gem = TxInfo(listOf("gemini:gemini-4-hydrogen"), null, 0)
     private var day = "2026-12-02"
     private val ledger = Ledger(c.getSharedPreferences("l${System.nanoTime()}", Context.MODE_PRIVATE), pacific = { day })
     private val states = TxStates(c)

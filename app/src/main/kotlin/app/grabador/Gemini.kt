@@ -13,7 +13,7 @@ import org.json.JSONObject
 // (contents[].parts[].inlineData{mimeType,data}, generationConfig, candidates[].finishReason) https://ai.google.dev/api/generate-content.md.txt,
 // retry on 429/503 with backoff and jitter https://ai.google.dev/gemini-api/docs/troubleshooting.md.txt, limits per project and RPD reset at
 // midnight Pacific https://ai.google.dev/gemini-api/docs/rate-limits.md.txt. Inline requests may be 20 MB at most: 10 min of recorded AAC is ~1.8 MB (16 kHz, 24 kbps).
-// Measured 02/12/2026 (free tier, gemini-3.5-flash-lite, temperature 0): a quiet speakerphone call that both Whisper engines turned into
+// Measured 02/12/2026 (free tier, an older model, temperature 0): a quiet speakerphone call that both Whisper engines turned into
 // "subscribe to the channel" came out as the exact dialogue; whole 74-min files get fabricated after ~15 min on that model. Measured 07/12/2026 on the models below:
 // a 32-min call whole gave the same text as in pieces, so up to an hour the whole audio is one request and longer audio goes in 30-min pieces on the SAME model.
 
@@ -23,10 +23,8 @@ const val GEMINI_API = "https://generativelanguage.googleapis.com/v1beta"
  * (out for the day, a bad answer, busy for [MODEL_BUSY_PASSES] passes) hands the WHOLE recording to the next. The free tier counts per project AND per model: 20 requests a day (RPD); the day resets at midnight Pacific.
  */
 val GEMINI_MODELS = listOf("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash")
-/** The two with 500 requests a day: re-transcribing old texts uses only these, never the 20-a-day ones that new calls need. Not a new-call model: they never write a new recording. */
-val GEMINI_LITE = listOf("gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
-/** Gap between two requests of one (key, model): the free tier allows 5 requests a minute for the three 20-a-day models and 15 for the two lite ones (https://ai.google.dev/gemini-api/docs/rate-limits.md.txt). An unknown model is paced like the slow ones. */
-fun geminiGapMs(model: String) = 60_000L / if (model in GEMINI_LITE) 15 else 5
+/** Gap between two requests of one (key, model): the free tier allows 5 requests a minute on each of the models above (https://ai.google.dev/gemini-api/docs/rate-limits.md.txt). */
+const val GEMINI_GAP_MS = 12_000L
 /** Up to this the whole recording is one request; longer ones are cut in pieces of [PIECE_US]. */
 const val WHOLE_US = 3_600_000_000L
 /** Piece length of a recording over an hour. */
@@ -177,7 +175,7 @@ private const val MAX_COOL_WAIT_MS = 3 * 60_000L
  * Keys of one Google project share its limits (https://ai.google.dev/gemini-api/docs/rate-limits.md.txt): rotation only helps with keys of different projects.
  */
 class Gemini(keys: List<String>, private val ledger: Ledger, private val languages: List<String>, val models: List<String> = GEMINI_MODELS, private val api: String = GEMINI_API,
-             private val gapMs: (String) -> Long = ::geminiGapMs, private val waitsMs: List<Long> = listOf(30_000, 120_000), private val coolWaitMs: Long = MAX_COOL_WAIT_MS,
+             private val gapMs: (String) -> Long = { GEMINI_GAP_MS }, private val waitsMs: List<Long> = listOf(30_000, 120_000), private val coolWaitMs: Long = MAX_COOL_WAIT_MS,
              /** Why an attempt did not give a text, for the harness. */ private val onProblem: (String) -> Unit = {}) {
 
     private val ks = keys.map { GKey(it) }
@@ -188,7 +186,7 @@ class Gemini(keys: List<String>, private val ledger: Ledger, private val languag
     private fun backAt(only: List<String>) = ks.minOf { k -> only.minOf { m -> maxOf(ledger.coolUntil(k, m), ledger.refusedUntil(k)) } }
 
     /** One piece on the [only] models in order (a recording passes one model, so one recording never mixes models); [context] is how the piece before ended, for pieces after the first. */
-    fun transcribe(aac: ByteArray, seconds: Double, only: List<String> = models, context: String = ""): Gem {
+    fun transcribe(aac: ByteArray, seconds: Double, only: List<String> = models, context: String = "", run: TxRun? = null): Gem {
         val b64 = Base64.getEncoder().encode(aac)
         var why = "no try"
         var bad = false // the last try got an answer that failed the checks
@@ -211,7 +209,8 @@ class Gemini(keys: List<String>, private val ledger: Ledger, private val languag
                     if (busy.isNotEmpty()) break@turn // what was left said 5xx: the wait
                     val soon = backAt(only)
                     if (soon - now > DAILY_FROM_MS) return Gem.Out(soon)
-                    if (soon - now > coolWaitMs) return Gem.Later("cooling ${(soon - now) / 1000} s")
+                    if (soon - now > coolWaitMs) return Gem.Later("cooling ${(soon - now) / 1000} s").also { run?.attempt(only.first(), null, 0, "cooling") }
+                    run?.attempt(only.first(), null, soon - now, "cooling")
                     Thread.sleep(soon - now); continue@turn
                 }
                 val (k, model, at) = pick
@@ -222,14 +221,18 @@ class Gemini(keys: List<String>, private val ledger: Ledger, private val languag
                 val t0 = System.currentTimeMillis()
                 val line = "gemini model=$model key=${mask(k.token)} bytes=${b64.size}"
                 val (code, body, header) = try { post(k, model, b64, context) } catch (e: IOException) {
-                    why = e.toString(); onProblem(why); diag("$line failed ms=${System.currentTimeMillis() - t0} ${AppLog.why(e)}"); break@turn
+                    why = e.toString(); onProblem(why); diag("$line failed ms=${System.currentTimeMillis() - t0} ${AppLog.why(e)}")
+                    run?.attempt(model, mask(k.token), System.currentTimeMillis() - t0, if (e is java.net.SocketTimeoutException) "timeout" else "lost"); break@turn
                 }
                 diag("$line http=$code ms=${System.currentTimeMillis() - t0}${if (code == 200) "" else " " + rejection(body)}")
+                fun note(result: String) = run?.attempt(model, mask(k.token), System.currentTimeMillis() - t0, result, code, if (code == 200) body else "")
+                if (code != 200) note("http_" + if (code == 429 || code == 503) code else if (code >= 500) "5xx" else code)
                 when {
                     code == 200 -> {
                         ledger.markWorked(k)
                         val r = parseGemini(body)
-                        why = geminiProblem(r.text, r.finish, seconds) { from -> tailQuiet(aac, from) } ?: return Gem.Text(r.text, model).also { diag("$line answer chars=${r.text.length} finish=${r.finish}") }
+                        why = geminiProblem(r.text, r.finish, seconds) { from -> tailQuiet(aac, from) } ?: return Gem.Text(r.text, model).also { note("ok"); diag("$line answer chars=${r.text.length} finish=${r.finish}") }
+                        note(if (why == "empty") "empty" else "rejected")
                         diag("$line answer rejected: ${why.substringBefore(':')} chars=${r.text.length} finish=${r.finish}") // the tail of a "line repeated" reason is words of the call
                         bad = true
                         onProblem(why)

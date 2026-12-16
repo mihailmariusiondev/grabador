@@ -24,8 +24,8 @@ class Frame(val data: ByteArray, val us: Long)
 /** ADTS bytes of one request and the audio seconds they hold. */
 class Chunk(val bytes: ByteArray, val seconds: Double)
 
-/** Gemini requests a day the re-transcription of old texts may use: the lite models allow 500 a day per project, the rest is left for new calls. */
-const val RETX_DAILY = 300
+/** Gemini requests a day the automatic re-transcription of old texts may use: new calls come first, and each model gives only about 20 a day, so this can never use up what they need. */
+const val RETX_DAILY = 10
 
 internal val ADTS_RATES = intArrayOf(96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350)
 
@@ -146,24 +146,26 @@ class Transcriber(private val gemini: Gemini? = null) {
      */
     fun transcribeRecording(
         frames: Sequence<Frame>, rate: Int, channels: Int, objectType: Int, store: PieceStore = MemPieces(), model: String? = null, keepOld: Boolean = false, silent: Boolean = false,
-        maxUs: Long = PIECE_US, wholeUs: Long = WHOLE_US,
+        maxUs: Long = PIECE_US, wholeUs: Long = WHOLE_US, run: TxRun? = null,
     ): String {
         used.clear()
-        if (silent) { used += "silence:"; return "" } // [silent]: the recording has no sound at all, and models invent speech for that (Gemini: «Las matemáticas son muy difíciles.»): no request
+        if (silent) { used += "silence:"; run?.silent = true; return "" } // [silent]: the recording has no sound at all, and models invent speech for that (Gemini: «Las matemáticas son muy difíciles.»): no request
         val g = gemini ?: throw TxFail(TxFail.KEY, "no Gemini key")
         val m = model ?: g.models.first()
         val busyKey = "busy_$m"
         val goneAt = store["gone_$m"]?.toLongOrNull() ?: 0L
         if (System.currentTimeMillis() - goneAt < GONE_MS) throw TxFail(TxFail.MODEL, "Gemini $m was ruled out for this recording", bad = true) // it said it cannot finish: no request goes to it until the marker expires
         if (goneAt > 0) { store["gone_$m"] = "0"; store[busyKey] = "0" } // expired: a clean try
+        run?.tried?.add(m)
         val parts = ArrayList<String>()
         var before = ""
-        for (p in framePieces(frames, rate, maxUs, wholeUs)) {
+        for ((i, p) in framePieces(frames, rate, maxUs, wholeUs).withIndex()) {
+            run?.piece = i
             val key = "${m}_${Math.round(p.startS)}_${Math.round(p.seconds)}"
             fun say(t: String) = diag("tx piece ${Math.round(p.startS)}s/${Math.round(p.seconds)}s $t")
             fun lost(): Nothing = throw TxFail(TxFail.BUSY, "Gemini: nothing said in ${p.seconds.toInt()} s", bad = true)
             val text = store[key]?.also { used += "gemini:$m" } ?: // a piece kept from an earlier pass: this model wrote it
-                when (val r = g.transcribe(adtsChunk(p.frames, rate, channels, objectType).bytes, p.seconds, listOf(m), before)) {
+                when (val r = g.transcribe(adtsChunk(p.frames, rate, channels, objectType).bytes, p.seconds, listOf(m), before, run)) {
                     is Gem.Text -> {
                         say("gemini ok $m"); used += "gemini:$m"; store[busyKey] = "0"
                         shiftStamps(tidy(r.text.trim()), p.startS).also { if (it.isBlank() && keepOld && p.seconds > 90) lost(); store[key] = it }
@@ -182,6 +184,7 @@ class Transcriber(private val gemini: Gemini? = null) {
             parts += text
             before = contextOf(text)
         }
+        run?.model = m
         return parts.filter { it.isNotBlank() }.joinToString("\n")
     }
 }
@@ -209,6 +212,8 @@ object Tx {
     /** Recording key being transcribed now, for the screen. */
     @Volatile var running: String? = null
         private set
+    /** The record of the recording being transcribed now: the pass hands it to the transcriber so the requests land in it. */
+    @Volatile private var current: TxRun? = null
     /** A new recording wants a pass: the re-transcription of old texts yields at its next recording boundary. */
     @Volatile private var urgent = false
     /** Texts replaced by a re-transcription are kept here: filesDir/texto/old/<name>.<epoch ms>.txt (Search and the backup only read the .txt files directly in texto). */
@@ -256,7 +261,7 @@ object Tx {
     /**
      * Every published recording without a text, newest first, one at a time in this process. Writes the text (temp file +
      * rename), indexes it and queues its backup. Then, with a Gemini key, every recording whose text Gemini did not make (all of them before 1.9.0; [byGemini]) or that was
-     * sent to [redo], newest first, as the lite Gemini models only: never Whisper, never the models whose daily quota new calls need, at most [RETX_DAILY] requests a day, yielding to a new recording at each boundary;
+     * sent to [redo], newest first, on the same models, in the same order and one model per recording as new calls (never Whisper), at most [RETX_DAILY] requests a day, yielding to a new recording at each boundary;
      * the Gemini text replaces the old one ([replace]). Returns the failure that stopped the pass, null when nothing is left (or the day's share of re-transcription is used).
      * Never touches the audio: it is only read.
      */
@@ -268,20 +273,18 @@ object Tx {
         val ledger = Ledger(c.getSharedPreferences("ledger", Context.MODE_PRIVATE))
         val keys = prefs.geminiKeys
         val gemini = keys.takeIf { it.isNotEmpty() }?.let { Gemini(it, ledger, prefs.languages) }
-        val lite = keys.takeIf { it.isNotEmpty() }?.let { Gemini(it, ledger, prefs.languages, GEMINI_LITE) }
-        val whisper = Transcriber(gemini)
+        val engine = Transcriber(gemini)
         val models = gemini?.models ?: GEMINI_MODELS
         diag("tx pass: recordings=${recs.size} withText=${recs.count { file(c, it.name).isFile }} geminiKeys=${keys.size}")
         val failed = transcribePending(c, recs, states) { r ->
-            overModels(models) { m -> Library.frames(c, r.uri) { rate, ch, obj, frames -> whisper.transcribeRecording(frames, rate, ch, obj, FilePieces(pieces(c, r.key)), m, silent = soundless(c, r)) } } to info(whisper)
+            overModels(models) { m -> Library.frames(c, r.uri) { rate, ch, obj, frames -> engine.transcribeRecording(frames, rate, ch, obj, FilePieces(pieces(c, r.key)), m, silent = soundless(c, r), run = current) } } to info(engine)
         }
         if (failed != null && !noModelLeft(failed)) return failed // Gemini itself is down or out: the same answer would come for the next recording
-        if (lite == null) return failed
-        val redoTx = Transcriber(lite)
-        return redoAll(c, recs, states, ledger, stopped, { lite.requests.get() }) { r ->
+        if (gemini == null) return failed
+        return redoAll(c, recs, states, ledger, stopped, { gemini.requests.get() }) { r ->
             val keepOld = text(c, r.name).orEmpty().isNotBlank()
-            val text = overModels(GEMINI_LITE) { m -> Library.frames(c, r.uri) { rate, ch, obj, frames -> redoTx.transcribeRecording(frames, rate, ch, obj, FilePieces(pieces(c, r.key)), m, keepOld = keepOld, silent = soundless(c, r)) } }
-            text to info(redoTx)
+            val text = overModels(models) { m -> Library.frames(c, r.uri) { rate, ch, obj, frames -> engine.transcribeRecording(frames, rate, ch, obj, FilePieces(pieces(c, r.key)), m, keepOld = keepOld, silent = soundless(c, r), run = current) } }
+            text to info(engine)
         } ?: failed // a recording left without a usable model still asks for a later pass
     }
 
@@ -297,20 +300,24 @@ object Tx {
         for (r in recs) {
             if (file(c, r.name).isFile || r.key in Library.busy) continue
             running = r.key
+            val tx = TxRun(r, "new", if (states[r.key] == REDO) "manual" else "auto").also { current = it }
             try {
                 val (text, info) = work(r)
                 TxInfos(c)[r.key] = info
                 save(c, r.name, text)
                 diag("tx ${tag(r.key)} text saved (transcribed)")
+                tx.end(c, text)
                 pieces(c, r.key).deleteRecursively()
                 states[r.key] = null
             } catch (e: TxFail) {
                 diag("tx ${tag(r.key)} failed ${e.kind}: ${e.loggable}")
+                tx.end(c, null, e)
                 states[r.key] = e.kind
                 if (noModelLeft(e)) { skipped = skipped ?: e; continue }
                 if (e.kind != TxFail.ERROR) return e
             } catch (e: Exception) {
                 diag("tx ${tag(r.key)} error", e)
+                tx.end(c, null, e)
                 states[r.key] = TxFail.ERROR // unreadable file: kept, shown, retried on the next pass
             } finally {
                 running = null
@@ -338,20 +345,24 @@ object Tx {
             }
             running = r.key
             val before = requests()
+            val tx = TxRun(r, "redo", if (byHand) "manual" else "auto").also { current = it }
             try {
                 val (text, info) = work(r)
                 replace(c, r.name, text, kick)
                 infos[r.key] = info // after the text: a failed write must not leave the old text marked as Gemini's
                 diag("retx ${tag(r.key)} text replaced")
+                tx.end(c, text)
                 pieces(c, r.key).deleteRecursively()
                 states[r.key] = null
                 states[BAD + r.key] = null
             } catch (e: TxFail) {
                 diag("retx ${tag(r.key)} failed ${e.kind}${if (e.bad) " bad answer" else ""}: ${e.loggable}")
+                tx.end(c, null, e)
                 if (e.bad) { states[BAD + r.key] = today; states[r.key] = null; continue } // not Gemini's fault of the moment: skip it for the day, the rest go on
                 return if (e.kind == TxFail.QUOTA || e.kind == TxFail.KEY) null else e // Gemini out for the day or no key: nothing to retry before tomorrow; busy or offline: a later pass
             } catch (e: Exception) {
                 diag("retx ${tag(r.key)} error", e)
+                tx.end(c, null, e)
                 continue // unreadable file: it keeps the text it has
             } finally {
                 ledger.addRetx(requests() - before)

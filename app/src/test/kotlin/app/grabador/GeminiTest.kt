@@ -74,7 +74,7 @@ class GeminiTest {
     private val TEN = 600_000_000L
     @Suppress("UNUSED_PARAMETER") private fun whisper(api: String, gemini: Gemini?, l: Ledger = ledger()) = Transcriber(gemini)
     /** Three tries (two waits of 0 ms) and no waiting out of a cooldown, so a test never sleeps. */
-    private val M = GEMINI_LITE.first() // the one model of the older tests: the chain has its own tests below
+    private val M = GEMINI_MODELS.first() // the one model of the older tests: the chain has its own tests below
     private val LANGS = listOf("es", "ro")
     private fun gem(api: String, l: Ledger, gap: Long = 0, keys: List<String> = listOf("gk"), models: List<String> = listOf(M), languages: List<String> = LANGS) =
         Gemini(keys, l, languages, models, "$api/v1beta", { gap }, listOf(0L, 0L), 0L)
@@ -162,7 +162,7 @@ class GeminiTest {
         val ls = recording(w, 14).lines()
         assertEquals(20 + 8, ls.size)
         assertTrue(ls[0].startsWith("[00:00] ") && ls[19].startsWith("[09:30] ") && ls[20].startsWith("[10:00] ") && ls.last().startsWith("[13:30] "))
-        assertEquals(setOf("gemini:gemini-3.5-flash-lite"), w.used)
+        assertEquals(setOf("gemini:$M"), w.used)
     }
 
     // --- validity ---
@@ -217,7 +217,7 @@ class GeminiTest {
         assertEquals(listOf(1, 2), seen.map { it.marker })
         assertEquals(20 + 20 + 8, text.lines().size)
         assertTrue(text.lines()[20].startsWith("[10:00] ") && text.lines()[40].startsWith("[20:00] "))
-        assertEquals(setOf("gemini:gemini-3.5-flash-lite"), w.used)
+        assertEquals(setOf("gemini:$M"), w.used)
     }
 
     @Test fun aRecordingOverAnHourGoesInOrderOnOneModelEachPieceToldHowTheOneBeforeEnded() {
@@ -426,7 +426,7 @@ class GeminiTest {
         val w = whisper(api, gem(api, ledger()))
         assertEquals("", recording(w, 1))
         assertEquals(1, seen.size) // empty is not retried and no other engine is asked
-        assertEquals(setOf("gemini:gemini-3.5-flash-lite"), w.used)
+        assertEquals(setOf("gemini:$M"), w.used)
     }
 
     @Test fun aRecordingWithNoSoundAsksNobodyAndIsKeptAsEmptyAndGeminiLike() {
@@ -597,20 +597,14 @@ class GeminiTest {
         assertTrue(l.coolUntil(GKey("gk"), "m-top") > System.currentTimeMillis() + 60 * 60_000)
     }
 
-    @Test fun reTranscribingUsesOnlyTheLiteModels() {
-        assertEquals(listOf("gemini-3.5-flash-lite", "gemini-3.1-flash-lite"), GEMINI_LITE) // the two with 500 requests a day
-        assertTrue(GEMINI_LITE.none { it in GEMINI_MODELS }) // never a 20-a-day model, and never a lite one for a new call
-        val api = fake { r -> if (modelOf(r) == GEMINI_LITE[0]) dailyQuota else reply(full) }
-        val l = ledger()
-        val lite = Gemini(listOf("gk"), l, LANGS, GEMINI_LITE, "$api/v1beta", { 0L }, listOf(0L, 0L), 0L)
-        val w = whisper(api, lite, l)
-        assertEquals(full, Tx.overModels(GEMINI_LITE) { m -> w.transcribeRecording(frames(9, 58), rate, 1, 2, model = m) })
-        assertEquals(GEMINI_LITE, seen.map(modelOf))
-        seen.clear()
-        val every = fake { dailyQuota }
-        val l2 = ledger()
-        assertEquals(TxFail.QUOTA, failure { Tx.overModels(GEMINI_LITE) { m -> whisper(every, Gemini(listOf("gk"), l2, LANGS, GEMINI_LITE, "$every/v1beta", { 0L }, listOf(0L, 0L), 0L), l2).transcribeRecording(frames(1), rate, 1, 2, model = m) } }!!.kind)
-        assertTrue(seen.map(modelOf).toSet() == GEMINI_LITE.toSet())
+    /** Re-transcribing goes through the same list and the same one-model-per-recording rule as a new call: Transcribe.kt has no other list, and no lite model exists any more. */
+    @Test fun reTranscribingUsesTheModelsOfNewCallsAndNeverALiteOne() {
+        val main = java.io.File("src/main/kotlin/app/grabador")
+        assertTrue(main.walk().filter { it.extension == "kt" }.none { "GEMINI_LITE" in it.readText() || "geminiGapMs" in it.readText() })
+        assertTrue(GEMINI_MODELS.none { "lite" in it })
+        val tx = main.resolve("Transcribe.kt").readLines()
+        assertEquals(2, tx.count { "overModels(models)" in it }) // new calls and re-transcription: the same `models`, each recording whole on one of them
+        assertEquals(0, tx.count { "overModels(GEMINI" in it })
     }
 
     @Test fun theLanguagesOfTheSettingReachTheRequest() {
@@ -633,7 +627,7 @@ class GeminiTest {
         assertTrue(at.zipWithNext().all { (a, b) -> (b - a) / 1_000_000 >= 200 }) // 250 ms gap, measured on the receiving side
     }
 
-    /** The order is the contract: hydrogen, 3.8, 3.6; gemini-3-flash (404 on the API) and the lite models are not new-call models. */
+    /** The order is the contract: hydrogen, 3.8, 3.6; gemini-3-flash (404 on the API) and a lite model is in no list. */
     @Test fun theModelsAreTriedInTheAgreedOrderOneWholeRecordingEach() {
         assertEquals(listOf("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash"), GEMINI_MODELS)
         val asked = java.util.Collections.synchronizedList(mutableListOf<String>())
@@ -645,24 +639,18 @@ class GeminiTest {
         assertEquals(setOf("gemini:${GEMINI_MODELS[2]}"), w.used)
     }
 
-    @Test fun theGapFollowsTheFreeLimitOfEachModel() {
-        for (m in GEMINI_MODELS) assertEquals(m, 12_000L, geminiGapMs(m)) // 5 requests a minute
-        for (m in GEMINI_LITE) assertEquals(m, 4_000L, geminiGapMs(m)) // 15 a minute
-        assertEquals(12_000L, geminiGapMs("gemini-9-unknown")) // a model we know nothing about is paced like the slow ones
-    }
-
-    @Test fun eachKeyAndModelHasItsOwnClockAndTheGapComesFromTheModel() {
+    @Test fun theGapIsTheFreeLimitOfTheModelsAndEachKeyAndModelHasItsOwnClock() {
+        assertEquals(12_000L, GEMINI_GAP_MS) // 5 requests a minute on every model of the list
         val api = fake { reply(full) }
         val l = ledger()
-        val slow = GEMINI_MODELS.first(); val fast = GEMINI_LITE.first()
-        val g = Gemini(listOf("gk"), l, LANGS, listOf(slow), "$api/v1beta", waitsMs = listOf(0L, 0L), coolWaitMs = 0L)
+        val slow = GEMINI_MODELS[0]; val other = GEMINI_MODELS[1]
+        val g = Gemini(listOf("gk"), l, LANGS, listOf(slow), "$api/v1beta", waitsMs = listOf(0L, 0L), coolWaitMs = 0L) // the default gap
         val before = System.currentTimeMillis()
         recording(whisper(api, g), 9, 58)
         val k = GKey("gk")
-        assertTrue(l.nextSlot(k, slow) >= before + 11_900) // 12 s reserved after the request on a 5-a-minute model
-        assertEquals(0L, l.nextSlot(k, fast)) // the other model's clock is untouched: its quota is separate
-        assertTrue(l.slot(k, fast, geminiGapMs(fast)) <= System.currentTimeMillis()) // and its first request does not wait
-        assertTrue(l.nextSlot(k, fast) in System.currentTimeMillis() + 3_000..System.currentTimeMillis() + 4_100) // 4 s on a 15-a-minute model
+        assertTrue(l.nextSlot(k, slow) >= before + 11_900) // 12 s reserved after the request
+        assertEquals(0L, l.nextSlot(k, other)) // the other model's clock is untouched: its quota is separate
+        assertTrue(l.slot(k, other, GEMINI_GAP_MS) <= System.currentTimeMillis()) // and its first request does not wait
     }
 
     @Test fun theNextSlotIsKeptInTheLedgerSoTwoCallsShareOneClockPerKey() {
@@ -683,5 +671,54 @@ class GeminiTest {
         val api = fake { reply(full) }
         assertEquals(TxFail.KEY, failure { whisper(api, null).transcribeRecording(frames(14), rate, 1, 2) }!!.kind) // no Whisper to turn to
         assertTrue(seen.isEmpty())
+    }
+
+    // --- the debug record: one `txrun` line per recording ---
+
+    private val rec = Library.Rec(android.net.Uri.parse("content://x/1"), "2026-12-02_10-00-00_manual_0a1b2c3d4e5f", 1, 120_000, 4321)
+    private fun withUsage(r: Pair<Int, String>) = r.first to JSONObject(r.second).put("usageMetadata", JSONObject().put("promptTokenCount", 1200).put("candidatesTokenCount", 340).put("thoughtsTokenCount", 55)).toString()
+
+    @Test fun theRecordOfARecordingThatWentThroughHasTheModelTheTimeAndTheTokens() {
+        val text = lines(0, 90)
+        Prefs(c).languages = LANGS
+        var n = 0
+        val api = fake { if (n++ == 0) busy() else withUsage(reply(text)) }
+        val run = TxRun(rec, "new", "auto")
+        val out = whisper(api, gem(api, ledger())).transcribeRecording(frames(2), rate, 1, 2, run = run)
+        val j = run.json(c, out, null)
+        assertEquals("ok", j.getString("outcome")); assertEquals("gemini", j.getString("family")); assertEquals(M, j.getString("model"))
+        assertEquals("grabador", j.getString("tool")); assertEquals("new", j.getString("kind")); assertEquals("auto", j.getString("trigger"))
+        assertEquals(rec.name, j.getString("audio")); assertEquals(120.0, j.getDouble("audio_s"), 0.0); assertEquals(4321, j.getInt("bytes")); assertEquals("es,ro", j.getString("lang_hint"))
+        assertEquals(out.length, j.getInt("chars")); assertEquals(1, j.getInt("pieces")); assertEquals(listOf(M), (0 until j.getJSONArray("models_tried").length()).map { j.getJSONArray("models_tried").getString(it) })
+        assertTrue(j.isNull("error")); assertTrue(j.getLong("total_ms") >= 0)
+        val a = j.getJSONArray("attempts")
+        assertEquals(listOf("http_503", "ok"), (0 until a.length()).map { a.getJSONObject(it).getString("result") })
+        assertEquals(503, a.getJSONObject(0).getInt("http")); assertTrue(a.getJSONObject(0).isNull("tokens_in")) // an error answer has no usage
+        a.getJSONObject(1).let { assertEquals(M, it.getString("model")); assertEquals("…", it.getString("key")); assertEquals(0, it.getInt("piece")); assertEquals(1200, it.getInt("tokens_in")); assertEquals(340, it.getInt("tokens_out")); assertEquals(55, it.getInt("tokens_thinking")) }
+        assertFalse("línea número" in j.toString()) // never the text
+    }
+
+    @Test fun theRecordOfAFailedRecordingHasTheErrorAndEveryAttempt() {
+        var n = 0
+        val api = fake { if (n++ == 0) 429 to """{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","details":[{"retryDelay":"0s"}]}}""" else busy() }
+        val run = TxRun(rec, "redo", "manual")
+        val e = failure { whisper(api, gem(api, ledger())).transcribeRecording(frames(2), rate, 1, 2, run = run) }!!
+        val j = run.json(c, null, e)
+        assertEquals("error", j.getString("outcome")); assertTrue(j.getString("error").startsWith("${e.kind}: Gemini")); assertTrue(j.isNull("model"))
+        assertEquals("redo", j.getString("kind")); assertEquals("manual", j.getString("trigger")); assertEquals(0, j.getInt("chars"))
+        val a = j.getJSONArray("attempts")
+        assertEquals(listOf("http_429", "cooling"), (0 until a.length()).map { a.getJSONObject(it).getString("result") }) // the key rests a second after the 429 and the test allows no wait
+        assertTrue(a.getJSONObject(1).isNull("key"))
+    }
+
+    @Test fun theEndOfARecordingWritesOneTxrunLineWithoutItsText() {
+        val name = "2026-12-02_10-00-00_manual_0a1b2c3d4e5f"
+        Tx.file(c, name).writeText("old")
+        org.robolectric.shadows.ShadowLog.clear()
+        assertNull(Tx.redoAll(c, listOf(rec), TxStates(c), ledger(), { false }, { 0 }, kick = false) { "new text" to TxInfo(listOf("gemini:$M"), null, 0) })
+        val line = org.robolectric.shadows.ShadowLog.getLogsForTag("Grabador").map { it.msg }.single { it.startsWith("txrun ") }
+        val j = JSONObject(line.removePrefix("txrun "))
+        assertEquals("redo", j.getString("kind")); assertEquals("auto", j.getString("trigger")); assertEquals("ok", j.getString("outcome")); assertEquals(8, j.getInt("chars"))
+        assertFalse("new text" in line)
     }
 }

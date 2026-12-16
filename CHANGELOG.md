@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.19.1
+
+- Debug record: when a transcription of a recording ends (ok, empty, silent or failed) the app log gets one line `txrun {json}` with the recording name, its sha256, length and size, the language hint, the model that wrote the text, the models tried, the outcome and error, the total time (waits included), the number of pieces and, for every request, its model, masked key, piece, time, result (`ok`, `http_429`, `http_503`, `http_5xx`, `timeout`, `lost`, `rejected`, `empty`, `cooling`), HTTP code and tokens (in, out, thinking). It also says whether the run was a new text or a re-transcription (`kind`) and whether it started by itself or by hand (`trigger`). Never the text. The server's log copy carries it. 
+- Re-transcription (automatic, or by hand with **Volver a transcribir**) uses the same models as new calls, `gemini-4-hydrogen`, `gemini-3.8-flash`, `gemini-3.6-flash` in that order, one model per recording from start to end; the two lite models and their 15-a-minute pacing are gone (every model is paced 12 s apart per key). Automatic re-transcription of old texts may use at most 10 requests a day (it was 300, sized for the lite models), so it never takes the quota new calls need; the by-hand one is not limited. Same fallback as before: only a model that cannot finish hands the whole recording to the next.
+
 ## 1.19.0
 
 - Calls over the internet (WhatsApp, Messenger, Telegram, Signal and the like) are recorded automatically, like cellular calls. They never change the phone's call state, which is all the app used before; now the service also listens to the audio mode (`AudioManager.OnModeChangedListener`, Android 12+, no new permission) and records from `MODE_IN_COMMUNICATION` until it ends (a drop of under 4 s inside one call is ignored). Same source (`VOICE_RECOGNITION`) and same limit as cellular calls: the other side is captured through the speaker only.

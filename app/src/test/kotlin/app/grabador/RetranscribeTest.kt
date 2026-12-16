@@ -22,7 +22,7 @@ import org.robolectric.annotation.Config
 class RetranscribeTest {
     private val c = ApplicationProvider.getApplicationContext<Context>()
     private fun info(vararg used: String) = TxInfo(used.toList(), null, 0)
-    private val gemini = "gemini:gemini-3.5-flash-lite"
+    private val gemini = "gemini:gemini-4-hydrogen"
     private val cf = "cloudflare:@cf/openai/whisper-large-v3-turbo"
 
     // --- flag and detector ---
@@ -64,7 +64,7 @@ class RetranscribeTest {
         assertEquals(Retx.Full, retx(info(cf), false, RETX_DAILY - 7, 8)) // one request over: stop for today
         assertEquals(Retx.Full, retx(null, false, RETX_DAILY, 1))
         assertEquals(Retx.Go, retx(info(cf), true, RETX_DAILY + 50, 8)) // a button press is not rationed
-        assertTrue(RETX_DAILY <= 300) // the free tier gives 500 a day: new calls always have 200
+        assertTrue(RETX_DAILY <= 10) // new calls come first: the models give about 20 a day each
     }
 
     @Test fun theDayCountResetsAtMidnightPacific() {
