@@ -78,7 +78,11 @@ class GrabadorService : AccessibilityService() {
     private val modeListener = AudioManager.OnModeChangedListener { mode ->
         diag("audio mode ${modeName(mode)} auto=${prefs.auto}")
         handler.removeCallbacks(voipEnded)
-        if (mode == AudioManager.MODE_IN_COMMUNICATION) act(brain.onVoip(true, prefs.auto)) else handler.postDelayed(voipEnded, VOIP_END_GRACE_MS)
+        if (mode == AudioManager.MODE_IN_COMMUNICATION) act(brain.onVoip(true, prefs.auto)) else {
+            brain.voipEnding(SystemClock.elapsedRealtime() + VOIP_END_GRACE_MS) // the bubble and the notification count down to the stop
+            handler.postDelayed(voipEnded, VOIP_END_GRACE_MS)
+            syncBubble(); syncNotification()
+        }
     }
     private val voipEnded = Runnable { act(brain.onVoip(false, prefs.auto)) }
 
@@ -146,7 +150,7 @@ class GrabadorService : AccessibilityService() {
         instance = null
         connected = false
         handler.removeCallbacksAndMessages(null)
-        brain.id?.let { act(brain.userStop(it)) } // the file is closed and saved by its own thread
+        brain.id?.let { act(brain.userStop(it, "service_end")) } // the file is closed and saved by its own thread
         if (modeListening) getSystemService(AudioManager::class.java).removeOnModeChangedListener(modeListener)
         modeListening = false
         if (listening) getSystemService(TelephonyManager::class.java).unregisterTelephonyCallback(callback)
@@ -178,16 +182,17 @@ class GrabadorService : AccessibilityService() {
     fun userStart() = act(brain.userStart())
 
     /** Parar for recording [id] only: a tap or notification action meant for an earlier recording does nothing. */
-    fun userStop(id: String) = act(brain.userStop(id))
+    fun userStop(id: String, by: String = "button") = act(brain.userStop(id, by))
 
     private fun act(a: Act) {
-        if (a != Act.None) diag("act ${a.javaClass.simpleName} ${(a as? Act.Start)?.let { "id=${it.id} kind=${it.kind} auto=${it.auto}" } ?: (a as? Act.Stop)?.let { "id=${it.id}" }.orEmpty()}")
+        if (a != Act.None) diag(actLine(a))
         when (a) {
             is Act.Start -> begin(a)
-            is Act.Stop -> end(a.id)
+            is Act.Stop -> end(a.id, a.by)
             Act.None -> {}
         }
         syncBubble()
+        syncNotification()
     }
 
     // --- recording ---
@@ -234,6 +239,7 @@ class GrabadorService : AccessibilityService() {
         fellBack = false
         error = null
         earpieceMs = 0
+        shownGrace = null
         live = Live(a.id, a.kind, r.startedAt, if (a.kind == "entrante") a.number else null)
         noteRoute(a.id)
         watchdog(a.id)
@@ -309,11 +315,12 @@ class GrabadorService : AccessibilityService() {
      * Stop path: the writer is told to finish (never blocking the main thread); the microphone counts as busy until its thread
      * has closed the file and released mic and codec; only then is the file exported, named with the call log.
      */
-    private fun end(id: String) {
+    private fun end(id: String, by: String) {
         val r = recorder
-        diag("recording stop id=$id recorderOpen=${r != null}")
+        diag("recording stop id=$id by=$by recorderOpen=${r != null}")
         if (r == null) { cancelled = id; return } // still waiting for the foreground answer: promote() abandons it
         val ambiguous = brain.ambiguous
+        facts.update(id) { it.copy(stopBy = by) } // the saved line and the txrun record name who ended it
         if (earpieceMs >= EARPIECE_MARK_MS) marks.add(Marks.EARPIECE, id)
         live = live?.copy(stopping = true)
         r.stop()
@@ -326,12 +333,12 @@ class GrabadorService : AccessibilityService() {
                 runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
                 act(brain.closed(id))
             }
-            finish(id, r, ambiguous)
+            finish(id, r, ambiguous, by)
         }.start()
     }
 
     /** Off the main thread: final metadata first (call log), then the .m4a under its final name; uploads only see published rows. */
-    private fun finish(id: String, r: Recorder, ambiguous: Boolean) {
+    private fun finish(id: String, r: Recorder, ambiguous: Boolean, by: String) {
         try {
             val m = recs[id] ?: return
             if (r.broken) marks.add(Marks.INTERRUPTED, id)
@@ -345,7 +352,7 @@ class GrabadorService : AccessibilityService() {
             }
             recs[id] = final
             val saved = Library.save(this, r.file, fileName(final.start, final.kind, final.number, id), id)
-            diag("recording $id saved=$saved kind=${final.kind} numberKnown=${final.number != null} peak=${r.peakMax} broken=${r.broken} silence=${r.silenceMark()}")
+            diag("recording $id saved=$saved kind=${final.kind} numberKnown=${final.number != null} peak=${r.peakMax} broken=${r.broken} silence=${r.silenceMark()} stop_by=$by")
             if (saved == Library.Saved.Failed) {
                 handler.post { error = R.string.save_failed }
             }
@@ -372,15 +379,28 @@ class GrabadorService : AccessibilityService() {
         return null
     }
 
-    private fun notification(id: String): Notification {
+    /** [graceEnd] (elapsedRealtime) set = the VoIP call ended and the recording stops by itself then: the title says so and a countdown chronometer runs to it. */
+    private fun notification(id: String, graceEnd: Long? = null): Notification {
         val stop = stopAction(this, id)
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         return Notification.Builder(this, CHANNEL)
-            .setSmallIcon(R.drawable.ic_rec).setContentTitle(getString(R.string.recording)).setOngoing(true)
+            .setSmallIcon(R.drawable.ic_rec).setContentTitle(getString(if (graceEnd == null) R.string.recording else R.string.ending)).setOngoing(true)
+            .apply { if (graceEnd != null) setWhen(System.currentTimeMillis() + graceEnd - SystemClock.elapsedRealtime()).setShowWhen(true).setUsesChronometer(true).setChronometerCountDown(true) }
             .setContentIntent(open)
             .addAction(Notification.Action.Builder(Icon.createWithResource(this@GrabadorService, R.drawable.ic_rec), getString(R.string.stop), stop).build())
             .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
             .build()
+    }
+
+    private var shownGrace: Long? = null // the grace the posted notification shows
+
+    /** Re-posts the recording notification only when the grace started or ended since it was posted. */
+    private fun syncNotification() {
+        val l = live?.takeIf { !it.stopping } ?: return
+        val g = brain.graceEnd
+        if (g == shownGrace) return
+        shownGrace = g
+        runCatching { getSystemService(NotificationManager::class.java).notify(NOTIF_ID, notification(l.id, g)) }
     }
 
     // --- bubble ---
@@ -419,7 +439,7 @@ class GrabadorService : AccessibilityService() {
             x = if (prefs.bubbleX >= 0) prefs.bubbleX.coerceIn(0, screen().width() - size) else screen().width() - size
             y = if (prefs.bubbleY >= 0) prefs.bubbleY.coerceIn(0, screen().height() - size) else screen().height() / 3
         }
-        val b = Bubble(this)
+        val b = Bubble(this) { brain.graceLeft(SystemClock.elapsedRealtime()) }
         bubbleParams = p
         val slop = ViewConfiguration.get(this).scaledTouchSlop
         var sx = 0; var sy = 0; var tx = 0f; var ty = 0f
@@ -429,7 +449,7 @@ class GrabadorService : AccessibilityService() {
         // the bubble acts on what it shows: Grabar when idle; while recording only the ■ button stops (a pocket tap on the time does nothing)
         b.setOnClickListener {
             val s = b.session ?: return@setOnClickListener userStart()
-            if (upX > b.width - b.height) userStop(s.id)
+            if (upX > b.width - b.height) userStop(s.id, "bubble")
         }
         b.setOnTouchListener { v, e ->
             when (e.action) {
@@ -473,7 +493,7 @@ class GrabadorService : AccessibilityService() {
     private fun openApp() = startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
 
     /** Idle: small dark dot with the red record mark. Recording: dark pill with pulsing dot + mm:ss and a ■ stop button. */
-    private class Bubble(c: Context) : View(c) {
+    private class Bubble(c: Context, private val graceLeft: () -> Int?) : View(c) {
         var session: Live? = null
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
 
@@ -494,6 +514,15 @@ class GrabadorService : AccessibilityService() {
             val cx = width - r; val g = r * 0.26f
             paint.color = 0xFFE07A5F.toInt(); canvas.drawCircle(cx, r, r - 3 * dp, paint)
             paint.color = 0xFFFFFFFF.toInt(); canvas.drawRoundRect(cx - g, r - g, cx + g, r + g, 2 * dp, 2 * dp, paint)
+            // the VoIP call ended: the recording stops by itself, say so instead of the time
+            graceLeft()?.let { n ->
+                val text = "${context.getString(R.string.ending)} $n…"
+                paint.color = 0xFFFFFFFF.toInt(); paint.textAlign = Paint.Align.CENTER; paint.textSize = 14 * dp
+                paint.textSize *= minOf(1f, (width - h - 8 * dp) / paint.measureText(text)) // the pill is only 120 dp wide
+                canvas.drawText(text, (width - h) / 2f, r + paint.textSize * 0.35f, paint)
+                postInvalidateDelayed(500)
+                return
+            }
             // middle: pulsing red dot + elapsed time
             paint.style = Paint.Style.FILL
             val mid = (width - h) / 2f + 4 * dp // centre of the part left of ■
@@ -524,6 +553,6 @@ internal fun stopAction(c: Context, id: String): PendingIntent = PendingIntent.g
 /** Parar in the notification: carries the id of the recording it was shown for. */
 class StopReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        intent.getStringExtra(GrabadorService.EXTRA_ID)?.let { GrabadorService.instance?.userStop(it) }
+        intent.getStringExtra(GrabadorService.EXTRA_ID)?.let { GrabadorService.instance?.userStop(it, "notification") }
     }
 }

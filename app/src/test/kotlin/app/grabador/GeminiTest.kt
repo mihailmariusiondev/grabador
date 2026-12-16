@@ -711,6 +711,12 @@ class GeminiTest {
         assertTrue(a.getJSONObject(1).isNull("key"))
     }
 
+    @Test fun theRecordNamesWhoStoppedTheRecording() {
+        assertTrue(TxRun(rec, "new", "auto").json(c, "x", null).isNull("stop_by")) // no fact (old recording)
+        Facts(c).put(rec.key, Fact("MIC", "direct", stopBy = "voip_end"))
+        assertEquals("voip_end", TxRun(rec, "new", "auto").json(c, "x", null).getString("stop_by"))
+    }
+
     @Test fun theEndOfARecordingWritesOneTxrunLineWithoutItsText() {
         val name = "2026-12-02_10-00-00_manual_0a1b2c3d4e5f"
         Tx.file(c, name).writeText("old")

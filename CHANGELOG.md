@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.19.2
+
+- Debug record: every stop now says who caused it. The `act Stop id=<id> by=<cause>` line and the `recording stop` line carry `by`, the `recording <id> saved=…` line ends with `stop_by=<cause>`, and the `txrun` record has a `stop_by` field (null for a recording made before 1.19.2). Causes: `button` (main screen), `bubble`, `notification`, `call_end` (cellular call ended), `voip_end` (the audio mode ended and the 4 s grace ran out), `died` (the capture stopped by itself), `service_end` (the accessibility service was shut down).
+- Hang-up on a call over the internet: while the 4 s grace runs, the bubble shows «Se para en 3…» and the recording notification shows «Se para en» with a countdown. If the call audio comes back, both return to normal and the recording goes on; pressing stop during the grace stops at once. The grace length and the detection are unchanged.
+
 ## 1.19.1
 
 - Debug record: when a transcription of a recording ends (ok, empty, silent or failed) the app log gets one line `txrun {json}` with the recording name, its sha256, length and size, the language hint, the model that wrote the text, the models tried, the outcome and error, the total time (waits included), the number of pieces and, for every request, its model, masked key, piece, time, result (`ok`, `http_429`, `http_503`, `http_5xx`, `timeout`, `lost`, `rejected`, `empty`, `cooling`), HTTP code and tokens (in, out, thinking). It also says whether the run was a new text or a re-transcription (`kind`) and whether it started by itself or by hand (`trigger`). Never the text. The server's log copy carries it. 

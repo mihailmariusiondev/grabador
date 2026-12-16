@@ -44,6 +44,7 @@ class TxRun(private val rec: Library.Rec, private val kind: String, private val 
             .put("audio_s", rec.durationMs / 1000.0).put("bytes", rec.size).put("lang_hint", lang).put("family", nul(if (silent) null else "gemini")).put("model", nul(if (outcome == "ok" || outcome == "empty") model else null))
             .put("outcome", outcome).put("error", nul(err?.let { if (it is TxFail) "${it.kind}: ${it.loggable}" else AppLog.why(it) })).put("total_ms", System.currentTimeMillis() - t0)
             .put("chars", text?.length ?: 0).put("pieces", pieces).put("attempts", attempts).put("models_tried", JSONArray(tried.toList())).put("kind", kind).put("trigger", trigger)
+            .put("stop_by", nul(Facts(c)[rec.key]?.stopBy?.ifEmpty { null }))
     }
 
     /** Never throws: a record that cannot be made must not cost a transcription. */

@@ -20,7 +20,7 @@ class SessionTest {
     @Test fun outgoingAndIncoming() {
         val b = brain()
         assertEquals(Act.Start("id0", "saliente", null, true), b.onCall(OFFHOOK, true))
-        assertEquals(Act.Stop("id0"), b.onCall(IDLE, true))
+        assertEquals(Act.Stop("id0", "call_end"), b.onCall(IDLE, true))
         assertEquals(Act.None, b.closed("id0"))
         b.onNumber(RINGING, "+34612345678")
         b.onCall(RINGING, true)
@@ -42,7 +42,7 @@ class SessionTest {
         b.onCall(RINGING, true) // second call arrives
         assertEquals(Act.None, b.onCall(OFFHOOK, true)) // accepted: no second recorder
         assertTrue(b.ambiguous)
-        assertEquals(Act.Stop("id0"), b.onCall(IDLE, true))
+        assertEquals(Act.Stop("id0", "call_end"), b.onCall(IDLE, true))
         b.closed("id0")
         assertFalse(b.ambiguous)
 
@@ -71,7 +71,7 @@ class SessionTest {
         val b = brain()
         b.userStart()
         b.onCall(OFFHOOK, true)
-        assertEquals(Act.Stop("id0"), b.userStop("id0"))
+        assertEquals(Act.Stop("id0", "button"), b.userStop("id0"))
         assertEquals(Act.None, b.closed("id0"))
         assertNull(b.id)
     }
@@ -79,7 +79,7 @@ class SessionTest {
     @Test fun hangUpAndStopTapRace() {
         val b = brain()
         b.onCall(OFFHOOK, true)
-        assertEquals(Act.Stop("id0"), b.onCall(IDLE, true))
+        assertEquals(Act.Stop("id0", "call_end"), b.onCall(IDLE, true))
         assertEquals(Act.None, b.userStop("id0")) // the tap arrives while closing: nothing twice
         b.closed("id0")
         assertEquals(Act.None, b.userStop("id0")) // and after: never turns into a new recording
@@ -123,7 +123,7 @@ class SessionTest {
         assertEquals(Act.Start("id0", "voip", null, true), b.onVoip(true, true))
         assertEquals(Act.None, b.onCall(IDLE, true)) // a telephony state never ends a VoIP recording
         assertEquals(Act.None, b.onCall(OFFHOOK, true)) // and a cellular call opens no second recorder
-        assertEquals(Act.Stop("id0"), b.onVoip(false, true))
+        assertEquals(Act.Stop("id0", "voip_end"), b.onVoip(false, true))
         assertEquals(Act.None, b.closed("id0"))
         assertEquals(Act.None, b.onVoip(false, true)) // nothing to end
     }
@@ -141,10 +141,10 @@ class SessionTest {
         val b = brain()
         b.onVoip(true, true)
         b.onCall(RINGING, true)
-        assertEquals(Act.Stop("id0"), b.onVoip(false, true)) // the cellular call takes the audio mode away
+        assertEquals(Act.Stop("id0", "voip_end"), b.onVoip(false, true)) // the cellular call takes the audio mode away
         assertEquals(Act.None, b.onCall(OFFHOOK, true)) // mic still held by id0
         assertEquals(Act.Start("id1", "entrante", null, true), b.closed("id0"))
-        assertEquals(Act.Stop("id1"), b.onCall(IDLE, true)) // the cellular recording ends the cellular way
+        assertEquals(Act.Stop("id1", "call_end"), b.onCall(IDLE, true)) // the cellular recording ends the cellular way
     }
 
     @Test fun voipAppNames() {
@@ -159,7 +159,59 @@ class SessionTest {
         val b = brain()
         b.userStart()
         assertEquals(Act.None, b.died("other"))
-        assertEquals(Act.Stop("id0"), b.died("id0"))
+        assertEquals(Act.Stop("id0", "died"), b.died("id0"))
+    }
+
+    @Test fun everyStopNamesItsCause() {
+        assertEquals(Act.Stop("id0", "bubble"), brain().also { it.userStart() }.userStop("id0", "bubble"))
+        assertEquals(Act.Stop("id0", "notification"), brain().also { it.userStart() }.userStop("id0", "notification"))
+        assertEquals(Act.Stop("id0", "service_end"), brain().also { it.userStart() }.userStop("id0", "service_end"))
+        assertEquals(Act.Stop("id0", "button"), brain().also { it.onVoip(true, true) }.userStop("id0")) // a tap during a VoIP call is the button, not the call
+        assertEquals(Act.Stop("id0", "call_end"), brain().also { it.onCall(OFFHOOK, true) }.onCall(IDLE, true))
+        assertEquals(Act.Stop("id0", "voip_end"), brain().also { it.onVoip(true, true) }.onVoip(false, true))
+    }
+
+    @Test fun theActLineNamesTheCause() {
+        assertEquals("act Stop id=0a1b2c3d4e5f by=voip_end", actLine(Act.Stop("0a1b2c3d4e5f", "voip_end")))
+        assertEquals("act Start id=0a1b2c3d4e5f kind=voip auto=true", actLine(Act.Start("0a1b2c3d4e5f", "voip", null, true)))
+    }
+
+    @Test fun graceCountsDownThenStopsByItself() {
+        val b = brain()
+        b.onVoip(true, true)
+        assertNull(b.graceLeft(10_000))
+        b.voipEnding(14_000) // the mode left at 10 s, grace 4 s
+        assertEquals(4, b.graceLeft(10_000)); assertEquals(3, b.graceLeft(11_000)); assertEquals(1, b.graceLeft(13_999)); assertEquals(1, b.graceLeft(14_500)) // never 0 while it runs
+        assertEquals(Act.Stop("id0", "voip_end"), b.onVoip(false, true))
+        assertNull(b.graceLeft(14_000))
+    }
+
+    @Test fun modeComingBackCancelsTheGraceAndTheRecordingGoesOn() {
+        val b = brain()
+        b.onVoip(true, true)
+        b.voipEnding(14_000)
+        assertEquals(Act.None, b.onVoip(true, true)) // same recording continues
+        assertNull(b.graceEnd)
+        assertFalse(b.stopping)
+        assertEquals("id0", b.id)
+    }
+
+    @Test fun buttonDuringTheGraceStopsAtOnce() {
+        val b = brain()
+        b.onVoip(true, true)
+        b.voipEnding(14_000)
+        assertEquals(Act.Stop("id0", "button"), b.userStop("id0"))
+        assertNull(b.graceEnd)
+        assertEquals(Act.None, b.onVoip(false, true)) // the grace timer firing late finds nothing to stop
+    }
+
+    @Test fun noGraceForAManualRecordingOrNoRecording() {
+        val b = brain()
+        b.voipEnding(14_000)
+        assertNull(b.graceEnd)
+        b.userStart()
+        b.voipEnding(14_000)
+        assertNull(b.graceEnd) // a manual recording never counts down
     }
 
     @Test fun callLogMatch() {

@@ -13,7 +13,15 @@ sealed interface Act {
     data object None : Act
     /** Open the microphone for recording [id]; [kind] (entrante | saliente | llamada | manual) and [number] are frozen here. */
     data class Start(val id: String, val kind: String, val number: String?, val auto: Boolean) : Act
-    data class Stop(val id: String) : Act
+    /** [by] says who ended it (the log and the saved record name it): button | bubble | notification | call_end | voip_end | died | service_end. */
+    data class Stop(val id: String, val by: String) : Act
+}
+
+/** The log line for an act: `act <Start|Stop> id=… kind=… auto=…` / `act <Start|Stop> id=… by=<cause>` (release builds shorten the class name). */
+fun actLine(a: Act) = "act ${a.javaClass.simpleName} " + when (a) {
+    is Act.Start -> "id=${a.id} kind=${a.kind} auto=${a.auto}"
+    is Act.Stop -> "id=${a.id} by=${a.by}"
+    Act.None -> ""
 }
 
 /** 12 hex characters with at least one letter, so an id can never be mistaken for a phone number in an old name. */
@@ -61,6 +69,16 @@ class Brain(private val makeId: () -> String = ::newId) {
     /** The current recording was opened by [onVoip]: only the end of the VoIP call ends it, never a telephony state. */
     private var voip = false
 
+    /** SystemClock.elapsedRealtime at which the VoIP end grace runs out, null = no grace running: while set, the bubble counts down. */
+    var graceEnd: Long? = null
+        private set
+
+    /** The audio mode left the call mode: the VoIP recording stops by itself at [endsAt] unless the mode comes back ([onVoip] true) or someone stops it first. */
+    fun voipEnding(endsAt: Long) { if (voip && id != null && !stopping) graceEnd = endsAt }
+
+    /** Whole seconds left of the grace at [now] (4 .. 1), null = none running. */
+    fun graceLeft(now: Long): Int? = graceEnd?.let { ((it - now + 999) / 1000).toInt().coerceAtLeast(1) }
+
     /** Number from the deprecated listener, kept only for the ringing episode it belongs to. */
     fun onNumber(state: Int, number: String?) {
         if (state == CALL_STATE_RINGING) ringNumber = number else if (state == CALL_STATE_IDLE) ringNumber = null
@@ -85,7 +103,7 @@ class Brain(private val makeId: () -> String = ::newId) {
             }
             CALL_STATE_IDLE -> {
                 hadOffhook = false; ringNumber = null; pendingCall = null
-                if (auto && !voip) return stop(id)
+                if (auto && !voip) return stop(id, "call_end")
             }
         }
         return Act.None
@@ -96,17 +114,17 @@ class Brain(private val makeId: () -> String = ::newId) {
      * [active] = that mode is on (already settled: the service ignores a mode that flickers back within a few seconds).
      */
     fun onVoip(active: Boolean, autoOn: Boolean): Act = when {
-        active -> if (autoOn) start(Act.Start(makeId(), "voip", null, true)) else Act.None
-        voip -> stop(id)
+        active -> { graceEnd = null; if (autoOn) start(Act.Start(makeId(), "voip", null, true)) else Act.None }
+        voip -> stop(id, "voip_end")
         else -> Act.None
     }
 
     fun userStart(): Act = start(Act.Start(makeId(), "manual", null, false))
 
-    fun userStop(expected: String): Act = if (expected == id) stop(id) else Act.None
+    fun userStop(expected: String, by: String = "button"): Act = if (expected == id) stop(id, by) else Act.None
 
     /** The capture ended on its own (read error, codec or disk failure). */
-    fun died(expected: String): Act = userStop(expected)
+    fun died(expected: String): Act = userStop(expected, "died")
 
     /** Android refused or the microphone failed before anything was recorded. */
     fun startFailed(expected: String) = closed(expected)
@@ -114,7 +132,7 @@ class Brain(private val makeId: () -> String = ::newId) {
     /** The writer has closed and the microphone is released: the next recording may start. */
     fun closed(expected: String): Act {
         if (expected != id) return Act.None
-        id = null; auto = false; stopping = false; ambiguous = false; voip = false
+        id = null; auto = false; stopping = false; ambiguous = false; voip = false; graceEnd = null
         val next = pendingCall.also { pendingCall = null }
         return if (next != null && call == CALL_STATE_OFFHOOK) start(next) else Act.None
     }
@@ -128,10 +146,11 @@ class Brain(private val makeId: () -> String = ::newId) {
         return a
     }
 
-    private fun stop(current: String?): Act {
+    private fun stop(current: String?, by: String): Act {
         if (current == null || stopping) return Act.None
         stopping = true
-        return Act.Stop(current)
+        graceEnd = null
+        return Act.Stop(current, by)
     }
 
     private fun taint() { if (id != null && auto) ambiguous = true }

@@ -138,12 +138,12 @@ class Recs(c: Context) {
  * [route] = output routes heard, in order, comma-separated (speaker | earpiece | bt | wired | other), [peak] = loudest 16-bit sample (-1 = unknown),
  * [input] = the microphone AudioRecord was really routed to, in order (mic | bt | wired | other): "bt,mic" = it fell back to the phone's own.
  */
-data class Fact(val source: String, val fgs: String, val route: String = "", val peak: Int = -1, val input: String = "")
+data class Fact(val source: String, val fgs: String, val route: String = "", val peak: Int = -1, val input: String = "", val stopBy: String = "")
 
 class Facts(c: Context) {
     private val sp = c.getSharedPreferences("facts", Context.MODE_PRIVATE)
-    operator fun get(id: String): Fact? = sp.getString(id, null)?.let { JSONObject(it).run { Fact(getString("src"), getString("fgs"), optString("route"), optInt("peak", -1), optString("input")) } }
-    @Synchronized fun put(id: String, f: Fact) = sp.edit().putString(id, JSONObject().put("src", f.source).put("fgs", f.fgs).put("route", f.route).put("peak", f.peak).put("input", f.input).toString()).apply()
+    operator fun get(id: String): Fact? = sp.getString(id, null)?.let { JSONObject(it).run { Fact(getString("src"), getString("fgs"), optString("route"), optInt("peak", -1), optString("input"), optString("stop_by")) } }
+    @Synchronized fun put(id: String, f: Fact) = sp.edit().putString(id, JSONObject().put("src", f.source).put("fgs", f.fgs).put("route", f.route).put("peak", f.peak).put("input", f.input).put("stop_by", f.stopBy).toString()).apply()
     @Synchronized fun update(id: String, f: (Fact) -> Fact) { get(id)?.let { put(id, f(it)) } }
     fun forget(id: String) = sp.edit().remove(id).apply()
 }
