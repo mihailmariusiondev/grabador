@@ -1,0 +1,23 @@
+.gradle/
+build/
+local.properties
+*.jks
+*.keystore
+.idea/
+.kotlin/
+__pycache__/
+
+# Local call data and generated media
+*.m4a
+*.aac
+*.amr
+*.wav
+*.flac
+*.mp3
+*.ogg
+*.opus
+*.log
+*.env
+*.har
+/recordings/
+/transcripts/

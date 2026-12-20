@@ -1,0 +1,8 @@
+# Set these in the receiver's environment (for example a systemd EnvironmentFile). Use a private HTTPS reverse proxy.
+GRABADOR_BIND=127.0.0.1:8080
+# GRABADOR_DIR=/path/to/receiver-storage
+
+# One password for everybody ...
+# GRABADOR_TOKEN=
+# ... and/or one per phone: ${XDG_CONFIG_HOME:-~/.config}/grabador/tokens, lines "<label> <token>", read at every request.
+# Create one with: python3 receiver.py add-phone "<label>" --url https://grabador.example.com
