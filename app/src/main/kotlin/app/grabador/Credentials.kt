@@ -39,6 +39,16 @@ fun geminiStatus(l: Ledger, key: String, now: Long = System.currentTimeMillis(),
     }
 }
 
+/**
+ * When each of [models] can be asked again by some key, null = now: a model rests per key after a 429 or a 503 storm ([Ledger.coolUntil]) and a refused key rests for every model.
+ * This is what the Modelos block, the detail and the status line say; a key row's own status is [geminiStatus].
+ */
+fun modelPauses(l: Ledger, keys: List<String>, now: Long = System.currentTimeMillis(), models: List<String> = GEMINI_MODELS): List<Pair<String, Long?>> =
+    models.map { m -> m to keys.map(::GKey).minOfOrNull { k -> maxOf(l.coolUntil(k, m), l.refusedUntil(k)) }?.takeIf { it > now } }
+
+/** When Gemini as a whole can be asked again: null while some model has a free key (or there is no key at all). */
+fun geminiBackAt(pauses: List<Pair<String, Long?>>): Long? = pauses.takeIf { p -> p.isNotEmpty() && p.all { it.second != null } }?.minOf { it.second!! }
+
 /** What a configuration link carries. [toString] hides the secrets: this object may end up in a log line. */
 class SharedConfig(val server: BackupConfig?, val gemini: List<String>) {
     override fun toString() = "SharedConfig(server=${server != null}, gemini=${gemini.size})"

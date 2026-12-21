@@ -220,6 +220,7 @@ class Gemini(keys: List<String>, private val ledger: Ledger, private val languag
                 bad = false
                 val t0 = System.currentTimeMillis()
                 val line = "gemini model=$model key=${mask(k.token)} bytes=${b64.size}"
+                run?.sending(model, ks.indexOf(k) + 1, ks.size)
                 val (code, body, header) = try { post(k, model, b64, context) } catch (e: IOException) {
                     why = e.toString(); onProblem(why); diag("$line failed ms=${System.currentTimeMillis() - t0} ${AppLog.why(e)}")
                     run?.attempt(model, mask(k.token), System.currentTimeMillis() - t0, if (e is java.net.SocketTimeoutException) "timeout" else "lost"); break@turn

@@ -11,6 +11,7 @@ import java.nio.ByteBuffer
 import java.time.LocalDate
 import java.time.ZoneOffset
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.flow.MutableStateFlow
 
 // Transcription always happens on the phone, with the person's own keys, through Gemini only (Gemini.kt): one model writes a whole recording, and Whisper never runs.
 // A server, when there is one, only receives the audio, the text and the log: it never transcribes for the phone and the phone never waits for it.
@@ -54,6 +55,8 @@ class TxFail(val kind: String, msg: String, /** earlier retry than the next UTC 
     val loggable: String get() = message.orEmpty().replace(Regex("line repeated:.*"), "line repeated")
     /** What the pass reports once no model is left: the day's limit when the model is out until [retryMs], else busy. */
     fun final() = TxFail(if (retryMs != null) QUOTA else BUSY, message.orEmpty(), retryMs, bad)
+    /** Why, as a short code the screen turns into words ([reasonOf]); never the message itself, which may hold words of the call. */
+    val reason: String get() = reasonOf(kind, message.orEmpty())
     companion object {
         const val OFFLINE = "offline"  // kept for the state an older version stored: no route to the provider, retried when the network is back
         const val QUOTA = "quota"      // every Gemini key is at its daily limit or refused: retried when Gemini is back
@@ -62,6 +65,25 @@ class TxFail(val kind: String, msg: String, /** earlier retry than the next UTC 
         const val BUSY = "busy"        // Gemini failed (503, network, invalid answer) through every wait of the pass: the pass ends, WorkManager retries with backoff
         const val MODEL = "model"      // this model cannot finish the recording (out for the day, bad answer, busy for [MODEL_BUSY_PASSES] passes): [Tx.overModels] restarts the WHOLE recording on the next model
     }
+}
+
+/**
+ * The plain reason behind a failed pass, from its [kind] and the message Gemini.kt builds: busy (5xx), limit (429), cooling (every key resting), timeout (no answer in 5 min), network (the connection broke),
+ * repeated (an answer stuck on one line), rejected (an answer that failed the other checks), ruled_out (every model gave up on this recording today), quota, key, error.
+ * Only this code is stored ([Tx.WHY]): the screen never sees, and the prefs never hold, a message that could carry words of the call.
+ */
+fun reasonOf(kind: String, message: String): String = when {
+    kind == TxFail.KEY -> "key"
+    kind == TxFail.QUOTA -> "quota"
+    "line repeated" in message -> "repeated"
+    Regex("HTTP 5\\d\\d").containsMatchIn(message) -> "busy"
+    "HTTP 429" in message -> "limit"
+    "cooling" in message -> "cooling"
+    "ruled out" in message -> "ruled_out"
+    "SocketTimeoutException" in message -> "timeout"
+    "Exception" in message -> "network"
+    listOf("nothing said", "finishReason", "stops at", "no stamps", "past the end", "empty").any { it in message } -> "rejected"
+    else -> "error"
 }
 
 /**
@@ -207,11 +229,20 @@ fun retx(info: TxInfo?, manual: Boolean, usedToday: Int, pieces: Int, cap: Int =
     else -> Retx.Go
 }
 
+/**
+ * The recording being transcribed now, as the screen shows it: [kind] new | redo, the [model] asked (null before the first request), [piece] (0-based) of [pieces],
+ * the key [keyIndex] of [keyCount] the request went with, and [sentAt] (epoch ms) while a request is out, 0 while waiting for a turn.
+ */
+data class TxProgress(val key: String, val kind: String, val model: String?, val piece: Int, val pieces: Int, val keyIndex: Int, val keyCount: Int, val sentAt: Long)
+
 /** Glue: which recordings still need a text, where texts live (filesDir/texto/<name>.txt), when to try again. */
 object Tx {
-    /** Recording key being transcribed now, for the screen. */
-    @Volatile var running: String? = null
-        private set
+    /** What is being transcribed right now, for the screen and the notification; null between recordings. A StateFlow, written from the worker's thread: the screen collects it. */
+    val progress = MutableStateFlow<TxProgress?>(null)
+    /** Recording key being transcribed now. */
+    val running: String? get() = progress.value?.key
+    /** Told of every [progress] change by the running worker (its notification); null when no worker listens. */
+    @Volatile var listener: ((TxProgress?) -> Unit)? = null
     /** The record of the recording being transcribed now: the pass hands it to the transcriber so the requests land in it. */
     @Volatile private var current: TxRun? = null
     /** A new recording wants a pass: the re-transcription of old texts yields at its next recording boundary. */
@@ -221,6 +252,18 @@ object Tx {
     private const val REDO = "redo"
     /** TxStates key prefix: "<prefix><recording key>" = the Pacific day on which Gemini's answers for it failed the checks. */
     const val BAD = "bad:"
+    /** TxStates key prefix: "<prefix><recording key>" = "<[reasonOf] code>|<epoch ms>" of its last failed try; a code only, never a message. */
+    const val WHY = "why:"
+    private const val WORK = "tx"
+
+    /** [r] as the screen sees it now; also tells the [listener]. */
+    private fun publish(r: TxRun?) {
+        val p = r?.let { TxProgress(it.rec.key, it.kind, it.asking ?: it.tried.lastOrNull(), it.piece, maxOf(it.total, it.pieces), it.keyIndex, it.keyCount, it.sentAt) }
+        progress.value = p
+        listener?.invoke(p)
+    }
+
+    private fun start(r: TxRun): TxRun { r.onChange = { publish(r) }; current = r; publish(r); return r }
 
     fun dir(c: Context) = File(c.filesDir, "texto").apply { mkdirs() }
     fun file(c: Context, name: String) = File(dir(c), "$name.txt")
@@ -228,28 +271,35 @@ object Tx {
     /** Gemini pieces already done for recording [key] (see [PieceStore]). */
     fun pieces(c: Context, key: String) = File(c.filesDir, "gpieces/$key")
 
-    /** Right now on a background thread (after a recording is saved), plus the queued worker as the safety net. */
+    /**
+     * A pass right now (a recording was saved, «Reintentar»), through the one queued worker, so there is never a second pass nor a thread per tap, and WorkManager's next-try time stays true:
+     * a pass already running picks the new recording up when it ends ([TxWorker] queues one more when [urgent] is set); otherwise the queued one (maybe waiting out a backoff) is replaced by one that runs now.
+     * shortcut: a call that lands just as the running pass ends is picked up by the 15-minute watch at the latest.
+     */
     fun now(c: Context) {
         val app = c.applicationContext
         urgent = true
-        Thread {
-            val fail = runCatching { runAll(app) }.getOrElse { diag("tx pass crashed", it); TxFail(TxFail.ERROR, it.toString()) }
-            when (fail?.kind) {
-                null, TxFail.KEY -> {}
-                TxFail.QUOTA -> kick(app, fail!!.retryMs ?: untilNextUtcDay())
-                else -> kick(app) // offline, busy or error: the worker waits for the network, then backs off
-            }
-        }.start()
+        val infos = WorkManager.getInstance(app).getWorkInfosForUniqueWork(WORK)
+        infos.addListener({
+            val running = runCatching { infos.get() }.getOrDefault(emptyList()).any { it.state == WorkInfo.State.RUNNING }
+            if (running) diag("tx pass running: the new work waits for its end") else enqueue(app, 0, ExistingWorkPolicy.REPLACE, expedited = true)
+        }, Runnable::run)
     }
 
     /** Queue a pass when the network is up; [delayMs] for the daily limit (next UTC day). */
-    fun kick(c: Context, delayMs: Long = 0) {
-        diag("tx queued delayMs=$delayMs")
-        WorkManager.getInstance(c).enqueueUniqueWork("tx", if (delayMs > 0) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP,
+    fun kick(c: Context, delayMs: Long = 0) = enqueue(c, delayMs, if (delayMs > 0) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP, expedited = false)
+
+    private fun enqueue(c: Context, delayMs: Long, policy: ExistingWorkPolicy, expedited: Boolean) {
+        diag("tx queued delayMs=$delayMs policy=$policy")
+        WorkManager.getInstance(c).enqueueUniqueWork(WORK, policy,
             OneTimeWorkRequestBuilder<TxWorker>().setInitialDelay(delayMs, TimeUnit.MILLISECONDS)
+                .apply { if (expedited) setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST) }
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 60, TimeUnit.SECONDS).build())
     }
+
+    /** A new recording arrived while a pass ran: the pass that ends queues the next one. */
+    internal fun pendingUrgent() = urgent
 
     /** The «Volver a transcribir» action: [name] is queued for Gemini whatever made its text, outside the daily limit of the automatic ones. */
     fun redo(c: Context, name: String) {
@@ -276,7 +326,7 @@ object Tx {
         val engine = Transcriber(gemini)
         val models = gemini?.models ?: GEMINI_MODELS
         diag("tx pass: recordings=${recs.size} withText=${recs.count { file(c, it.name).isFile }} geminiKeys=${keys.size}")
-        val failed = transcribePending(c, recs, states) { r ->
+        val failed = transcribePending(c, recs, states, stopped) { r ->
             overModels(models) { m -> Library.frames(c, r.uri) { rate, ch, obj, frames -> engine.transcribeRecording(frames, rate, ch, obj, FilePieces(pieces(c, r.key)), m, silent = soundless(c, r), run = current) } } to info(engine)
         }
         if (failed != null && !noModelLeft(failed)) return failed // Gemini itself is down or out: the same answer would come for the next recording
@@ -295,32 +345,38 @@ object Tx {
      * Every published recording without a text, newest first, one at a time: [work] gives its text and who made it. Returns the failure that stopped the pass, or the first
      * [noModelLeft] one (the pass went on without that recording), null when all went through. Separate from [runAll] so the loop is testable without MediaStore.
      */
-    internal fun transcribePending(c: Context, recs: List<Library.Rec>, states: TxStates, work: (Library.Rec) -> Pair<String, TxInfo>): TxFail? {
+    internal fun transcribePending(c: Context, recs: List<Library.Rec>, states: TxStates, stopped: () -> Boolean = { false }, work: (Library.Rec) -> Pair<String, TxInfo>): TxFail? {
         var skipped: TxFail? = null
         for (r in recs) {
+            if (stopped()) return null // WorkManager stopped the worker (its 10-minute limit, constraints): what is done is kept, the next run goes on
             if (file(c, r.name).isFile || r.key in Library.busy) continue
-            running = r.key
-            val tx = TxRun(r, "new", if (states[r.key] == REDO) "manual" else "auto").also { current = it }
+            val tx = start(TxRun(r, "new", if (states[r.key] == REDO) "manual" else "auto"))
             try {
                 val (text, info) = work(r)
                 TxInfos(c)[r.key] = info
                 save(c, r.name, text)
                 diag("tx ${tag(r.key)} text saved (transcribed)")
                 tx.end(c, text)
+                Feed.add(Feed.TX_OK, tx.model ?: "")
                 pieces(c, r.key).deleteRecursively()
                 states[r.key] = null
+                states[WHY + r.key] = null
             } catch (e: TxFail) {
                 diag("tx ${tag(r.key)} failed ${e.kind}: ${e.loggable}")
                 tx.end(c, null, e)
+                states[WHY + r.key] = "${e.reason}|${System.currentTimeMillis()}"
                 states[r.key] = e.kind
+                Feed.add(Feed.TX_FAIL, e.reason)
                 if (noModelLeft(e)) { skipped = skipped ?: e; continue }
                 if (e.kind != TxFail.ERROR) return e
             } catch (e: Exception) {
                 diag("tx ${tag(r.key)} error", e)
                 tx.end(c, null, e)
+                states[WHY + r.key] = "error|${System.currentTimeMillis()}"
                 states[r.key] = TxFail.ERROR // unreadable file: kept, shown, retried on the next pass
             } finally {
-                running = null
+                current = null
+                publish(null)
                 GrabadorService.bump()
             }
         }
@@ -343,9 +399,8 @@ object Tx {
                 Retx.Skip, Retx.Full -> continue // Full: no room today for this one, a by-hand one further down may still go
                 Retx.Go -> {}
             }
-            running = r.key
             val before = requests()
-            val tx = TxRun(r, "redo", if (byHand) "manual" else "auto").also { current = it }
+            val tx = start(TxRun(r, "redo", if (byHand) "manual" else "auto"))
             try {
                 val (text, info) = work(r)
                 replace(c, r.name, text, kick)
@@ -355,9 +410,12 @@ object Tx {
                 pieces(c, r.key).deleteRecursively()
                 states[r.key] = null
                 states[BAD + r.key] = null
+                states[WHY + r.key] = null
             } catch (e: TxFail) {
                 diag("retx ${tag(r.key)} failed ${e.kind}${if (e.bad) " bad answer" else ""}: ${e.loggable}")
                 tx.end(c, null, e)
+                // a by-hand redo keeps its REDO mark on busy or offline (that mark is what asks again on the next pass); the code says why it waits
+                states[WHY + r.key] = "${e.reason}|${System.currentTimeMillis()}"
                 if (e.bad) { states[BAD + r.key] = today; states[r.key] = null; continue } // not Gemini's fault of the moment: skip it for the day, the rest go on
                 return if (e.kind == TxFail.QUOTA || e.kind == TxFail.KEY) null else e // Gemini out for the day or no key: nothing to retry before tomorrow; busy or offline: a later pass
             } catch (e: Exception) {
@@ -366,7 +424,8 @@ object Tx {
                 continue // unreadable file: it keeps the text it has
             } finally {
                 ledger.addRetx(requests() - before)
-                running = null
+                current = null
+                publish(null)
                 GrabadorService.bump()
             }
         }
@@ -379,6 +438,7 @@ object Tx {
         for (m in models) try { return work(m) } catch (e: TxFail) {
             if (e.kind != TxFail.MODEL) throw e
             diag("tx model $m cannot finish (${e.loggable}): the whole recording starts again on the next one")
+            Feed.add(Feed.MODEL_NEXT, m)
             last = e
         }
         throw (last ?: TxFail(TxFail.KEY, "no model")).let { if (it.kind == TxFail.MODEL) it.final() else it }
@@ -409,14 +469,29 @@ object Tx {
     }
 }
 
+/**
+ * The transcription pass. While a recording is being worked on it runs as a foreground worker with a quiet notification ([TxNotice]): the person sees it outside the app, and a pass of many minutes
+ * (requests take up to 5) is not stopped at WorkManager's 10-minute limit (https://developer.android.com/develop/background-work/background-tasks/persistent/how-to/long-running).
+ * A pass with nothing to do never shows it. If Android refuses the foreground start the pass goes on as before.
+ */
 class TxWorker(private val c: Context, p: WorkerParameters) : Worker(c, p) {
+    @Volatile private var refused = false
+
     override fun doWork(): Result = traced("tx") {
-        Tx.runAll(c, ::isStopped).let { fail -> when (fail?.kind) {
+        Tx.listener = { p -> if (p != null && !refused && !isStopped) foreground(p) }
+        val fail = try { Tx.runAll(c, ::isStopped) } finally { Tx.listener = null }
+        TxNotice.waiting(c, fail)
+        if (Tx.pendingUrgent() && !isStopped) Tx.kick(c, 1) // a recording saved during this pass: the next pass starts as this one ends
+        when (fail?.kind) {
             null -> Result.success()
             TxFail.QUOTA -> { Tx.kick(c, fail!!.retryMs ?: untilNextUtcDay()); Result.success() }
             TxFail.KEY -> Result.success() // new keys, typed or from a configuration link, queue a pass
             else -> Result.retry()
-        } }
+        }
+    }
+
+    private fun foreground(p: TxProgress) {
+        runCatching { setForegroundAsync(TxNotice.info(c, p)).get() }.onFailure { refused = true; diag("tx foreground refused, the pass goes on without it", it) }
     }
 }
 

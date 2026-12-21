@@ -117,3 +117,24 @@ class GrabadorApp : Application() {
         diagState(this, "start", force = true)
     }
 }
+
+/**
+ * The last [SIZE] things the app did, for Ajustes › Diagnóstico › Actividad: in memory only (gone when the process ends), each a [what] code and a safe [arg]
+ * (a model name, a reason code, a sync result, a recording kind), never a text, a number or a name.
+ */
+object Feed {
+    const val SIZE = 20
+    const val SAVED = "saved"
+    const val TX_OK = "tx_ok"
+    const val TX_FAIL = "tx_fail"
+    const val MODEL_NEXT = "model_next"
+    const val SYNC = "sync"
+
+    class Event(val at: Long, val what: String, val arg: String)
+
+    val events = kotlinx.coroutines.flow.MutableStateFlow<List<Event>>(emptyList())
+
+    fun add(what: String, arg: String = "", now: Long = System.currentTimeMillis()) {
+        synchronized(this) { events.value = (listOf(Event(now, what, arg)) + events.value).take(SIZE) }
+    }
+}
