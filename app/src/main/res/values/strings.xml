@@ -34,7 +34,6 @@
     <!-- home: record panel -->
     <string name="rec_start">Grabar</string>
     <string name="rec_stop">Parar</string>
-    <string name="rec_manual_hint">Grabación manual</string>
     <string name="rec_call">Grabando llamada</string>
     <string name="rec_stopping">Guardando…</string>
     <string name="rec_stopping_hint">Cerrando el archivo</string>
@@ -43,10 +42,10 @@
     <string name="retry">Reintentar</string>
 
     <!-- home: list -->
-    <string name="today">HOY</string>
-    <string name="yesterday">AYER</string>
+    <string name="today">Hoy</string>
+    <string name="yesterday">Ayer</string>
     <string name="empty_title">Aún no hay grabaciones</string>
-    <string name="empty_body">Las llamadas aparecen aquí al colgar. Para grabar tú, usa el botón de arriba.</string>
+    <string name="empty_body">Las llamadas aparecen aquí al colgar. Para grabar tú, pulsa Grabar.</string>
     <string name="kind_in">Entrante</string>
     <string name="kind_out">Saliente</string>
     <string name="kind_manual">Manual</string>
@@ -110,7 +109,6 @@
     <string name="backup_pending">pendiente</string>
     <string name="backup_failed">con error</string>
     <string name="backup_conflict">en conflicto</string>
-    <string name="share">Compartir</string>
     <string name="settings">Ajustes</string>
     <string name="back">Atrás</string>
     <string name="delete">Borrar grabación</string>
@@ -409,4 +407,7 @@
     <string name="own_name_none">Sin poner</string>
     <string name="own_name_field">Nombre</string>
 
+    <string name="more_options">Más opciones</string>
+    <string name="seek_to">Reproducir desde %1$s</string>
+    <string name="rec_actions">Acciones de la grabación</string>
 </resources>

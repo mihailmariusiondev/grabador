@@ -368,4 +368,33 @@ class Shots {
             sync = app.grabador.ui.SyncNow(false, 4, now + 9 * 60_000), ownName = "Persona Ejemplo",
             feed = listOf(Feed.Event(now - 60_000, Feed.TX_FAIL, "busy"), Feed.Event(now - 120_000, Feed.MODEL_NEXT, hydrogen), Feed.Event(now - 180_000, Feed.SAVED, "saliente"), Feed.Event(now - 400_000, Feed.SYNC, "offline"), Feed.Event(now - 900_000, Feed.TX_OK, "gemini-3.8-flash"))) },
         SettingsActions()) })
+
+    // --- 1.21.0 redesign: speaker labels, 200 % font, the error and recording states in both themes ---
+
+    private val dialog = "[00:00] Operadora: Taller Ejemplo, buenas tardes, ¿en qué puedo ayudarle?\n" +
+        "[00:04] Tú: Hola, llamaba por el coche, el que dejé el lunes.\n" +
+        "[00:09] Operadora: Ah sí, ya está listo. Puede pasar el jueves a las diez, o el viernes por la mañana si le va mejor.\n" +
+        "[00:21] Tú: El jueves a las diez me va bien.\n" +
+        "[00:24] Operadora: Perfecto, se lo apunto. Hasta el jueves.\n" +
+        "[00:27] Tú: Gracias, hasta luego."
+    private val spoken = call3.copy(preview = "Taller Ejemplo, buenas tardes, ¿en qué puedo ayudarle?")
+
+    @Test @Config(qualifiers = "w360dp-h1300dp-port-xxhdpi") fun detailSpeakers() = shot("detail-speakers") {
+        app.grabador.ui.DetailScreen(spoken, dialog, place("+34915123456"), { app.grabador.ui.PlayerUi(true, 9_000, 192_000) }, app.grabador.ui.DetailActions())
+    }
+    @Test @Config(qualifiers = "w360dp-h1300dp-port-xxhdpi") fun detailSpeakersDark() = shot("dark-detail-speakers", dark = true) {
+        app.grabador.ui.DetailScreen(spoken, dialog, place("+34915123456"), { app.grabador.ui.PlayerUi(false, 0, 192_000) }, app.grabador.ui.DetailActions())
+    }
+    @Test @Config(qualifiers = "w360dp-h2600dp-port-xxhdpi") fun detailSpeakersFont2() = shot("font-scale-2-detail-speakers", fontScale = 2f) {
+        app.grabador.ui.DetailScreen(spoken, dialog, place("+34915123456"), { app.grabador.ui.PlayerUi(false, 0, 192_000) }, app.grabador.ui.DetailActions())
+    }
+    @Test fun homeFont2() = shot("font-scale-2-home", fontScale = 2f, content = home(HomeState(null, server = Server(ServerKind.Ok), items = several)))
+    @Test fun recordingFont2() = shot("font-scale-2-recording-call", fontScale = 2f, content = home(HomeState(call, androidx.compose.runtime.mutableStateOf(app.grabador.ui.Pulse(83_000L, 0.55f)), items = several)))
+    @Test fun homeTxRunningFont2() = shot("font-scale-2-home-tx-running", fontScale = 2f, content = home(HomeState(null, server = Server(ServerKind.Ok), items = txRows, tx = txView(progress("t1", piece = 1, pieces = 3)))))
+    @Test fun darkRecordingWarnings() = shot("dark-recording-call-warnings", dark = true, content = home(HomeState(call, androidx.compose.runtime.mutableStateOf(app.grabador.ui.Pulse(83_000L, 0.4f, silenced = true, earpiece = true)), items = several)))
+    @Test fun darkErrorCannotRecord() = shot("dark-error-cannot-record", dark = true, content = home(HomeState(null, error = R.string.rec_failed, items = several.take(3))))
+    @Test fun darkEmpty() = shot("dark-empty", dark = true, content = home(HomeState(null, fix = null, server = Server(ServerKind.Ok))))
+    @Test @Config(qualifiers = "w360dp-h1300dp-port-xxhdpi") fun detailTxFailed() = detailTx(txRows[1].copy(tx = app.grabador.ui.TxState.Failed, wait = app.grabador.ui.TxWait("rejected", now - 300_000)), txView(), name = "detail-tx-failed")
+    @Test @Config(qualifiers = "w360dp-h1300dp-port-xxhdpi") fun detailTxRunningDark() = detailTx(txRows[0], txView(progress("t1", piece = 1, pieces = 3)), dark = true, name = "dark-detail-tx-running")
+    @Test @Config(qualifiers = "w900dp-h600dp-land-xhdpi") fun homeTablet() = shot("tablet-home", content = home(HomeState(null, server = Server(ServerKind.Ok), items = mixed)))
 }

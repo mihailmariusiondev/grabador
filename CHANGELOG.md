@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.21.0
+
+- New look, built on Material 3. The main screen is the list: a top app bar, one status line («Todo funciona», a calm card while Gemini transcribes or waits, or the one problem with its button), the search field and the recordings by day. **Grabar** is the screen's floating button instead of a 96 dp disc and its labels taking the top third, so about twice as many recordings fit on the first screen.
+- While recording, a red bar pinned at the bottom holds what is being recorded, the timer, the mic level, the live warnings and **Parar**; the list stays visible above it. After Parar the bar turns into **Guardando la grabación…** until the recording is in the list. The recording red is used for this and nothing else; the accent for everything the person does (play, search, links) is now ink blue, and errors keep Material's error colours.
+- Rows: who, then when and how long in one line (no clock and stopwatch icons), the first words of the text, and what its transcription is doing; play/pause at the end. Sharing the audio moved to a long press on the row (and stays in the detail). Day headers read «Hoy», «Ayer», «Martes 1 dic» instead of tracked capitals.
+- The detail: a Material top app bar with **Volver a transcribir** and **Borrar grabación** in its menu; Copiar texto, Compartir texto and Compartir audio as chips under the header; the transcript set like a script, each speaker's name in its own colour with the time beside it, and a tap on a line plays from there (TalkBack: «Reproducir desde 0:09»); long press still selects text across lines. The player is docked at the bottom. «Información» lists only what the app knows instead of a column of dashes.
+- System font (Roboto) with Material's type scale, tabular figures for times; the two bundled fonts and their licences are gone. Dark theme redone with the same roles. Lines stay at most 640 dp wide on a tablet or a wide window. At 200 % font size the rows wrap instead of cutting the time and the player keeps its buttons on their own line.
+- Behaviour, texts, the live progress and the speaker labels are unchanged; Gemini stays the only engine.
+
 ## 1.20.0
 
 - The screen says what is happening. A recording Gemini left busy shows **Gemini saturado: se reintenta solo** instead of the generic «Transcripción pendiente» (the pass stored `busy` and the screen only knew offline, quota, key and error). The recording being transcribed shows, on its row, in its detail and on the status line, the model, the piece of a long recording («parte 2 de 4», with a bar over the pieces), and how long Gemini has had the request («esperando respuesta 1:32»), live: the pass publishes it as it goes (`Tx.progress`, a StateFlow), so a pass of ten minutes no longer looks like «pendiente».

@@ -2,7 +2,7 @@
 <resources>
     <!-- Launch window: the OS paints it before Compose exists, so it follows the system night setting. -->
     <style name="Theme.Grabador" parent="@android:style/Theme.Material.Light.NoActionBar">
-        <item name="android:windowBackground">#FFFFFF</item>
+        <item name="android:windowBackground">#F9F9FC</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:windowLightNavigationBar">true</item>
     </style>

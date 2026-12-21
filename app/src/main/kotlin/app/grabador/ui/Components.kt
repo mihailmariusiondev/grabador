@@ -23,7 +23,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.grabador.R
 
-/** Dicta's text field skin: tonal fill, no border, an accent line only while focused. */
+/** The filled text field skin: tonal fill, no border, an accent line only while focused. */
 @Composable
 fun filledFieldColors(): TextFieldColors = TextFieldDefaults.colors(
     focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -32,7 +32,7 @@ fun filledFieldColors(): TextFieldColors = TextFieldDefaults.colors(
     unfocusedIndicatorColor = Color.Transparent,
 )
 
-/** Dicta's empty state: icon, one title, one sentence. */
+/** Empty state: icon, one title, one sentence. */
 @Composable
 fun EmptyState(icon: ImageVector, title: String, subtitle: String, modifier: Modifier = Modifier) {
     Column(
@@ -50,21 +50,21 @@ fun EmptyState(icon: ImageVector, title: String, subtitle: String, modifier: Mod
 
 /** Direction of a recording as an icon in a tonal disc, the same in the list and in the detail. [label] = describe it to TalkBack (off where text beside it already says it). */
 @Composable
-fun KindBadge(kind: String?, failed: Boolean = false, label: Boolean = true, size: Dp = 44.dp) {
+fun KindBadge(kind: String?, failed: Boolean = false, label: Boolean = true, size: Dp = 40.dp) {
     val cs = MaterialTheme.colorScheme
     val icon = when { failed -> Icons.Rounded.ErrorOutline; kind == "entrante" -> Icons.Rounded.CallReceived; kind == "saliente" -> Icons.Rounded.CallMade; kind == "llamada" || kind == "voip" -> Icons.Rounded.Call; else -> Icons.Rounded.Mic }
     val desc = if (label) stringResource(if (failed) R.string.rec_not_recorded else kindRes(kind)) else null
-    Box(Modifier.size(size).clip(CircleShape).background(if (failed) cs.errorContainer else cs.primaryContainer), contentAlignment = Alignment.Center) {
-        Icon(icon, desc, Modifier.size(size / 2), if (failed) cs.onErrorContainer else cs.onPrimaryContainer)
+    Box(Modifier.size(size).clip(CircleShape).background(if (failed) cs.errorContainer else cs.secondaryContainer), contentAlignment = Alignment.Center) {
+        Icon(icon, desc, Modifier.size(size / 2), if (failed) cs.onErrorContainer else cs.onSecondaryContainer)
     }
 }
 
-/** A section title with its icon in the accent colour. */
+/** A section title: Material's title-small in the primary ink, its icon beside it, read as a heading. */
 @Composable
 fun SectionTitle(icon: ImageVector, title: Int, modifier: Modifier = Modifier) {
     Row(modifier.semantics(mergeDescendants = true) { heading() }, verticalAlignment = Alignment.CenterVertically) {
-        Icon(icon, null, Modifier.size(24.dp), MaterialTheme.colorScheme.primary)
-        Text(stringResource(title), Modifier.padding(start = Spacing.md), style = MaterialTheme.typography.titleMedium)
+        Icon(icon, null, Modifier.size(20.dp), MaterialTheme.colorScheme.primary)
+        Text(stringResource(title), Modifier.padding(start = Spacing.md), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
     }
 }
 
@@ -84,12 +84,17 @@ fun barsPadding(extra: Dp = 24.dp, bottomBar: Boolean = true, ime: Boolean = fal
     return PaddingValues(b.calculateStartPadding(d), b.calculateTopPadding(), b.calculateEndPadding(d), bottom + extra)
 }
 
-/** The bar every screen but the main one starts with: back, the title and, at the end, an action. */
+/**
+ * The Material top app bar of every screen but the main one: back, the title and, at the end, its actions.
+ * [insets]: none by default, for a bar inside a page that already pads for the status bar; a Scaffold's bar passes the status bar's.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun TopBar(title: String, back: () -> Unit, trailing: @Composable () -> Unit = {}) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        IconButton(back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.back)) }
-        Text(title, Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.headlineMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        trailing()
-    }
+fun TopBar(title: String, back: () -> Unit, insets: WindowInsets = WindowInsets(0), trailing: @Composable RowScope.() -> Unit = {}) {
+    TopAppBar(
+        title = { Text(title, Modifier.semantics { heading() }, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        navigationIcon = { IconButton(back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.back)) } },
+        actions = trailing, windowInsets = insets,
+        colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
+    )
 }

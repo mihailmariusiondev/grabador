@@ -26,8 +26,8 @@ const val SKIP_MS = 10_000L
 fun speedText(s: Float) = (if (s % 1f == 0f) s.toInt().toString() else "%.1f".format(Locale.forLanguageTag("es-ES"), s)) + "×"
 
 /**
- * The one player, in the list and in the detail: a bar to drag (the sound follows when the finger lifts, so the bar does not fight the position updates), the time as "now / total",
- * and back 10 s, pause/resume, forward 10 s. [fallbackMs] is the length MediaStore knows, used until the player says its own.
+ * The one player, in the list and in the detail: a bar to drag (the sound follows when the finger lifts, so the bar does not fight the position updates), then one row with the time
+ * as "now / total", back 10 s, pause/resume, forward 10 s and the speed. [fallbackMs] is the length MediaStore knows, used until the player says its own.
  */
 @Composable
 fun PlayerBar(p: PlayerUi, fallbackMs: Long, a: PlayerActions, modifier: Modifier = Modifier) {
@@ -39,19 +39,20 @@ fun PlayerBar(p: PlayerUi, fallbackMs: Long, a: PlayerActions, modifier: Modifie
         Slider(
             value = fraction, onValueChange = { dragging = it },
             onValueChangeFinished = { dragging?.let { a.seek((it * total).toLong()) }; dragging = null },
-            enabled = total > 0, modifier = Modifier.semantics { contentDescription = bar },
+            enabled = total > 0, modifier = Modifier.height(36.dp).semantics { contentDescription = bar },
         )
-        Text("${mmss((fraction * total).toLong())} / ${mmss(total)}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("${mmss((fraction * total).toLong())} / ${mmss(total)}", style = MaterialTheme.typography.labelLarge.tabular, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        // its own line under the time, so a large font never squeezes the buttons
         Box(Modifier.fillMaxWidth()) {
             Row(Modifier.align(Alignment.Center), verticalAlignment = Alignment.CenterVertically) {
-                IconButton({ a.skip(-SKIP_MS) }) { Icon(Icons.Rounded.Replay10, stringResource(R.string.skip_back), Modifier.size(32.dp)) }
-                FilledIconButton(a.toggle, Modifier.size(56.dp)) {
-                    Icon(if (p.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, stringResource(if (p.playing) R.string.pause else R.string.play), Modifier.size(32.dp))
+                IconButton({ a.skip(-SKIP_MS) }) { Icon(Icons.Rounded.Replay10, stringResource(R.string.skip_back)) }
+                FilledIconButton(a.toggle, Modifier.padding(horizontal = Spacing.sm).size(56.dp)) {
+                    Icon(if (p.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, stringResource(if (p.playing) R.string.pause else R.string.play), Modifier.size(28.dp))
                 }
-                IconButton({ a.skip(SKIP_MS) }) { Icon(Icons.Rounded.Forward10, stringResource(R.string.skip_forward), Modifier.size(32.dp)) }
+                IconButton({ a.skip(SKIP_MS) }) { Icon(Icons.Rounded.Forward10, stringResource(R.string.skip_forward)) }
             }
             val speed = stringResource(R.string.player_speed, speedText(p.speed))
-            TextButton(a.speed, Modifier.align(Alignment.CenterEnd).heightIn(min = 48.dp).semantics { contentDescription = speed }) { Text(speedText(p.speed), style = MaterialTheme.typography.titleSmall) }
+            TextButton(a.speed, Modifier.align(Alignment.CenterEnd).heightIn(min = 48.dp).semantics { contentDescription = speed }) { Text(speedText(p.speed), style = MaterialTheme.typography.labelLarge) }
         }
     }
 }
