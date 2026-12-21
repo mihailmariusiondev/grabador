@@ -31,6 +31,9 @@ class GrabadorService : AccessibilityService() {
         /** Observed by the main screen: null = idle. Written on the main thread only. */
         var live by mutableStateOf<Live?>(null)
             private set
+        /** A recording that was stopped and is being saved (call-log number, file export: up to ~20 s), shown on the main screen until it is in the list; null = none. Written on the main thread only. */
+        var saving by mutableStateOf<Live?>(null)
+            private set
         /** String resource of the last failure (could not record, could not save), shown on the main screen until the next start works. */
         var error by mutableStateOf<Int?>(null)
         /** Bumped when a finished recording lands in the library or an attempt failed, so the list redraws. */
@@ -100,6 +103,11 @@ class GrabadorService : AccessibilityService() {
 
     /** Level of the microphone, 0..1, for the main screen. */
     val level get() = recorder?.level ?: 0f
+    /** Android is handing the recording silence right now (call audio policy, the mic privacy switch), for the live panel. */
+    val silenced get() = recorder?.silenced == true
+    /** The call is on the earpiece right now (the other side may not be heard), from the 2-second route check. */
+    @Volatile var onEarpiece = false
+        private set
 
     override fun onServiceConnected() {
         diag("accessibility service connected")
@@ -225,20 +233,29 @@ class GrabadorService : AccessibilityService() {
         }
     }
 
+    /**
+     * Opens the microphone and the encoder on their own thread (AudioRecord, MediaCodec and the file take about half a second on a call: measured 565 ms on the main thread, 21/12/2026),
+     * then goes on on the main thread. A stop that arrives meanwhile ([cancelled]) closes the capture at once: nothing is kept, as before.
+     */
     private fun open(a: Act.Start, fgs: String) {
         if (cancelled == a.id) return abandon(a.id)
-        val r = try {
-            getSystemService(AudioManager::class.java).let { am -> Recorder(this, File(Library.pendingDir(this), "${a.id}.aac"), am, wantedInput(am)) }
-        } catch (t: Throwable) {
-            diag("recorder start failed", t)
-            return fail(a, R.string.rec_failed, "rec")
-        }
+        Thread({
+            val r = runCatching { getSystemService(AudioManager::class.java).let { am -> Recorder(this, File(Library.pendingDir(this), "${a.id}.aac"), am, wantedInput(am)) } }
+            handler.post {
+                r.onFailure { diag("recorder start failed", it); fail(a, R.string.rec_failed, "rec") }.onSuccess { opened(a, fgs, it) }
+            }
+        }, "grabador-open").start()
+    }
+
+    private fun opened(a: Act.Start, fgs: String, r: Recorder) {
+        if (cancelled == a.id) { r.stop(); Thread { r.join(); r.file.delete() }.start(); return abandon(a.id) }
         diag("recording started id=${a.id} kind=${a.kind} fgs=$fgs source=$SOURCE_NAME")
         facts.put(a.id, Fact(SOURCE_NAME, fgs))
         recorder = r
         fellBack = false
         error = null
         earpieceMs = 0
+        onEarpiece = false
         shownGrace = null
         live = Live(a.id, a.kind, r.startedAt, if (a.kind == "entrante") a.number else null)
         noteRoute(a.id)
@@ -298,7 +315,8 @@ class GrabadorService : AccessibilityService() {
                 routeLabel(r.routedType)?.let { got -> facts.update(id) { f -> if (f.input.substringAfterLast(',') == got) f else f.copy(input = if (f.input.isEmpty()) got else "${f.input},$got") } }
             }
             if (label != null) facts.update(id) { f -> if (f.route.substringAfterLast(',') == label) f else f.copy(route = if (f.route.isEmpty()) label else "${f.route},$label") }
-            if (earpieceSample(live?.kind, comm)) earpieceMs += 2000
+            onEarpiece = earpieceSample(live?.kind, comm)
+            if (onEarpiece) earpieceMs += 2000
         }
     }
 
@@ -328,7 +346,9 @@ class GrabadorService : AccessibilityService() {
             r.join()
             handler.post {
                 recorder = null
+                saving = live
                 live = null
+                onEarpiece = false
                 forceBubble = false
                 runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
                 act(brain.closed(id))
@@ -353,6 +373,7 @@ class GrabadorService : AccessibilityService() {
             recs[id] = final
             val saved = Library.save(this, r.file, fileName(final.start, final.kind, final.number, id), id)
             diag("recording $id saved=$saved kind=${final.kind} numberKnown=${final.number != null} peak=${r.peakMax} broken=${r.broken} silence=${r.silenceMark()} stop_by=$by")
+            Feed.add(Feed.SAVED, final.kind)
             if (saved == Library.Saved.Failed) {
                 handler.post { error = R.string.save_failed }
             }
@@ -361,7 +382,7 @@ class GrabadorService : AccessibilityService() {
             handler.post { error = R.string.save_failed }
         } finally {
             Library.busy -= id
-            handler.post { saved++ }
+            handler.post { saved++; if (saving?.id == id) saving = null }
             Sync.kick(this)
             Tx.now(this) // hang-up to searchable: no scheduler in between
         }

@@ -56,9 +56,11 @@ class Recorder(context: Context, val file: File, private val am: AudioManager, i
     val routedType get() = runCatching { rec.routedDevice?.type }.getOrNull()
 
     // Android may hand a running AudioRecord zeros (call audio policy, mic privacy toggle): those spans are counted here.
-    private var silencedSince = 0L
+    @Volatile private var silencedSince = 0L
     private var silencedMs = 0L
     private var endedAt = 0L
+    /** Android is handing this capture silence right now ([AudioRecordingConfiguration.isClientSilenced]). */
+    val silenced get() = silencedSince != 0L
     private val silenceCallback = object : AudioManager.AudioRecordingCallback() {
         override fun onRecordingConfigChanged(configs: List<AudioRecordingConfiguration>) = checkSilenced(configs)
     }

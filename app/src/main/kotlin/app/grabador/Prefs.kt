@@ -131,9 +131,10 @@ class Recs(c: Context) {
         Meta(o.getLong("start"), o.getString("kind"), o.optString("number").ifEmpty { null }, o.optString("uri").ifEmpty { null })
     }
     operator fun set(id: String, m: Meta) {
-        sp.edit().putString(id, JSONObject().put("start", m.start).put("kind", m.kind).put("number", m.number ?: "").put("uri", m.uri ?: "").toString()).commit()
+        sp.edit().putString(id, JSONObject().put("start", m.start).put("kind", m.kind).put("number", m.number ?: "").put("uri", m.uri ?: "").toString()).apply()
     }
-    fun remove(id: String) = sp.edit().remove(id).commit()
+    // apply(), not commit(): these are written on the main thread at the start of a call; the in-memory value is there at once and Android writes it to disk before the process may be stopped
+    fun remove(id: String) = sp.edit().remove(id).apply()
 }
 
 /**
