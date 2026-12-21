@@ -88,11 +88,11 @@ class Shots {
 
     @Test fun listPlayingDark() = shot("dark-list-playing", dark = true, content = home(HomeState(null, server = Server(ServerKind.Ok), items = several, playing = app.grabador.ui.Playing(several[0].name, app.grabador.ui.PlayerUi(false, 61_000, 192_000)))))
 
-    @Test fun recordingCall() = shot("recording-call", content = home(HomeState(call, androidx.compose.runtime.mutableStateOf(83_000L to 0.55f), items = several)))
+    @Test fun recordingCall() = shot("recording-call", content = home(HomeState(call, androidx.compose.runtime.mutableStateOf(app.grabador.ui.Pulse(83_000L, 0.55f)), items = several)))
 
-    @Test fun recordingCallNoNumber() = shot("recording-call-no-number", content = home(HomeState(app.grabador.Live("b", "saliente", 0, null), androidx.compose.runtime.mutableStateOf(7_000L to 0.2f), items = several)))
+    @Test fun recordingCallNoNumber() = shot("recording-call-no-number", content = home(HomeState(app.grabador.Live("b", "saliente", 0, null), androidx.compose.runtime.mutableStateOf(app.grabador.ui.Pulse(7_000L, 0.2f)), items = several)))
 
-    @Test fun recordingManual() = shot("recording-manual", content = home(HomeState(app.grabador.Live("c", "manual", 0, null), androidx.compose.runtime.mutableStateOf(3_725_000L to 0.8f), items = several)))
+    @Test fun recordingManual() = shot("recording-manual", content = home(HomeState(app.grabador.Live("c", "manual", 0, null), androidx.compose.runtime.mutableStateOf(app.grabador.ui.Pulse(3_725_000L, 0.8f)), items = several)))
 
     @Test fun pendingOffline() = shot(
         "pending-offline",
@@ -131,7 +131,7 @@ class Shots {
 
     @Test fun recordError() = shot("error-cannot-record", content = home(HomeState(null, error = R.string.rec_failed, items = several.take(3))))
 
-    @Test fun stopping() = shot("stopping", content = home(HomeState(call.copy(stopping = true), androidx.compose.runtime.mutableStateOf(184_000L to 0f), items = several)))
+    @Test fun stopping() = shot("stopping", content = home(HomeState(call.copy(stopping = true), androidx.compose.runtime.mutableStateOf(app.grabador.ui.Pulse(184_000L, 0f)), items = several)))
 
     @Test fun silenced() = shot(
         "silenced-row",
@@ -163,7 +163,7 @@ class Shots {
 
     @Test fun darkIdle() = shot("dark-list", dark = true, content = home(HomeState(null, server = Server(ServerKind.Pending, 1), items = several)))
 
-    @Test fun darkRecording() = shot("dark-recording-call", dark = true, content = home(HomeState(call, androidx.compose.runtime.mutableStateOf(83_000L to 0.55f), items = several)))
+    @Test fun darkRecording() = shot("dark-recording-call", dark = true, content = home(HomeState(call, androidx.compose.runtime.mutableStateOf(app.grabador.ui.Pulse(83_000L, 0.55f)), items = several)))
 
     @Test fun darkWarning() = shot("dark-accessibility-off", dark = true, content = home(HomeState(null, fix = Fix.Accessibility, items = several)))
 
@@ -178,16 +178,16 @@ class Shots {
     }
 
     @Test fun detail() = shot("detail") {
-        app.grabador.ui.DetailScreen(call3, talk, place("+34915123456"), app.grabador.ui.PlayerUi(true, 42_000, 192_000), app.grabador.ui.DetailActions())
+        app.grabador.ui.DetailScreen(call3, talk, place("+34915123456"), { app.grabador.ui.PlayerUi(true, 42_000, 192_000) }, app.grabador.ui.DetailActions())
     }
 
     @Test fun detailDark() = shot("dark-detail", dark = true) {
-        app.grabador.ui.DetailScreen(call3, talk, place("+34915123456"), app.grabador.ui.PlayerUi(false, 0, 192_000), app.grabador.ui.DetailActions())
+        app.grabador.ui.DetailScreen(call3, talk, place("+34915123456"), { app.grabador.ui.PlayerUi(false, 0, 192_000) }, app.grabador.ui.DetailActions())
     }
 
     @Test fun detailPending() = shot("detail-transcription-pending") {
         val r = app.grabador.ui.Item(call3.uri, call3.at, "saliente", "+40700001001", 421_000, Up.Pending, earpiece = true, tx = app.grabador.ui.TxState.Offline, name = "p")
-        app.grabador.ui.DetailScreen(r, null, place(r.number), app.grabador.ui.PlayerUi(), app.grabador.ui.DetailActions())
+        app.grabador.ui.DetailScreen(r, null, place(r.number), { app.grabador.ui.PlayerUi() }, app.grabador.ui.DetailActions())
     }
 
     @Test fun searchResults() = shot("search-results", content = home(HomeState(null, query = "taller jueves", items = several, results = listOf(
@@ -248,15 +248,15 @@ class Shots {
     )
 
     @Test @Config(qualifiers = "w360dp-h1500dp-port-xxhdpi") fun detailMarks() = shot("detail-marks") {
-        app.grabador.ui.DetailScreen(marked, talk, place("+34915123456"), app.grabador.ui.PlayerUi(false, 0, 192_000), app.grabador.ui.DetailActions())
+        app.grabador.ui.DetailScreen(marked, talk, place("+34915123456"), { app.grabador.ui.PlayerUi(false, 0, 192_000) }, app.grabador.ui.DetailActions())
     }
 
     @Test @Config(qualifiers = "w360dp-h1500dp-port-xxhdpi") fun detailMarksDark() = shot("dark-detail-marks", dark = true) {
-        app.grabador.ui.DetailScreen(marked, talk, place("+34915123456"), app.grabador.ui.PlayerUi(false, 0, 192_000), app.grabador.ui.DetailActions())
+        app.grabador.ui.DetailScreen(marked, talk, place("+34915123456"), { app.grabador.ui.PlayerUi(false, 0, 192_000) }, app.grabador.ui.DetailActions())
     }
 
     @Test @Config(qualifiers = "w360dp-h1900dp-port-xxhdpi") fun detailMarksBigFont() = shot("font-scale-1.3-detail-marks", fontScale = 1.3f) {
-        app.grabador.ui.DetailScreen(marked, talk, place("+34915123456"), app.grabador.ui.PlayerUi(false, 0, 192_000), app.grabador.ui.DetailActions())
+        app.grabador.ui.DetailScreen(marked, talk, place("+34915123456"), { app.grabador.ui.PlayerUi(false, 0, 192_000) }, app.grabador.ui.DetailActions())
     }
 
 
@@ -317,4 +317,55 @@ class Shots {
     @Test @Config(qualifiers = "w360dp-h2300dp-port-xxhdpi") fun shareKeys() = shot("share-dialog-keys", screen = true, act = { rule.onNodeWithText("Compartir configuración").performClick() }, content = { SettingsScreen(settings(), SettingsActions()) })
     @Test @Config(qualifiers = "w360dp-h2300dp-port-xxhdpi") fun shareKeysDark() = shot("dark-share-dialog-keys", dark = true, screen = true, act = { rule.onNodeWithText("Compartir configuración").performClick() }, content = { SettingsScreen(settings(), SettingsActions()) })
     @Test @Config(qualifiers = "w360dp-h2300dp-port-xxhdpi") fun settingsDisconnect() = shot("settings-disconnect-dialog", screen = true, act = { rule.onNodeWithText("Desconectar").performClick() }, content = { SettingsScreen(withServer, SettingsActions()) })
+
+    // --- 1.20.0: what is happening, on screen ---
+
+    private val clock = androidx.compose.runtime.mutableLongStateOf(1_766_311_000_000L) // a fixed «now»: the shots never depend on the hour they are made
+    private val now get() = clock.longValue
+    private val hydrogen = "gemini-4-hydrogen"
+    private fun progress(key: String, sentAgoMs: Long = 92_000, piece: Int = 0, pieces: Int = 1) = app.grabador.TxProgress(key, "new", hydrogen, piece, pieces, 2, 4, if (sentAgoMs >= 0) now - sentAgoMs else 0)
+    private val pausedAll = GEMINI_MODELS.mapIndexed { i, m -> m to (now + (6 + i) * 60_000L) }
+    private val txRows = listOf(
+        app.grabador.ui.Item(Uri.parse("content://media/t1"), call3.at, "entrante", "+34915123456", 192_000, Up.Done, tx = app.grabador.ui.TxState.Waiting, name = "t1", place = 1, queue = 3),
+        app.grabador.ui.Item(Uri.parse("content://media/t2"), call3.at.minusHours(1), "saliente", "+34600001001", 47_000, Up.Done, tx = app.grabador.ui.TxState.Busy, name = "t2", place = 2, queue = 3,
+            wait = app.grabador.ui.TxWait("busy", now - 300_000)),
+        app.grabador.ui.Item(Uri.parse("content://media/t3"), call3.at.minusHours(2), "manual", null, 305_000, Up.Done, tx = app.grabador.ui.TxState.Busy, name = "t3", place = 3, queue = 3),
+        app.grabador.ui.Item(Uri.parse("content://media/t4"), call3.at.minusHours(3), "entrante", "+34612345678", 88_000, Up.Done, name = "t4", preview = "Hola, te llamo por lo del presupuesto."),
+    )
+    private fun txView(p: app.grabador.TxProgress? = null, next: Long? = null, pauses: List<Pair<String, Long?>> = GEMINI_MODELS.map { it to null }) = app.grabador.ui.TxView(p, next, pauses, true, clock)
+
+    @Test fun homeTranscribingNow() = shot("home-tx-running", content = home(HomeState(null, server = Server(ServerKind.Ok), items = txRows, tx = txView(progress("t1")))))
+    @Test fun homeTranscribingDark() = shot("dark-home-tx-running", dark = true, content = home(HomeState(null, server = Server(ServerKind.Ok), items = txRows, tx = txView(progress("t1")))))
+    @Test fun homeWaitingForGemini() = shot("home-tx-waiting-next-try", content = home(HomeState(null, server = Server(ServerKind.Ok), items = txRows, tx = txView(next = now + 6 * 60_000))))
+    @Test fun homeGeminiPaused() = shot("home-tx-gemini-paused", content = home(HomeState(null, server = Server(ServerKind.Ok), items = txRows, tx = txView(pauses = pausedAll))))
+    @Test fun homeSaving() = shot("home-saving-after-stop", content = home(HomeState(null, server = Server(ServerKind.Ok), items = several, saving = call)))
+    @Test fun homeOkWithLastCopy() = shot("home-ok-last-copy", content = home(HomeState(null, server = Server(ServerKind.Ok), items = several, lastCopy = System.currentTimeMillis() - 120_000)))
+    @Test fun recordingWithWarnings() = shot("recording-call-warnings", content = home(HomeState(call, androidx.compose.runtime.mutableStateOf(app.grabador.ui.Pulse(83_000L, 0.4f, silenced = true, earpiece = true)), items = several)))
+    @Test fun uploadErrorPlainWords() = shot("upload-error-plain-words", content = home(HomeState(null, server = Server(ServerKind.Failed, 1), items = listOf(
+        rec(0, 14, 32, "entrante", "+34612345678", 192, Up.Failed("java.security.cert.CertPathValidatorException: Trust anchor for certification path not found.")), rec(0, 11, 5, "saliente", "+34915123456", 47),
+    ))))
+    @Test fun homeLongRecordingPieces() = shot("home-tx-running-pieces", content = home(HomeState(null, server = Server(ServerKind.Ok), items = txRows, tx = txView(progress("t1", piece = 1, pieces = 3)))))
+
+    private fun detailTx(r: app.grabador.ui.Item, t: app.grabador.ui.TxView, open: Boolean = false, dark: Boolean = false, name: String) = shot(name, dark = dark, act = { if (open) rule.onNodeWithText("Ver detalles").performClick() }) {
+        app.grabador.ui.DetailScreen(r, null, place(r.number), { app.grabador.ui.PlayerUi() }, app.grabador.ui.DetailActions(), tx = t)
+    }
+
+    @Test @Config(qualifiers = "w360dp-h1300dp-port-xxhdpi") fun detailRunning() = detailTx(txRows[0], txView(progress("t1", piece = 1, pieces = 3)), name = "detail-tx-running")
+    @Test @Config(qualifiers = "w360dp-h1300dp-port-xxhdpi") fun detailRunningDetails() = detailTx(txRows[0], txView(progress("t1")), open = true, name = "detail-tx-running-details")
+    @Test @Config(qualifiers = "w360dp-h1300dp-port-xxhdpi") fun detailBusy() = detailTx(txRows[1], txView(next = now + 6 * 60_000), name = "detail-tx-busy")
+    @Test @Config(qualifiers = "w360dp-h1500dp-port-xxhdpi") fun detailBusyDetails() = detailTx(
+        txRows[1].copy(wait = app.grabador.ui.TxWait("busy", now - 300_000, mapOf(hydrogen to 3), mapOf("gemini-3.8-flash" to now + 20 * 3_600_000L))),
+        txView(next = now + 6 * 60_000, pauses = listOf(hydrogen to now + 8 * 60_000, "gemini-3.8-flash" to null, "gemini-3.6-flash" to now + 14 * 3_600_000L)), open = true, name = "detail-tx-busy-details",
+    )
+    @Test @Config(qualifiers = "w360dp-h1500dp-port-xxhdpi") fun detailBusyDetailsDark() = detailTx(
+        txRows[1].copy(wait = app.grabador.ui.TxWait("timeout", now - 300_000, mapOf(hydrogen to 5))), txView(pauses = pausedAll), open = true, dark = true, name = "dark-detail-tx-paused-details",
+    )
+
+    @Test @Config(qualifiers = "w360dp-h3000dp-port-xxhdpi") fun settingsActivity() = shot("settings-models-activity-sync", content = { SettingsScreen(
+        settings(server = view()).let { b -> SettingsState(b.perms, b.auto, b.bubble, b.languages, b.server, b.keys, b.pending,
+            // the Modelos block compares with the real clock, like modelPauses
+            pauses = System.currentTimeMillis().let { t -> listOf(hydrogen to t + 8 * 60_000, "gemini-3.8-flash" to null, "gemini-3.6-flash" to t + 14 * 3_600_000L) },
+            sync = app.grabador.ui.SyncNow(false, 4, now + 9 * 60_000), ownName = "Persona Ejemplo",
+            feed = listOf(Feed.Event(now - 60_000, Feed.TX_FAIL, "busy"), Feed.Event(now - 120_000, Feed.MODEL_NEXT, hydrogen), Feed.Event(now - 180_000, Feed.SAVED, "saliente"), Feed.Event(now - 400_000, Feed.SYNC, "offline"), Feed.Event(now - 900_000, Feed.TX_OK, "gemini-3.8-flash"))) },
+        SettingsActions()) })
 }

@@ -68,12 +68,20 @@ fun SectionTitle(icon: ImageVector, title: Int, modifier: Modifier = Modifier) {
     }
 }
 
-/** Padding for a list that scrolls behind the system bars: the bars' size at its edges (not at the bottom when something below already has it), and [extra] after the last item. */
+/**
+ * Padding for a list that scrolls behind the system bars: the bars' size at its edges (not at the bottom when something below already has it), and [extra] after the last item.
+ * [ime]: the screen has a text field and no parent pads for the keyboard: the bottom is the navigation bar or the keyboard, whichever is taller, never both added (with a bar below, that bar pads for both).
+ */
 @Composable
-fun barsPadding(extra: Dp = 24.dp, bottomBar: Boolean = true): PaddingValues {
+fun barsPadding(extra: Dp = 24.dp, bottomBar: Boolean = true, ime: Boolean = false): PaddingValues {
     val b = WindowInsets.systemBars.asPaddingValues()
     val d = LocalLayoutDirection.current
-    return PaddingValues(b.calculateStartPadding(d), b.calculateTopPadding(), b.calculateEndPadding(d), (if (bottomBar) b.calculateBottomPadding() else 0.dp) + extra)
+    val bottom = when {
+        ime && bottomBar -> WindowInsets.navigationBars.union(WindowInsets.ime).asPaddingValues().calculateBottomPadding()
+        bottomBar -> b.calculateBottomPadding()
+        else -> 0.dp
+    }
+    return PaddingValues(b.calculateStartPadding(d), b.calculateTopPadding(), b.calculateEndPadding(d), bottom + extra)
 }
 
 /** The bar every screen but the main one starts with: back, the title and, at the end, an action. */

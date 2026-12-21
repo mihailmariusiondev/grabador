@@ -7,6 +7,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.pluralStringResource
@@ -64,7 +65,7 @@ internal fun wrapHost(origin: String) = java.net.URI(origin).rawAuthority.replac
 
 /** The saved server on one card: "Conectado a <host>" (and the latest copy) or the plain reason it is not, with the one button that opens the address and password. */
 @Composable
-fun ServerRow(v: ServerView, change: () -> Unit, modifier: Modifier = Modifier) {
+fun ServerRow(v: ServerView, change: () -> Unit, modifier: Modifier = Modifier, sync: SyncNow? = null) {
     val ok = v.verdict == ServerResult.Ok && !v.checking
     Surface(modifier.fillMaxWidth(), MaterialTheme.shapes.medium, MaterialTheme.colorScheme.surfaceVariant) {
         Column(Modifier.padding(Spacing.lg), verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
@@ -81,9 +82,27 @@ fun ServerRow(v: ServerView, change: () -> Unit, modifier: Modifier = Modifier) 
                 Verdict(v.verdict, v.checking)
                 Text(wrapHost(v.origin), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
             }
+            // what the backup worker is doing: copying now, or which try it is on and when the next runs
+            sync?.let { n ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (n.running) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Text(
+                        if (n.running) stringResource(R.string.sync_running) else stringResource(R.string.sync_retry, n.attempt, n.next?.let { app.grabador.hhmm(it) } ?: "—"),
+                        Modifier.padding(start = if (n.running) Spacing.sm else 0.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
             OutlinedButton(change, Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.server_change)) }
         }
     }
+}
+
+/** «libre», «en pausa hasta las 11:48» or, for a pause of more than 30 min (the day's limit, a refused key), «sin cuota hasta las 09:05». */
+@Composable
+fun modelStateText(until: Long?, now: Long = System.currentTimeMillis()): String = when {
+    until == null || until <= now -> stringResource(R.string.model_free)
+    until - now > 30 * 60_000 -> stringResource(R.string.model_quota, app.grabador.hhmm(until))
+    else -> stringResource(R.string.model_paused, app.grabador.hhmm(until))
 }
 
 /** "hace 5 min" for an epoch ms in the past. */
@@ -104,8 +123,8 @@ fun agoText(at: Long, now: Long = System.currentTimeMillis()): String {
  */
 @Composable
 fun ServerDialog(origin: String?, test: (String, String, (ServerResult) -> Unit) -> Unit, close: () -> Unit) {
-    var address by remember { mutableStateOf(origin.orEmpty()) }
-    var password by remember { mutableStateOf("") }
+    var address by rememberSaveable { mutableStateOf(origin.orEmpty()) } // survives a rotation
+    var password by remember { mutableStateOf("") } // on purpose not saveable: a secret never goes into the saved state
     var result by remember { mutableStateOf<ServerResult?>(null) }
     var testing by remember { mutableStateOf(false) }
     AlertDialog(

@@ -56,6 +56,10 @@ fun PlayerBar(p: PlayerUi, fallbackMs: Long, a: PlayerActions, modifier: Modifie
     }
 }
 
+/** [PlayerBar] reading the position [p] itself: its own restart scope, so the 5 reads a second while playing redraw this bar and nothing around it. */
+@Composable
+fun PlayerBar(p: () -> PlayerUi, fallbackMs: Long, a: PlayerActions, modifier: Modifier = Modifier) = PlayerBar(p(), fallbackMs, a, modifier)
+
 /** The new position after jumping [deltaMs] from [positionMs] in a recording of [totalMs]: never before the start or past the end. */
 fun skipTo(positionMs: Long, deltaMs: Long, totalMs: Long): Long = (positionMs + deltaMs).coerceIn(0, maxOf(0, totalMs))
 

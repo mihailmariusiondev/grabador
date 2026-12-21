@@ -6,6 +6,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -43,6 +44,24 @@ fun KeyDialog(close: () -> Unit, save: (String) -> Unit) {
             }
         },
         confirmButton = { TextButton({ save(text); close() }, enabled = ok) { Text(stringResource(R.string.key_save)) } },
+        dismissButton = { TextButton(close) { Text(stringResource(R.string.cancel)) } },
+    )
+}
+
+/** «Tu nombre»: one field, empty to stop telling Gemini. */
+@Composable
+fun NameDialog(current: String, close: () -> Unit, save: (String) -> Unit) {
+    var value by rememberSaveable { mutableStateOf(current) }
+    AlertDialog(
+        onDismissRequest = close,
+        title = { Text(stringResource(R.string.own_name_row)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                OutlinedTextField(value, { value = it.take(40) }, Modifier.fillMaxWidth(), singleLine = true, label = { Text(stringResource(R.string.own_name_field)) })
+                Text(stringResource(R.string.own_name_help), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        },
+        confirmButton = { TextButton({ save(value); close() }) { Text(stringResource(R.string.key_save)) } },
         dismissButton = { TextButton(close) { Text(stringResource(R.string.cancel)) } },
     )
 }

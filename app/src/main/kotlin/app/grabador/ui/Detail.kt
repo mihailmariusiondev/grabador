@@ -16,6 +16,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.style.TextDecoration
@@ -40,10 +41,13 @@ class DetailActions(
 )
 
 private val ES = Locale.forLanguageTag("es-ES")
+private val LONG_DAY = DateTimeFormatter.ofPattern("EEEE d MMM yyyy", ES)
+private val DATE_TIME = DateTimeFormatter.ofPattern("d MMM yyyy, HH:mm", ES)
+private val DAY_TIME = DateTimeFormatter.ofPattern("d MMM, HH:mm", ES)
 
 /** One recording: who and when, the player, the text, the three ways to take it out of the app, and (top right) deleting it from the phone. */
 @Composable
-fun DetailScreen(r: Item, text: String?, place: String?, player: PlayerUi, a: DetailActions, backup: Boolean = true) {
+fun DetailScreen(r: Item, text: String?, place: String?, player: () -> PlayerUi, a: DetailActions, backup: Boolean = true, tx: TxView = TxView()) {
     val cs = MaterialTheme.colorScheme
     val kind = r.kind?.let { stringResource(kindRes(it)) }
     val title = when {
@@ -52,8 +56,9 @@ fun DetailScreen(r: Item, text: String?, place: String?, player: PlayerUi, a: De
         else -> r.who ?: r.number?.let(::formatNumber) ?: stringResource(if (r.kind == "voip") R.string.kind_voip else R.string.number_hidden)
     }
     var asking by rememberSaveable { mutableStateOf(false) }
-    Column(Modifier.fillMaxSize().background(cs.background).systemBarsPadding()) {
-        TopBar(title, a.back) { IconButton({ asking = true }) { Icon(Icons.Rounded.Delete, stringResource(R.string.delete)) } }
+    // the background runs under the system bars; the top bar keeps clear of the status bar, the actions of the navigation bar, the sides of a cutout
+    Column(Modifier.fillMaxSize().background(cs.background).windowInsetsPadding(WindowInsets.systemBars.only(WindowInsetsSides.Horizontal))) {
+        Box(Modifier.statusBarsPadding()) { TopBar(title, a.back) { IconButton({ asking = true }) { Icon(Icons.Rounded.Delete, stringResource(R.string.delete)) } } }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = Spacing.gutter)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 KindBadge(r.kind, label = false, size = 48.dp)
@@ -63,7 +68,7 @@ fun DetailScreen(r: Item, text: String?, place: String?, player: PlayerUi, a: De
                         listOfNotNull(
                             kind.takeIf { place != null && r.kind != "manual" },
                             r.number?.takeIf { r.who != null }?.let(::formatNumber),
-                            r.at.format(DateTimeFormatter.ofPattern("EEEE d MMM yyyy", ES)).replaceFirstChar { it.uppercase(ES) } + ", " + timeSpan(r.at, r.durationMs),
+                            r.at.format(LONG_DAY).replaceFirstChar { it.uppercase(ES) } + ", " + timeSpan(r.at, r.durationMs),
                             r.durationMs.takeIf { it > 0 }?.let(::lasted),
                         ).joinToString(" · "),
                         style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant,
@@ -74,7 +79,7 @@ fun DetailScreen(r: Item, text: String?, place: String?, player: PlayerUi, a: De
             if (r.earpiece) Note(Icons.Rounded.Hearing, stringResource(R.string.earpiece), MaterialTheme.extended.warning)
             r.silent?.let { Note(Icons.Rounded.MicOff, stringResource(if (it == SILENT_ALL) R.string.silent_all else R.string.silent_part), cs.error) }
 
-            PlayerBar(player, r.durationMs, a.player, Modifier.padding(top = 20.dp))
+            PlayerBar(player, r.durationMs, a.player, Modifier.padding(top = 20.dp)) // the only reader of the position: the rest of this screen does not redraw 5 times a second
 
             SectionTitle(Icons.AutoMirrored.Rounded.Notes, R.string.transcript, Modifier.padding(top = Spacing.xl, bottom = Spacing.sm))
             if (text != null) {
@@ -98,16 +103,11 @@ fun DetailScreen(r: Item, text: String?, place: String?, player: PlayerUi, a: De
                 if (whisper) Note(Icons.Rounded.Warning, stringResource(R.string.whisper_flag), MaterialTheme.extended.warning)
                 val invented = remember(text, whisper) { if (whisper) hallucination(text) else null } // the player redraws this screen 5 times a second: not on every redraw
                 invented?.let { Note(Icons.Rounded.Warning, stringResource(R.string.whisper_halluc, it), cs.error) }
+                // a by-hand re-transcription running or waiting: the same card as a new one
+                if (tx.progress?.key == r.key || r.wait?.redo == true) TxCard(r, tx, a.retry, Modifier.padding(top = Spacing.sm))
                 TextButton(a.redo, Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.redo)) }
-            } else if (r.tx != TxState.Done) { // Done with no text yet = the text is still being read
-                Surface(Modifier.fillMaxWidth(), MaterialTheme.shapes.medium, cs.surfaceVariant) {
-                    Column(Modifier.padding(start = 16.dp, top = 12.dp, end = 8.dp, bottom = 4.dp)) {
-                        TxTag(r.tx)
-                        Text(stringResource(txHelp(r.tx), "Gemini"), Modifier.padding(top = 4.dp, end = 8.dp), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
-                        if (r.tx != TxState.Running) TextButton(a.retry, Modifier.align(Alignment.End).heightIn(min = 48.dp)) { Text(stringResource(R.string.retry)) }
-                        else Spacer(Modifier.height(8.dp))
-                    }
-                }
+            } else if (r.tx != TxState.Done || tx.progress?.key == r.key) { // Done with no text yet = the text is still being read
+                TxCard(r, tx, a.retry)
             }
             if (backup) Row(Modifier.padding(top = Spacing.lg), verticalAlignment = Alignment.Top) {
                 Icon(Icons.Rounded.CloudDone, null, Modifier.padding(top = 2.dp).size(16.dp), cs.onSurfaceVariant)
@@ -120,7 +120,7 @@ fun DetailScreen(r: Item, text: String?, place: String?, player: PlayerUi, a: De
             Spacer(Modifier.height(Spacing.lg))
         }
         // the actions stay reachable at the bottom while the text scrolls
-        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Action(Icons.Rounded.ContentCopy, R.string.copy_text, text != null, a.copy, Modifier.weight(1f))
             Action(Icons.Rounded.Share, R.string.share_audio, true, a.shareAudio, Modifier.weight(1f))
             Action(Icons.Rounded.Share, R.string.share_text, text != null, a.shareText, Modifier.weight(1f))
@@ -141,8 +141,7 @@ fun DetailScreen(r: Item, text: String?, place: String?, player: PlayerUi, a: De
 @Composable
 private fun Info(r: Item, backup: Boolean) {
     val none = stringResource(R.string.info_none)
-    val dateTime = DateTimeFormatter.ofPattern("d MMM yyyy, HH:mm", ES)
-    fun at(ms: Long) = java.time.Instant.ofEpochMilli(ms).atZone(java.time.ZoneId.systemDefault()).format(dateTime)
+    fun at(ms: Long) = java.time.Instant.ofEpochMilli(ms).atZone(java.time.ZoneId.systemDefault()).format(DATE_TIME)
     val route = r.fact?.route?.takeIf { it.isNotEmpty() }?.split(',')?.map { stringResource(routeName(it)) }?.joinToString(" → ")
         ?: listOfNotNull(if (r.bluetooth) stringResource(R.string.route_bt) else null, if (r.earpiece) stringResource(R.string.route_earpiece) else null).joinToString(" · ").ifEmpty { none }
     SectionTitle(Icons.Rounded.Info, R.string.info_title, Modifier.padding(top = Spacing.xl, bottom = Spacing.xs))
@@ -198,7 +197,57 @@ private fun Note(icon: ImageVector, text: String, tint: Color) {
     }
 }
 
+/**
+ * What the transcription of this recording is doing, in two lines, the rest one tap away: while it runs, the model, the piece and how long Gemini has had the request, with a bar;
+ * while it waits, why (in plain words) and when it is tried again, with Reintentar. «Ver detalles» adds the passes per model, the models ruled out for it, each model's pause, the key and the last failure.
+ */
+@Composable
+private fun TxCard(r: Item, t: TxView, retry: () -> Unit, modifier: Modifier = Modifier) {
+    val cs = MaterialTheme.colorScheme
+    val p = t.progress?.takeIf { it.key == r.key }
+    val w = r.wait
+    var open by rememberSaveable(r.name) { mutableStateOf(false) }
+    val small = MaterialTheme.typography.bodySmall
+    val red = p == null && (r.tx == TxState.Failed || r.tx == TxState.Key)
+    val bg = if (p != null) cs.secondaryContainer else if (red) cs.errorContainer else cs.surfaceContainerHigh
+    val ink = if (p != null) cs.onSecondaryContainer else if (red) cs.onErrorContainer else cs.onSurface
+    Surface(modifier.fillMaxWidth(), MaterialTheme.shapes.medium, bg) {
+        Column(Modifier.padding(start = 16.dp, top = 12.dp, end = 8.dp, bottom = 4.dp).semantics { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite }) {
+            if (p != null) {
+                Text(p.model?.let { stringResource(R.string.tx_now_title, modelName(it)) } ?: stringResource(R.string.tx_running), style = MaterialTheme.typography.titleSmall, color = ink)
+                TxNowLine(p, t.clock, small, ink)
+                TxBar(p, Modifier.padding(top = Spacing.sm, end = Spacing.sm))
+            } else {
+                if (w?.redo == true && r.tx == TxState.Done) Text(stringResource(R.string.redo_waiting), style = MaterialTheme.typography.titleSmall, color = ink) else TxTag(r.tx)
+                Text(w?.why?.let { stringResource(reasonRes(it)) } ?: stringResource(txHelp(r.tx), "Gemini"), Modifier.padding(top = 4.dp, end = 8.dp), style = small, color = ink)
+                if (r.tx != TxState.Key) WhenNext(t, small, ink)
+                if (r.queue > 1 && r.place > 0) Text(stringResource(R.string.tx_queue, r.place), style = small, color = ink)
+            }
+            if (open) TxDetails(w, p, t, small, ink)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                TextButton({ open = !open }, Modifier.heightIn(min = 48.dp)) { Text(stringResource(if (open) R.string.tx_details_hide else R.string.tx_details_show)) }
+                Spacer(Modifier.weight(1f))
+                if (p == null) Button(retry, Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.retry)) } // filled: a tonal button disappears on this card
+            }
+        }
+    }
+}
+
+@Composable
+private fun TxDetails(w: TxWait?, p: TxProgress?, t: TxView, style: androidx.compose.ui.text.TextStyle, ink: Color) {
+    val now = t.clock.value
+    fun day(ms: Long) = java.time.Instant.ofEpochMilli(ms).atZone(java.time.ZoneId.systemDefault()).format(DAY_TIME)
+    Column(Modifier.padding(top = Spacing.sm), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        w?.busy?.forEach { (m, n) -> Text(stringResource(R.string.tx_d_attempt, modelName(m), n, MODEL_BUSY_PASSES), style = style, color = ink) }
+        w?.gone?.forEach { (m, until) -> Text(stringResource(R.string.tx_d_gone, modelName(m), day(until)), style = style, color = ink) }
+        t.pauses.forEach { (m, until) -> Text(modelName(m) + ": " + modelStateText(until, now), style = style, color = ink) }
+        if (p != null && p.keyIndex > 0) Text(stringResource(R.string.tx_d_key, p.keyIndex, p.keyCount), style = style, color = ink)
+        if (w?.why != null && w.at > 0) Text(stringResource(R.string.tx_d_last, stringResource(reasonRes(w.why)), agoText(w.at, now)), style = style, color = ink)
+    }
+}
+
 private fun txHelp(tx: TxState) = when (tx) {
+    TxState.Busy -> R.string.tx_busy_help
     TxState.Offline -> R.string.tx_offline_help
     TxState.Quota -> R.string.tx_quota_help
     TxState.Key -> R.string.tx_key_help

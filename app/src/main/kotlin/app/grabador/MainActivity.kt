@@ -23,6 +23,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import app.grabador.ui.*
 import java.time.*
 import kotlinx.coroutines.*
@@ -91,9 +93,13 @@ private fun App(link: Uri?, playback: Playback, clearLink: () -> Unit) {
     var pasted by remember { mutableStateOf<SharedConfig?>(null) } // a configuration read from the clipboard, waiting for the person's answer; never saved across a restart
     var detail by rememberSaveable { mutableStateOf<String?>(null) } // name of the recording on screen
     var query by rememberSaveable { mutableStateOf("") }
-    val player by produceState(PlayerUi(), playback.current, playback.version) { // one read per action, and a read every 200 ms only while the sound runs
-        while (playback.current != null) { value = playback.ui(); if (!value.playing) break; delay(200) }
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    // one read per action, and a read every 200 ms only while the sound runs and the app is on screen; only the player bars read it (a State, not a value), so the screens around them do not redraw 5 times a second
+    val player = produceState(PlayerUi(), playback.current, playback.version) {
+        value = playback.ui()
+        if (playback.current != null) lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) { while (true) { value = playback.ui(); if (!value.playing) break; delay(200) } }
     }
+    val playing by remember { derivedStateOf { player.value.playing } }
     val playerActions = PlayerActions(
         toggle = { playback.current?.let { diag("ui play/pause ${tag(it)}"); playback.toggle() } },
         seek = { diag("ui seek ${it / 1000} s"); playback.seek(it) },
@@ -101,6 +107,7 @@ private fun App(link: Uri?, playback: Playback, clearLink: () -> Unit) {
         speed = { diag("ui speed"); playback.cycleSpeed() },
     )
     var auto by remember { mutableStateOf(prefs.auto) }
+    var ownName by remember { mutableStateOf(prefs.ownName) }
     var bubble by remember { mutableStateOf(prefs.bubble) }
     val uploads = remember { Uploads(ctx) }
     val host = remember { SnackbarHostState() }
@@ -109,7 +116,7 @@ private fun App(link: Uri?, playback: Playback, clearLink: () -> Unit) {
     val consent = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { res ->
         val name = deleting.also { deleting = null }
         diag("ui delete consent result=${res.resultCode}")
-        if (name != null && res.resultCode == android.app.Activity.RESULT_OK) { Library.forget(ctx, name); detail = null; tick++ }
+        if (name != null && res.resultCode == android.app.Activity.RESULT_OK) scope.launch { withContext(Dispatchers.IO) { Library.forget(ctx, name) }; detail = null; tick++ } // files and the search index: never on the main thread
         else scope.launch { host.showSnackbar(ctx.getString(R.string.delete_failed)) }
     }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
@@ -151,14 +158,33 @@ private fun App(link: Uri?, playback: Playback, clearLink: () -> Unit) {
 
     val live = GrabadorService.live // the service owns the state, so opening the app mid-call shows it at once
     val saved = GrabadorService.saved
-    val pulse = produceState(0L to 0f, live) {
-        while (live != null) {
-            value = (SystemClock.elapsedRealtime() - live.startedAt) to (GrabadorService.instance?.level ?: 0f)
-            delay(100)
+    val pulse = produceState(Pulse(), live) {
+        if (live != null) lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+            while (true) {
+                val sv = GrabadorService.instance
+                value = Pulse(SystemClock.elapsedRealtime() - live.startedAt, sv?.level ?: 0f, sv?.silenced == true, sv?.onEarpiece == true)
+                delay(100)
+            }
         }
     }
 
-    val items by produceState(emptyList<Item>(), tick, saved) { value = withContext(Dispatchers.IO) { loadItems(ctx, uploads, prefs.backup?.url.orEmpty()) } }
+    val previews = remember { java.util.concurrent.ConcurrentHashMap<String, Pair<Long, String?>>() }
+    // a burst of changes (every receipt a sync pass writes bumps tick) reloads the list once: a new key cancels the load still waiting
+    val items by produceState(emptyList<Item>(), tick, saved) {
+        if (value.isNotEmpty()) delay(300)
+        value = withContext(Dispatchers.IO) { loadItems(ctx, uploads, prefs.backup?.url.orEmpty(), previews) }
+    }
+    val progress by Tx.progress.collectAsStateWithLifecycle()
+    val wm = remember { androidx.work.WorkManager.getInstance(ctx) }
+    val txWork by remember { wm.getWorkInfosForUniqueWorkFlow("tx") }.collectAsStateWithLifecycle(emptyList())
+    val syncWork by remember { wm.getWorkInfosForUniqueWorkFlow("sync") }.collectAsStateWithLifecycle(emptyList())
+    val pending = items.count { it.uri != null && it.tx != TxState.Done }
+    // what changes by itself (a pause ending, a countdown): read every second while a request is out, else every 10 s, only while something waits and the app is on screen
+    val clock = produceState(System.currentTimeMillis(), progress != null, pending > 0 || settings) {
+        if (progress != null || pending > 0 || settings) lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+            while (true) { value = System.currentTimeMillis(); delay(if (progress != null) 1000 else 10_000) }
+        }
+    }
     fun isOnline() = ctx.getSystemService(ConnectivityManager::class.java).activeNetwork != null // what WorkManager's CONNECTED asks for
     val online = remember(tick) { isOnline() }
     val accessibility = remember(tick) { accessibilityOn(ctx) }
@@ -225,7 +251,21 @@ private fun App(link: Uri?, playback: Playback, clearLink: () -> Unit) {
         }
     }
     val ledger = remember { Ledger(ctx.getSharedPreferences("ledger", Context.MODE_PRIVATE)) }
-    val keyTick by produceState(0, settings) { var n = 0; while (settings) { delay(5000); value = ++n } } // the ledger changes from workers without a prefs listener: statuses re-read while Settings is open
+    val keyTick by remember { derivedStateOf { clock.value / 10_000 } } // the ledger changes from workers without a prefs listener: re-read with the clock
+    val pauses = remember(tick, keyTick) { modelPauses(ledger, prefs.geminiKeys) }
+    val txView = TxView(progress, nextRun(txWork), pauses, online, clock)
+    val retryTx: () -> Unit = {
+        val back = geminiBackAt(pauses)
+        val msg = when {
+            progress != null -> ctx.getString(R.string.retry_running)
+            !online -> ctx.getString(R.string.retry_offline)
+            back != null -> ctx.getString(R.string.retry_paused, hhmm(back))
+            else -> ctx.getString(R.string.retry_now)
+        }
+        diag("ui retry transcription running=${progress != null} online=$online paused=${back != null}")
+        Tx.now(ctx)
+        scope.launch { host.showSnackbar(msg) }
+    }
     val engines = remember(tick) { Engines(prefs.geminiKeys.size) }
     val languages = remember(tick) { prefs.languages }
     val languagesChosen = remember(tick) { prefs.languagesChosen }
@@ -240,7 +280,7 @@ private fun App(link: Uri?, playback: Playback, clearLink: () -> Unit) {
         if (shown != null) {
             val text by produceState<String?>(null, shown.name, tick, saved) { value = withContext(Dispatchers.IO) { Tx.text(ctx, shown.name)?.let(::tidy) } } // older texts have spaced stamps and tags
             DetailScreen(
-                shown, text, place(shown.number), if (playback.current == shown.name) player else PlayerUi(speed = playback.speed),
+                shown, text, place(shown.number), { if (playback.current == shown.name) player.value else PlayerUi(speed = playback.speed) },
                 DetailActions(
                     back = { detail = null },
                     player = if (playback.current == shown.name) playerActions else PlayerActions( // not loaded yet: the bar loads it and plays from where it was pointed
@@ -257,7 +297,7 @@ private fun App(link: Uri?, playback: Playback, clearLink: () -> Unit) {
                     },
                     shareAudio = { diag("ui share audio ${tag(shown.name)}"); ctx.share("audio/mp4", stream = shown.uri) },
                     shareText = { diag("ui share text ${tag(shown.name)}"); ctx.share("text/plain", text = text) },
-                    retry = { diag("ui retry transcription ${tag(shown.name)}"); Tx.now(ctx) },
+                    retry = retryTx,
                     redo = { diag("ui redo transcription ${tag(shown.name)}"); Tx.redo(ctx, shown.name); scope.launch { host.showSnackbar(ctx.getString(R.string.redo_started)) } },
                     delete = {
                         diag("ui delete ${tag(shown.name)}")
@@ -271,6 +311,7 @@ private fun App(link: Uri?, playback: Playback, clearLink: () -> Unit) {
                     },
                 ),
                 backup = prefs.backup != null,
+                tx = txView,
             )
         } else if (showSetup) SetupScreen(
             SetupState(perms, languages, keys.size, languagesChosen),
@@ -288,6 +329,10 @@ private fun App(link: Uri?, playback: Playback, clearLink: () -> Unit) {
                 server = serverView,
                 keys = keys,
                 pending = remember(items) { pendingLines(items) },
+                pauses = pauses,
+                sync = syncState(syncWork),
+                feed = Feed.events.collectAsStateWithLifecycle().value,
+                ownName = ownName,
             ),
             SettingsActions(
                 back = { settings = false },
@@ -298,6 +343,7 @@ private fun App(link: Uri?, playback: Playback, clearLink: () -> Unit) {
                 setAuto = { diag("ui setting auto=$it"); auto = it; prefs.auto = it; tick++ },
                 setBubble = { diag("ui setting bubble=$it"); bubble = it; prefs.bubble = it; GrabadorService.instance?.refresh() },
                 setLanguages = { diag("ui languages $it"); prefs.languages = it; tick++ },
+                setOwnName = { diag("ui own name set=${it.isNotBlank()}"); prefs.ownName = it; ownName = prefs.ownName },
                 paste = paste, testServer = testServer,
                 removeServer = { applyServer(null) },
                 addKey = { addKey(prefs, it); tick++; Tx.kick(ctx) },
@@ -324,7 +370,8 @@ private fun App(link: Uri?, playback: Playback, clearLink: () -> Unit) {
                 live, pulse, GrabadorService.error,
                 callsFix(accessibility, GrabadorService.connected, mic, phone, auto),
                 server, engines, online, items, query, results, free, languages, languagesChosen,
-                playback.current?.let { Playing(it, player) },
+                playback.current?.let { Playing(it, playing) { player.value } },
+                tx = txView, saving = GrabadorService.saving, lastCopy = serverView?.lastCopy,
             ),
             HomeActions(
                 start = {
@@ -349,7 +396,7 @@ private fun App(link: Uri?, playback: Playback, clearLink: () -> Unit) {
                 closePlayer = { diag("ui player closed"); playback.release() },
                 share = { diag("ui share audio ${tag(it.name)}"); ctx.share("audio/mp4", stream = it.uri) },
                 retry = { diag("ui retry upload"); Sync.kick(ctx) },
-                retryTx = { diag("ui retry transcription"); Tx.now(ctx) },
+                retryTx = retryTx,
                 open = { diag("ui open ${tag(it.name)}"); detail = it.name },
                 search = { query = it },
             ),
@@ -388,7 +435,7 @@ internal fun addKey(prefs: Prefs, text: String) {
 private const val PREVIEWS = 300
 
 /** The list, read off the main thread: published recordings with marks, backup and transcription state, plus attempts that recorded nothing. */
-private fun loadItems(ctx: Context, uploads: Uploads, url: String): List<Item> {
+private fun loadItems(ctx: Context, uploads: Uploads, url: String, previews: MutableMap<String, Pair<Long, String?>>): List<Item> {
     val marks = Marks(ctx)
     val bt = marks[Marks.BT]
     val ear = marks[Marks.EARPIECE]
@@ -401,19 +448,28 @@ private fun loadItems(ctx: Context, uploads: Uploads, url: String): List<Item> {
     val txInfos = TxInfos(ctx)
     val names = Library.contactNames(ctx)
     fun up(st: String?) = upState(st, url)
-    val recs = Library.list(ctx, 100_000).mapIndexed { i, r ->
+    val all = Library.list(ctx, 100_000)
+    // the transcription queue, as the pass walks it: newest first, those without a text that are not being recorded
+    val queue = all.filter { it.key !in Library.busy && !Tx.file(ctx, it.name).isFile }.withIndex().associate { (i, r) -> r.key to i + 1 }
+    val recs = all.mapIndexed { i, r ->
         val p = parseName(r.name, r.added)
         val key = idOf(r.name) ?: r.name.take(19) // marks: id since 0.6, date and time before
         val text = Tx.file(ctx, r.name)
+        val state = tx[r.key]
+        val modified = if (text.isFile) text.lastModified() else 0L
         val silent = if (key in silentAll) SILENT_ALL else if (key in silentPart) SILENT_PART else null
         Item(
             r.uri, p.at, p.kind, p.number, r.durationMs, up(uploads[r.key]), key in bt, key in recovered, silent, key in interrupted,
-            name = r.name, tx = if (text.isFile) TxState.Done else txState(tx[r.key], Tx.running == r.key), earpiece = key in ear,
+            name = r.name, tx = if (text.isFile) TxState.Done else txState(state, Tx.running == r.key), earpiece = key in ear,
             textUp = if (text.isFile) up(uploads[Uploads.TEXT + r.key]) else null,
             since = r.added * 1000, textSince = if (text.isFile) text.lastModified() else 0,
-            preview = if (i < PREVIEWS && text.isFile) text.bufferedReader().use { f -> CharArray(1000).let { b -> f.read(b).takeIf { it > 0 }?.let { n -> previewOf(String(b, 0, n)) } } } else null,
+            // read again only when the text file changed since the last load
+            preview = if (i < PREVIEWS && text.isFile) previews[r.name]?.takeIf { it.first == modified }?.second
+                ?: text.bufferedReader().use { f -> CharArray(1000).let { b -> f.read(b).takeIf { it > 0 }?.let { n -> previewOf(String(b, 0, n)) } } }.also { previews[r.name] = modified to it } else null,
             sizeBytes = r.size, fact = facts[r.key], txInfo = txInfos[r.key],
             upAt = confirmedAt(uploads[r.key], url), upSha = confirmed(uploads[r.key], url), who = p.number?.let { names[numberKey(it)] },
+            wait = if (!text.isFile || state == "redo") txWait(state, tx[Tx.WHY + r.key], Tx.pieces(ctx, r.key)) else null,
+            place = queue[r.key] ?: 0, queue = queue.size, key = r.key,
         )
     }
     val failed = marks[Marks.FAILED].mapNotNull { f ->
@@ -431,4 +487,14 @@ internal fun upState(st: String?, url: String): Up = when {
     st.startsWith("conflict:") -> Up.Conflict
     st.startsWith("err:") -> Up.Failed(st.removePrefix("err:"))
     else -> Up.Pending // a receipt from another receiver or from before 0.6: uploaded again to this one
+}
+
+/** When the queued transcription pass will run, from WorkManager: only for a pass waiting with a real time (ENQUEUED: a backoff, the day's limit), null for none, a running one, or one waiting only for the network. */
+internal fun nextRun(infos: List<androidx.work.WorkInfo>, now: Long = System.currentTimeMillis()): Long? =
+    infos.firstOrNull { it.state == androidx.work.WorkInfo.State.ENQUEUED }?.nextScheduleTimeMillis?.takeIf { it in (now + 1) until Long.MAX_VALUE }
+
+/** The backup worker as the server card says it: copying now, or the try it is on and when the next one runs (after a failed pass); null = nothing to say. */
+internal fun syncState(infos: List<androidx.work.WorkInfo>, now: Long = System.currentTimeMillis()): SyncNow? = when {
+    infos.any { it.state == androidx.work.WorkInfo.State.RUNNING } -> SyncNow(true)
+    else -> infos.firstOrNull { it.state == androidx.work.WorkInfo.State.ENQUEUED && it.runAttemptCount > 0 }?.let { w -> SyncNow(false, w.runAttemptCount + 1, w.nextScheduleTimeMillis.takeIf { it in (now + 1) until Long.MAX_VALUE }) }
 }

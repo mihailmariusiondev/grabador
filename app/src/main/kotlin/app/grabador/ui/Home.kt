@@ -1,6 +1,6 @@
 package app.grabador.ui
 
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -17,7 +17,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.runtime.saveable.rememberSaveable
+import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -36,10 +39,13 @@ import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-/** Everything the main screen draws. [live] null = idle. [pulse] (elapsed ms, mic level) changes ten times a second, so only the live panel reads it. */
+/** What the live panel shows ten times a second: elapsed ms, mic level 0..1, and the two live warnings (Android handing silence, the call on the earpiece). */
+data class Pulse(val elapsedMs: Long = 0, val level: Float = 0f, val silenced: Boolean = false, val earpiece: Boolean = false)
+
+/** Everything the main screen draws. [live] null = idle. [pulse] changes ten times a second, so only the live panel's leaves read it. */
 class HomeState(
     val live: Live?,
-    val pulse: State<Pair<Long, Float>> = mutableStateOf(0L to 0f),
+    val pulse: State<Pulse> = mutableStateOf(Pulse()),
     val error: Int? = null,
     val fix: Fix? = null,
     val server: Server = Server(ServerKind.Ok),
@@ -57,10 +63,21 @@ class HomeState(
     val languagesChosen: Boolean = true,
     /** The recording loaded in the player (playing or paused), null = no player bar. */
     val playing: Playing? = null,
+    /** What the transcription is doing now. */
+    val tx: TxView = TxView(),
+    /** A recording stopped and being saved (up to ~20 s for a call: the call log is read), null = none. */
+    val saving: Live? = null,
+    /** Epoch ms of the latest copy the server confirmed, null = none or no server. */
+    val lastCopy: Long? = null,
 )
 
-/** [name] = the recording in the player (Item.name), [ui] = where it is. */
-class Playing(val name: String, val ui: PlayerUi)
+/**
+ * [name] = the recording in the player (Item.name), [playing] whether the sound runs (the row's play/pause icon), [ui] where it is: read only by the player bar,
+ * which redraws 5 times a second while playing; the list around it does not.
+ */
+class Playing(val name: String, val playing: Boolean, val ui: () -> PlayerUi) {
+    constructor(name: String, ui: PlayerUi) : this(name, ui.playing, { ui })
+}
 
 class HomeActions(
     /** Grabar: always a new manual recording. */
@@ -85,14 +102,18 @@ class HomeActions(
 )
 
 private val ES = Locale.forLanguageTag("es-ES")
+// built once: a formatter per row and redraw was an allocation for every visible row
+private val DAY = DateTimeFormatter.ofPattern("EEEE d MMM", ES)
+private val SHORT_DAY = DateTimeFormatter.ofPattern("d MMM", ES)
 
 @Composable
 fun HomeScreen(s: HomeState, a: HomeActions, today: LocalDate = LocalDate.now()) {
     val hasServer = s.server.kind != ServerKind.Unset // no server, no upload state on any row
-    val soundOn = s.playing?.takeIf { it.ui.playing }?.name // the row whose play button says pause: a row only gets a yes or no, so the list does not follow the position
+    val soundOn = s.playing?.takeIf { it.playing }?.name // the row whose play button says pause: a row only gets a yes or no, so the list does not follow the position
     val days = remember(s.items) { s.items.groupBy { it.at.toLocalDate() } }
-    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).imePadding()) {
-        LazyColumn(Modifier.weight(1f), contentPadding = barsPadding(bottomBar = s.playing == null)) {
+    // no imePadding on the parent: the list's own bottom padding and the player card take the keyboard into account (navigation bar or keyboard, the larger), so it is never counted twice
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        LazyColumn(Modifier.weight(1f), contentPadding = barsPadding(bottomBar = s.playing == null, ime = true)) {
             // keyed: the items above the field come and go while searching, and an index-keyed field would be rebuilt (closing the keyboard) on the first key
             item(key = "title", contentType = "title") {
                 Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 4.dp).height(56.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -105,12 +126,13 @@ fun HomeScreen(s: HomeState, a: HomeActions, today: LocalDate = LocalDate.now())
             // One recording at a time: the top is either the idle panel or the live one, never both, never a start option while recording.
             if (s.live != null) item(key = "live", contentType = "panel") { LivePanel(s.live, s.pulse, a.stop) }
             else if (!searching) item(key = "idle", contentType = "panel") { IdlePanel(s, a) }
+            if (s.saving != null && !searching) item(key = "saving", contentType = "saving") { SavingPanel(s.saving) }
             item(key = "search", contentType = "search") { SearchField(s.query, a.search) }
             if (s.results != null) {
                 if (s.results.isEmpty()) item(key = "none", contentType = "empty") {
                     EmptyState(Icons.Rounded.SearchOff, stringResource(R.string.search_none_title), stringResource(R.string.search_none_body), Modifier.padding(top = 48.dp))
                 }
-                items(s.results, key = { "hit" + it.name }, contentType = { "row" }) { RecRow(it, s.online, hasServer, it.name == soundOn, a) }
+                items(s.results, key = { "hit" + it.name }, contentType = { "row" }) { RecRow(it, s.online, hasServer, it.name == soundOn, s.tx, a) }
                 return@LazyColumn
             }
             if (s.items.isEmpty()) item(key = "empty", contentType = "empty") {
@@ -118,7 +140,7 @@ fun HomeScreen(s: HomeState, a: HomeActions, today: LocalDate = LocalDate.now())
             }
             for ((day, rows) in days) {
                 item(key = "day$day", contentType = "day") { DayHeader(day, today) }
-                items(rows, key = { it.uri?.toString() ?: "failed${it.at}" }, contentType = { "row" }) { RecRow(it, s.online, hasServer, it.name == soundOn, a) }
+                items(rows, key = { it.uri?.toString() ?: "failed${it.at}" }, contentType = { "row" }) { RecRow(it, s.online, hasServer, it.name == soundOn, s.tx, a) }
             }
         }
         s.playing?.let { p -> PlayerCard(p, s.items.firstOrNull { it.name == p.name }, a) }
@@ -129,7 +151,7 @@ fun HomeScreen(s: HomeState, a: HomeActions, today: LocalDate = LocalDate.now())
 @Composable
 private fun PlayerCard(p: Playing, r: Item?, a: HomeActions) {
     Surface(Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surfaceContainer, tonalElevation = 3.dp) {
-        Column(Modifier.navigationBarsPadding().padding(start = 20.dp, end = 4.dp, bottom = 8.dp)) {
+        Column(Modifier.windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)).padding(start = 20.dp, end = 4.dp, bottom = 8.dp)) {
             Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(r?.let { itemTitle(it, false) } ?: stringResource(R.string.unknown_rec), Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 IconButton(a.closePlayer) { Icon(Icons.Rounded.Close, stringResource(R.string.player_close)) }
@@ -142,7 +164,7 @@ private fun PlayerCard(p: Playing, r: Item?, a: HomeActions) {
 @Composable
 private fun IdlePanel(s: HomeState, a: HomeActions) {
     Column(Modifier.fillMaxWidth().padding(bottom = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        RecordButton(live = false, level = 0f, onClick = a.start)
+        RecordButton(live = false, level = { 0f }, onClick = a.start)
         Text(stringResource(R.string.rec_start), Modifier.padding(top = 4.dp), style = MaterialTheme.typography.titleMedium)
         Text(stringResource(R.string.rec_manual_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (s.error != null) {
@@ -164,10 +186,18 @@ private fun IdlePanel(s: HomeState, a: HomeActions) {
     }
 }
 
+/**
+ * The recording now: what it is, the time, the mic level and Parar, plus a live warning while Android hands silence or the call is on the earpiece.
+ * [pulse] changes ten times a second: the timer reads only its seconds, the chips only their yes/no, and the level is read where it is drawn, so the panel itself does not redraw.
+ */
 @Composable
-private fun LivePanel(live: Live, pulse: State<Pair<Long, Float>>, onStop: (String) -> Unit) {
-    val (elapsedMs, level) = pulse.value
+private fun LivePanel(live: Live, pulse: State<Pulse>, onStop: (String) -> Unit) {
     val call = live.kind != "manual"
+    val seconds = remember(pulse) { derivedStateOf { pulse.value.elapsedMs / 1000 } }
+    val silenced = remember(pulse) { derivedStateOf { pulse.value.silenced } }
+    val earpiece = remember(pulse) { derivedStateOf { pulse.value.earpiece } }
+    val level = remember { Animatable(0f) }
+    LaunchedEffect(pulse) { snapshotFlow { pulse.value.level.coerceIn(0f, 1f) }.collectLatest { level.animateTo(it, tween(100)) } }
     Column(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 16.dp).padding(horizontal = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Column(Modifier.semantics { liveRegion = LiveRegionMode.Polite }, horizontalAlignment = Alignment.CenterHorizontally) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -183,10 +213,53 @@ private fun LivePanel(live: Live, pulse: State<Pair<Long, Float>>, onStop: (Stri
                 )
             }
         }
-        Text(timer(elapsedMs), Modifier.padding(top = 16.dp), style = MaterialTheme.typography.displayMedium)
-        LevelBar(level, Modifier.padding(top = 12.dp, bottom = 16.dp))
-        RecordButton(live = true, level = level, enabled = !live.stopping, onClick = { onStop(live.id) })
+        LiveTimer(seconds, Modifier.padding(top = 16.dp))
+        LevelBar({ level.value }, Modifier.padding(top = 12.dp, bottom = 16.dp))
+        LiveWarnings(silenced, earpiece)
+        RecordButton(live = true, level = { level.value }, enabled = !live.stopping, onClick = { onStop(live.id) })
         Text(stringResource(if (live.stopping) R.string.rec_stopping_hint else R.string.rec_stop), Modifier.padding(top = 4.dp), style = MaterialTheme.typography.titleMedium)
+    }
+}
+
+/** Redraws once a second, not ten times. */
+@Composable
+private fun LiveTimer(seconds: State<Long>, modifier: Modifier) = Text(timer(seconds.value * 1000), modifier, style = MaterialTheme.typography.displayMedium)
+
+/** «El micrófono recibe silencio» and «En el auricular»: what would otherwise only show on the row after the call. */
+@Composable
+private fun LiveWarnings(silenced: State<Boolean>, earpiece: State<Boolean>) {
+    val cs = MaterialTheme.colorScheme
+    Column(Modifier.padding(bottom = 12.dp).semantics { liveRegion = LiveRegionMode.Polite }, verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+        if (silenced.value) Chip(Icons.Rounded.MicOff, R.string.live_silenced, cs.errorContainer, cs.onErrorContainer)
+        if (earpiece.value) Chip(Icons.Rounded.Hearing, R.string.live_earpiece, cs.secondaryContainer, cs.onSecondaryContainer)
+    }
+}
+
+@Composable
+private fun Chip(icon: ImageVector, text: Int, bg: Color, ink: Color) {
+    Surface(shape = MaterialTheme.shapes.small, color = bg) {
+        Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon, null, Modifier.size(18.dp), ink)
+            Text(stringResource(text), Modifier.padding(start = Spacing.sm), style = MaterialTheme.typography.bodyMedium, color = ink)
+        }
+    }
+}
+
+/** After Parar, until the recording is in the list: closing the file, reading the call log for the number (up to ~15 s) and exporting it. */
+@Composable
+private fun SavingPanel(r: Live) {
+    val cs = MaterialTheme.colorScheme
+    Surface(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), MaterialTheme.shapes.medium, cs.secondaryContainer) {
+        Column(Modifier.padding(16.dp).semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.Save, null, Modifier.size(24.dp), cs.onSecondaryContainer)
+                Column(Modifier.padding(start = 12.dp)) {
+                    Text(stringResource(R.string.saving_title), style = MaterialTheme.typography.titleSmall, color = cs.onSecondaryContainer)
+                    Text(stringResource(if (r.kind == "manual" || r.kind == "voip") R.string.saving_manual else R.string.saving_call), style = MaterialTheme.typography.bodySmall, color = cs.onSecondaryContainer)
+                }
+            }
+            LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 12.dp))
+        }
     }
 }
 
@@ -195,13 +268,12 @@ private fun timer(ms: Long): String {
     return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60) else "%02d:%02d".format(s / 60, s % 60)
 }
 
-/** The one big button: Grabar (microphone) when idle, Parar (square) while recording, its halo breathing with the mic level. */
+/** The one big button: Grabar (microphone) when idle, Parar (square) while recording, its halo breathing with the mic [level], read where it is drawn. */
 @Composable
-private fun RecordButton(live: Boolean, level: Float, enabled: Boolean = true, onClick: () -> Unit) {
-    val halo by animateFloatAsState(1f + 0.3f * level, tween(120), label = "halo")
+private fun RecordButton(live: Boolean, level: () -> Float, enabled: Boolean = true, onClick: () -> Unit) {
     val haptic = LocalHapticFeedback.current
     Box(Modifier.size(136.dp), contentAlignment = Alignment.Center) {
-        if (live) Box(Modifier.size(96.dp).scale(halo).clip(CircleShape).background(MaterialTheme.colorScheme.primaryContainer))
+        if (live) Box(Modifier.size(96.dp).graphicsLayer { val h = 1f + 0.3f * level(); scaleX = h; scaleY = h }.clip(CircleShape).background(MaterialTheme.colorScheme.primaryContainer))
         Surface(
             { haptic.performHapticFeedback(HapticFeedbackType.LongPress); onClick() }, Modifier.size(96.dp).semantics { role = Role.Button }, enabled = enabled, shape = CircleShape,
             color = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -217,16 +289,16 @@ private fun RecordButton(live: Boolean, level: Float, enabled: Boolean = true, o
     }
 }
 
+/** The mic level, drawn from [level] in the draw phase: ten changes a second redraw a rectangle, never the composition. */
 @Composable
-private fun LevelBar(level: Float, modifier: Modifier = Modifier) {
-    val v by animateFloatAsState(level.coerceIn(0f, 1f), tween(100), label = "level")
+private fun LevelBar(level: () -> Float, modifier: Modifier = Modifier) {
     val desc = stringResource(R.string.rec_level)
+    val fill = MaterialTheme.colorScheme.primary
     Box(
         modifier.fillMaxWidth(0.6f).height(8.dp).clip(RoundedCornerShape(4.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            .semantics { contentDescription = desc; progressBarRangeInfo = ProgressBarRangeInfo(v, 0f..1f) },
-    ) {
-        Box(Modifier.fillMaxWidth(v).fillMaxSize().background(MaterialTheme.colorScheme.primary))
-    }
+            .semantics { contentDescription = desc }
+            .drawBehind { drawRect(fill, size = size.copy(width = size.width * level().coerceIn(0f, 1f))) },
+    )
 }
 
 @Composable
@@ -246,7 +318,7 @@ private fun StatusLine(s: HomeState, a: HomeActions) {
     val cs = MaterialTheme.colorScheme
     val issue = issue(s.fix, s.engines, s.server, s.freeBytes < LOW_SPACE, s.languagesChosen, s.items.any { it.tx == TxState.Failed || it.tx == TxState.Key })
     val ok = issue == null
-    var picking by remember { mutableStateOf(false) }
+    var picking by rememberSaveable { mutableStateOf(false) } // survives a rotation with the dialog open
     if (picking) LanguagesDialog(s.languages, { picking = false }) { a.setLanguages(it) }
     val (title, detail, button, act) = when (issue) {
         null -> Say(R.string.status_ok)
@@ -259,14 +331,35 @@ private fun StatusLine(s: HomeState, a: HomeActions) {
         Issue.TxFailed -> Say(R.string.issue_tx, R.string.issue_tx_body, R.string.retry, a.retryTx)
         Issue.Languages -> Say(R.string.issue_languages, R.string.setup_languages_why, R.string.issue_languages_btn) { picking = true }
     }
+    // nothing to fix, but the transcription is working or waiting: a calm info line (not red) says what and until when
+    val running = s.tx.progress
+    val waiting = s.items.count { it.uri != null && it.tx != TxState.Done && it.key != running?.key }
+    val info = ok && (running != null || waiting > 0)
     val ink = if (ok) cs.onSurface else cs.onErrorContainer
-    Surface(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), MaterialTheme.shapes.medium, if (ok) cs.surfaceVariant else cs.errorContainer) {
+    Surface(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), MaterialTheme.shapes.medium, if (info) cs.secondaryContainer else if (ok) cs.surfaceVariant else cs.errorContainer) {
         Column(Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.Top, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) {
-                Icon(if (ok) Icons.Rounded.CheckCircle else Icons.Rounded.Warning, null, Modifier.size(24.dp), if (ok) MaterialTheme.extended.success else cs.error)
+                when {
+                    info -> Icon(if (running != null) Icons.Rounded.Sync else Icons.Rounded.Schedule, null, Modifier.size(24.dp), cs.onSecondaryContainer)
+                    ok -> Icon(Icons.Rounded.CheckCircle, null, Modifier.size(24.dp), MaterialTheme.extended.success)
+                    else -> Icon(Icons.Rounded.Warning, null, Modifier.size(24.dp), cs.error)
+                }
                 Column(Modifier.padding(start = 12.dp)) {
-                    Text(stringResource(title), style = MaterialTheme.typography.titleSmall, color = ink)
-                    detail?.let { d -> Text(if (issue == Issue.LowSpace) stringResource(d, "%.1f".format(ES, s.freeBytes / 1e9)) else stringResource(d), style = MaterialTheme.typography.bodySmall, color = ink) }
+                    if (info) {
+                        val small = MaterialTheme.typography.bodySmall
+                        if (running != null) {
+                            Text(stringResource(R.string.status_tx_running), style = MaterialTheme.typography.titleSmall, color = cs.onSecondaryContainer)
+                            TxNowLine(running, s.tx.clock, small, cs.onSecondaryContainer)
+                            if (waiting > 0) Text(pluralStringResource(R.plurals.status_tx_waiting, waiting, waiting), style = small, color = cs.onSecondaryContainer)
+                        } else {
+                            Text(pluralStringResource(R.plurals.status_tx_waiting, waiting, waiting), style = MaterialTheme.typography.titleSmall, color = cs.onSecondaryContainer)
+                            WhenNext(s.tx, small, cs.onSecondaryContainer, short = true)
+                        }
+                    } else {
+                        Text(stringResource(title), style = MaterialTheme.typography.titleSmall, color = ink)
+                        detail?.let { d -> Text(if (issue == Issue.LowSpace) stringResource(d, "%.1f".format(ES, s.freeBytes / 1e9)) else stringResource(d), style = MaterialTheme.typography.bodySmall, color = ink) }
+                        if (ok && s.lastCopy != null && s.server.kind != ServerKind.Unset) Text(stringResource(R.string.status_ok_copy, agoText(s.lastCopy)), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                    }
                 }
             }
             if (button != null) Button(
@@ -275,6 +368,31 @@ private fun StatusLine(s: HomeState, a: HomeActions) {
             ) { Text(stringResource(button)) }
         }
     }
+}
+
+/** «Gemini 4 Hydrogen · parte 2 de 4 · esperando respuesta 1:32»: the only part of a screen that reads the [clock] every second while a request is out. */
+@Composable
+internal fun TxNowLine(p: TxProgress, clock: State<Long>, style: TextStyle, color: Color) {
+    val parts = listOfNotNull(
+        p.model?.let(::modelName),
+        if (p.pieces > 1) stringResource(R.string.tx_piece, p.piece + 1, p.pieces) else null,
+        if (p.sentAt > 0) stringResource(R.string.tx_answer_wait) + " " + mmss(maxOf(0, clock.value - p.sentAt)) else stringResource(R.string.tx_turn_wait),
+    )
+    Text(parts.joinToString(" · "), style = style, color = color)
+}
+
+/** When a waiting recording is tried again: Gemini paused until a time (every model resting), the queued pass's time, or when the network is back; nothing when none is known. */
+@Composable
+internal fun WhenNext(t: TxView, style: TextStyle, color: Color, short: Boolean = false) {
+    val back = geminiBackAt(t.pauses)
+    val now = t.clock.value
+    val text = when {
+        back != null -> stringResource(R.string.tx_paused, hhmm(back))
+        !t.online -> stringResource(R.string.tx_next_net)
+        t.next != null -> if (short) stringResource(R.string.status_next, hhmm(t.next)) else stringResource(R.string.tx_next, hhmm(t.next), lasted(maxOf(60_000, t.next - now)))
+        else -> return
+    }
+    Text(text, style = style, color = color)
 }
 
 /** What the status line says: [title], an optional [detail] and the one [button] with what it does. */
@@ -295,7 +413,7 @@ private fun DayHeader(day: LocalDate, today: LocalDate) {
     val text = when (day) {
         today -> stringResource(R.string.today)
         today.minusDays(1) -> stringResource(R.string.yesterday)
-        else -> day.format(DateTimeFormatter.ofPattern("EEEE d MMM", ES)).uppercase(ES)
+        else -> day.format(DAY).uppercase(ES)
     }
     Text(
         text, Modifier.padding(start = 20.dp, end = 20.dp, top = 24.dp, bottom = 4.dp).semantics { heading() },
@@ -318,13 +436,13 @@ private fun itemTitle(r: Item, failed: Boolean): String {
  * (upload failed, transcription stuck, silenced, interrupted). The first words of the transcript sit under the time.
  */
 @Composable
-private fun RecRow(r: Item, online: Boolean, hasServer: Boolean, on: Boolean, a: HomeActions) {
+private fun RecRow(r: Item, online: Boolean, hasServer: Boolean, on: Boolean, t: TxView, a: HomeActions) {
     val cs = MaterialTheme.colorScheme
     val failed = r.uri == null
     val kind = stringResource(kindRes(r.kind))
     val title = itemTitle(r, failed)
     // the direction is the icon (described to TalkBack); the word stays only where the icon is generic
-    val time = listOfNotNull(r.at.takeIf { r.snippet != null }?.format(DateTimeFormatter.ofPattern("d MMM", ES)), timeSpan(r.at, r.durationMs)).joinToString(" · ")
+    val time = listOfNotNull(r.at.takeIf { r.snippet != null }?.format(SHORT_DAY), timeSpan(r.at, r.durationMs)).joinToString(" · ")
     val meta = listOfNotNull(r.number?.takeIf { r.who != null }?.let(::formatNumber), kind.takeIf { r.kind == "llamada" && !failed }).joinToString(" · ")
     Row(Modifier.fillMaxWidth().clickable(enabled = !failed) { a.open(r) }.padding(start = Spacing.lg, end = Spacing.xs, top = Spacing.md, bottom = Spacing.md)) {
         Box(Modifier.padding(top = Spacing.xs)) { KindBadge(r.kind, failed) }
@@ -350,7 +468,15 @@ private fun RecRow(r: Item, online: Boolean, hasServer: Boolean, on: Boolean, a:
                 return@Column
             }
             if (hasServer) UpProblem(r.up, a.retry)
-            if (r.tx != TxState.Done) TxTag(r.tx)
+            val now = t.progress?.takeIf { it.key == r.key && it.kind == "new" }
+            if (now != null) {
+                Tag(Icons.AutoMirrored.Rounded.Notes, stringResource(R.string.tx_running), cs.primary)
+                TxNowLine(now, t.clock, MaterialTheme.typography.bodySmall, cs.onSurfaceVariant)
+                TxBar(now, Modifier.padding(top = Spacing.xs, end = Spacing.md))
+            } else if (r.tx != TxState.Done) {
+                TxTag(r.tx)
+                if (r.queue > 1 && r.place > 0) Text(stringResource(R.string.tx_queue, r.place), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+            }
             r.silent?.let { Tag(Icons.Rounded.MicOff, stringResource(if (it == SILENT_ALL) R.string.silent_all else R.string.silent_part), cs.error) }
             if (r.interrupted) Tag(Icons.Rounded.Warning, stringResource(R.string.interrupted), cs.error)
         }
@@ -388,7 +514,7 @@ private fun UpProblem(up: Up, retry: () -> Unit) {
     if (up !is Up.Failed && up != Up.Conflict) return
     Tag(Icons.Rounded.Warning, stringResource(if (up is Up.Failed) R.string.u_error else R.string.u_conflict), cs.error)
     if (up is Up.Failed) {
-        Text(up.why, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(upWhy(up.why)?.let { stringResource(it) } ?: up.why, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
         TextButton(retry, Modifier.heightIn(min = 48.dp), contentPadding = PaddingValues(end = Spacing.md)) { Text(stringResource(R.string.retry)) }
     }
 }
@@ -413,12 +539,20 @@ fun TxTag(tx: TxState) {
         TxState.Done -> return
         TxState.Running -> Triple(Icons.AutoMirrored.Rounded.Notes, R.string.tx_running, cs.onSurfaceVariant)
         TxState.Waiting -> Triple(Icons.Rounded.Schedule, R.string.tx_waiting, cs.onSurfaceVariant)
+        TxState.Busy -> Triple(Icons.Rounded.HourglassTop, R.string.tx_busy, MaterialTheme.extended.warning)
         TxState.Offline -> Triple(Icons.Rounded.CloudOff, R.string.tx_offline, MaterialTheme.extended.warning)
         TxState.Quota -> Triple(Icons.Rounded.Schedule, R.string.tx_quota, MaterialTheme.extended.warning)
         TxState.Key -> Triple(Icons.Rounded.Warning, R.string.tx_key, cs.error)
         TxState.Failed -> Triple(Icons.Rounded.Warning, R.string.tx_failed, cs.error)
     }
     Tag(icon, stringResource(text), tint)
+}
+
+/** A thin bar for the recording being transcribed: over its pieces when it has more than one, moving otherwise (one request, no way to know how far Gemini is). */
+@Composable
+internal fun TxBar(p: TxProgress, modifier: Modifier = Modifier) {
+    if (p.pieces > 1) LinearProgressIndicator({ (p.piece.toFloat() / p.pieces).coerceIn(0f, 1f) }, modifier.fillMaxWidth().height(3.dp))
+    else LinearProgressIndicator(modifier.fillMaxWidth().height(3.dp))
 }
 
 @Composable

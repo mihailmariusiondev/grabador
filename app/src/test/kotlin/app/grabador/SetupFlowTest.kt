@@ -366,13 +366,13 @@ class SetupFlowTest {
     }
 
     @Test fun theDetailOfARecordingSaysNothingOfTheServerWithoutOne() {
-        fun detail(backup: Boolean) = rule.setContent { AppTheme(false) { app.grabador.ui.DetailScreen(row(Up.Done), "hola", null, app.grabador.ui.PlayerUi(), app.grabador.ui.DetailActions(), backup = backup) } }
+        fun detail(backup: Boolean) = rule.setContent { AppTheme(false) { app.grabador.ui.DetailScreen(row(Up.Done), "hola", null, { app.grabador.ui.PlayerUi() }, app.grabador.ui.DetailActions(), backup = backup) } }
         detail(false)
         assertEquals(0, rule.count("Copia en el servidor", sub = true))
     }
 
     @Test fun theDetailOfARecordingWithAServerShowsTheCopy() {
-        rule.setContent { AppTheme(false) { app.grabador.ui.DetailScreen(row(Up.Done), "hola", null, app.grabador.ui.PlayerUi(), app.grabador.ui.DetailActions(), backup = true) } }
+        rule.setContent { AppTheme(false) { app.grabador.ui.DetailScreen(row(Up.Done), "hola", null, { app.grabador.ui.PlayerUi() }, app.grabador.ui.DetailActions(), backup = true) } }
         assertTrue(rule.count("Copia en el servidor", sub = true) >= 1)
     }
 

@@ -19,18 +19,89 @@ sealed interface Up {
     data object Conflict : Up
 }
 
-/** Transcription of one recording. */
-enum class TxState { Done, Running, Waiting, Offline, Quota, Key, Failed }
+/** Transcription of one recording. [Busy]: Gemini failed the last pass (503, no answer, a bad answer) and is asked again by itself. */
+enum class TxState { Done, Running, Waiting, Busy, Offline, Quota, Key, Failed }
 
-/** What the transcription state prefs say about a recording that has no text yet. */
+/**
+ * What the transcription state prefs say about a recording that has no text yet. "busy" is what a pass stores when Gemini stayed busy; "model" is never stored
+ * (Tx.overModels turns it into busy or quota), and "redo" (a by-hand re-transcription) only waits.
+ */
 fun txState(state: String?, running: Boolean): TxState = when {
     running -> TxState.Running
+    state == "busy" -> TxState.Busy
     state == "offline" -> TxState.Offline
     state == "quota" -> TxState.Quota
     state == "key" -> TxState.Key
     state == "error" -> TxState.Failed
     else -> TxState.Waiting
 }
+
+/**
+ * Why a recording still waits, for its detail: [why] the last reason code ([app.grabador.reasonOf]) and [at] when it failed (0 = never tried), [busy] the passes each model ended busy
+ * (it gives up at [MODEL_BUSY_PASSES]), [gone] when each model ruled out for this recording may be asked again (epoch ms), [redo] a by-hand re-transcription is waiting.
+ */
+data class TxWait(val why: String? = null, val at: Long = 0, val busy: Map<String, Int> = emptyMap(), val gone: Map<String, Long> = emptyMap(), val redo: Boolean = false)
+
+/** The busy passes and ruled-out models kept in a recording's pieces folder (`busy_<model>.txt`, `gone_<model>.txt`, see Transcriber). */
+fun txWait(state: String?, why: String?, pieces: java.io.File, now: Long = System.currentTimeMillis()): TxWait {
+    val files = pieces.listFiles().orEmpty()
+    fun read(prefix: String) = files.filter { it.name.startsWith(prefix) && it.name.endsWith(".txt") }
+        .mapNotNull { f -> runCatching { f.readText().trim().toLong() }.getOrNull()?.let { f.name.removePrefix(prefix).removeSuffix(".txt") to it } }.toMap()
+    val (code, at) = why?.split('|')?.let { it[0] to (it.getOrNull(1)?.toLongOrNull() ?: 0L) } ?: (null to 0L)
+    return TxWait(
+        code, at,
+        read("busy_").mapValues { it.value.toInt() }.filterValues { it > 0 },
+        read("gone_").mapValues { it.value + GONE_MS }.filterValues { it > now },
+        state == "redo",
+    )
+}
+
+/** The words for a reason code ([app.grabador.reasonOf]). */
+fun reasonRes(code: String?) = when (code) {
+    "busy" -> R.string.why_busy
+    "limit" -> R.string.why_limit
+    "cooling" -> R.string.why_cooling
+    "timeout" -> R.string.why_timeout
+    "network" -> R.string.why_network
+    "repeated" -> R.string.why_repeated
+    "rejected" -> R.string.why_rejected
+    "ruled_out" -> R.string.why_ruled_out
+    "quota" -> R.string.tx_quota
+    "key" -> R.string.tx_key
+    else -> R.string.why_error
+}
+
+/**
+ * An upload error in plain words: the receipt keeps the exception's message (`err:<message>`), which says what broke but not to a person. null = no plain words known: the raw text is shown.
+ * A certificate the phone does not trust is named as such and never blamed on one cause: it is a network that intercepts the connection, or a certificate that expired or is wrong.
+ */
+fun upWhy(raw: String): Int? = when {
+    listOf("CertPath", "Trust anchor", "SSLHandshake", "SSLPeerUnverified", "certificate", "Certificate", "Hostname").any { it in raw } -> R.string.up_why_tls
+    "timeout" in raw || "timed out" in raw -> R.string.up_why_timeout
+    "resolve host" in raw || "UnknownHost" in raw -> R.string.up_why_dns
+    "Failed to connect" in raw || "ECONNREFUSED" in raw || "Connection refused" in raw -> R.string.up_why_refused
+    "reset" in raw || "broken pipe" in raw.lowercase() || "unexpected end of stream" in raw -> R.string.up_why_cut
+    raw.startsWith("HTTP 401") || raw.startsWith("HTTP 403") -> R.string.up_why_denied
+    raw.startsWith("HTTP 413") -> R.string.up_why_too_big
+    raw.startsWith("HTTP 5") -> R.string.up_why_server
+    else -> null
+}
+
+/** What the transcription is doing, for the screens: the recording being worked on ([progress], null = none), when the queued pass runs ([next], null = no time known),
+ * when each model can be asked again ([pauses], see [modelPauses]), whether the phone is online, and a [clock] (epoch ms) that ticks only while something waits: only leaves read it. */
+class TxView(
+    val progress: TxProgress? = null,
+    val next: Long? = null,
+    val pauses: List<Pair<String, Long?>> = emptyList(),
+    val online: Boolean = true,
+    val clock: androidx.compose.runtime.State<Long> = androidx.compose.runtime.mutableLongStateOf(System.currentTimeMillis()),
+)
+
+/** The backup worker for the server card: copying now ([running]), or on try [attempt] with the next one at [next]. */
+class SyncNow(val running: Boolean, val attempt: Int = 0, val next: Long? = null)
+
+/** "Gemini 4 Hydrogen" for "gemini-4-hydrogen". */
+fun modelName(m: String) = providerName("gemini:$m")
 
 /** The phone transcribes, with the keys held per engine (the help texts name the engine that failed, the status line counts them). */
 class Engines(val gemini: Int = 0)
@@ -71,6 +142,13 @@ data class Item(
     val failWhy: String? = null,
     /** The contact's name the call log knows for [number]; the row and the detail show it in place of the number. */
     val who: String? = null,
+    /** Why a recording without a text (or with a by-hand redo) waits; null when it has its text. */
+    val wait: TxWait? = null,
+    /** Place in the transcription queue (1 = next), 0 when it is not waiting; [queue] is how many wait. */
+    val place: Int = 0,
+    val queue: Int = 0,
+    /** The recording key (id; the whole name before 0.6), as Tx and the stores use it. */
+    val key: String = name,
 )
 
 /** Label of a recording kind (also the description of its icon); a name the app did not write has kind null. */
