@@ -61,6 +61,10 @@ class Prefs(private val c: Context) {
     var languages: List<String>
         get() = cleanLanguages(sp.getString("languages", "").orEmpty().split(','))
         set(v) = sp.edit().putString("languages", languagesHeader(cleanLanguages(v))).apply()
+    /** How the person who records is named in the transcripts («Tu nombre»): told to Gemini when set, empty by default ([cleanName]). */
+    var ownName: String
+        get() = sp.getString("own_name", "").orEmpty()
+        set(v) = sp.edit().putString("own_name", cleanName(v)).apply()
     /** What a configuration link carries, added to what the phone has: a server is taken only when none is configured (or it has the same origin), keys are added, nothing is wiped. */
     fun merge(link: SharedConfig) {
         val c = link.forCurrent(backup) // a server of another origin is refused here too, whoever calls
@@ -187,6 +191,9 @@ fun cleanLanguages(codes: List<String>, fallback: String = phoneLanguage()): Lis
 fun languageName(code: String, inLocale: Locale = Locale.forLanguageTag("es")): String =
     Locale.forLanguageTag(code).getDisplayLanguage(inLocale).takeIf { it.isNotEmpty() && it != code }?.replaceFirstChar { it.titlecase(inLocale) } ?: code
 
+/** A name as the prompt may hold it: one line, no quotes or brackets (a name is never an instruction), at most 40 characters. */
+fun cleanName(v: String) = v.replace(Regex("[\\p{Cntrl}\"«»\\[\\]{}<>]"), " ").replace(Regex("\\s+"), " ").trim().take(40)
+
 /** "Español, Rumano". */
 fun languagesText(codes: List<String>) = codes.joinToString(", ") { languageName(it) }
 
@@ -203,9 +210,14 @@ private fun englishNames(codes: List<String>): String {
  * What Gemini is asked: no language is built in, the ones the person speaks are told (measured: this hint stops invented text and garbled mixed phrases).
  * [context] is how the piece before ended (its last lines), given to every piece after the first of a recording over an hour.
  */
-fun geminiPrompt(languages: List<String>, context: String = ""): String =
+fun geminiPrompt(languages: List<String>, context: String = "", ownName: String = "", other: String? = null): String =
     "Transcribe this entire phone call verbatim, from the first second to the last, in the original language(s) as spoken. " +
-        "Start a new line at least every 30 seconds with a timestamp [mm:ss]. Do not skip, summarize or translate anything; continue until the audio ends. " +
+        "Write every line as [mm:ss] Speaker: text. Start a new line at every change of speaker and at least every 30 seconds. " +
+        "Label each speaker, in this order: by name only when the audio makes it clear (someone says it, or greets the other by it); else by their role in the call " +
+        "(for example the organisation that answers, \"Operadora\", \"Asesor\"); else by the voice as \"Hombre 1\", \"Mujer 1\", \"Hombre 2\". " +
+        "Never guess a name, and keep the same label for the same voice throughout. Do not skip, summarize or translate anything; continue until the audio ends. " +
         "If there is no intelligible speech, output nothing at all; never invent text for silence, music or noise. " +
         "The speakers use ${englishNames(languages)}" + (if (languages.size > 1) ", possibly mixed in the same sentence." else ".") +
+        cleanName(ownName).let { if (it.isEmpty()) "" else " The person who made this recording is $it." } +
+        cleanName(other.orEmpty()).let { if (it.isEmpty()) "" else " The other party is saved in contacts as $it." } +
         (if (context.isEmpty()) "" else " This is the next part of the same call, starting at 00:00; keep the speaker names or labels the lines before use. The part before it ended with these lines, which you must not repeat:\n$context")

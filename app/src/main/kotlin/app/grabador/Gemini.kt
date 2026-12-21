@@ -176,7 +176,8 @@ private const val MAX_COOL_WAIT_MS = 3 * 60_000L
  */
 class Gemini(keys: List<String>, private val ledger: Ledger, private val languages: List<String>, val models: List<String> = GEMINI_MODELS, private val api: String = GEMINI_API,
              private val gapMs: (String) -> Long = { GEMINI_GAP_MS }, private val waitsMs: List<Long> = listOf(30_000, 120_000), private val coolWaitMs: Long = MAX_COOL_WAIT_MS,
-             /** Why an attempt did not give a text, for the harness. */ private val onProblem: (String) -> Unit = {}) {
+             /** Why an attempt did not give a text, for the harness. */ private val onProblem: (String) -> Unit = {},
+             /** «Tu nombre»: who made the recordings, told to the model for the speaker labels (empty = not told). */ private val ownName: String = "") {
 
     private val ks = keys.map { GKey(it) }
     /** HTTP requests sent, for the daily count of re-transcription. */
@@ -186,7 +187,7 @@ class Gemini(keys: List<String>, private val ledger: Ledger, private val languag
     private fun backAt(only: List<String>) = ks.minOf { k -> only.minOf { m -> maxOf(ledger.coolUntil(k, m), ledger.refusedUntil(k)) } }
 
     /** One piece on the [only] models in order (a recording passes one model, so one recording never mixes models); [context] is how the piece before ended, for pieces after the first. */
-    fun transcribe(aac: ByteArray, seconds: Double, only: List<String> = models, context: String = "", run: TxRun? = null): Gem {
+    fun transcribe(aac: ByteArray, seconds: Double, only: List<String> = models, context: String = "", run: TxRun? = null, other: String? = null): Gem {
         val b64 = Base64.getEncoder().encode(aac)
         var why = "no try"
         var bad = false // the last try got an answer that failed the checks
@@ -221,7 +222,7 @@ class Gemini(keys: List<String>, private val ledger: Ledger, private val languag
                 val t0 = System.currentTimeMillis()
                 val line = "gemini model=$model key=${mask(k.token)} bytes=${b64.size}"
                 run?.sending(model, ks.indexOf(k) + 1, ks.size)
-                val (code, body, header) = try { post(k, model, b64, context) } catch (e: IOException) {
+                val (code, body, header) = try { post(k, model, b64, context, other) } catch (e: IOException) {
                     why = e.toString(); onProblem(why); diag("$line failed ms=${System.currentTimeMillis() - t0} ${AppLog.why(e)}")
                     run?.attempt(model, mask(k.token), System.currentTimeMillis() - t0, if (e is java.net.SocketTimeoutException) "timeout" else "lost"); break@turn
                 }
@@ -272,9 +273,9 @@ class Gemini(keys: List<String>, private val ledger: Ledger, private val languag
     }
 
     /** POST :generateContent with the audio inline (base64 of [b64]); the key goes in `x-goog-api-key`, never in the URL; no redirects, bounded timeouts. */
-    private fun post(k: GKey, model: String, b64: ByteArray, context: String): Triple<Int, String, Double?> {
+    private fun post(k: GKey, model: String, b64: ByteArray, context: String, other: String?): Triple<Int, String, Double?> {
         val head = "{\"contents\":[{\"parts\":[{\"inlineData\":{\"mimeType\":\"audio/aac\",\"data\":\"".toByteArray()
-        val tail = ("\"}},{\"text\":" + JSONObject.quote(geminiPrompt(languages, context)) + "}]}],\"generationConfig\":{\"temperature\":0,\"maxOutputTokens\":65536}}").toByteArray()
+        val tail = ("\"}},{\"text\":" + JSONObject.quote(geminiPrompt(languages, context, ownName, other)) + "}]}],\"generationConfig\":{\"temperature\":0,\"maxOutputTokens\":65536}}").toByteArray()
         val conn = (URL("$api/models/$model:generateContent").openConnection() as HttpURLConnection).apply {
             instanceFollowRedirects = false
             connectTimeout = 15_000

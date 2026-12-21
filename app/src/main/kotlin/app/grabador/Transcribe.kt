@@ -168,7 +168,7 @@ class Transcriber(private val gemini: Gemini? = null) {
      */
     fun transcribeRecording(
         frames: Sequence<Frame>, rate: Int, channels: Int, objectType: Int, store: PieceStore = MemPieces(), model: String? = null, keepOld: Boolean = false, silent: Boolean = false,
-        maxUs: Long = PIECE_US, wholeUs: Long = WHOLE_US, run: TxRun? = null,
+        maxUs: Long = PIECE_US, wholeUs: Long = WHOLE_US, run: TxRun? = null, /** the contact name of the other party, for the speaker labels */ other: String? = null,
     ): String {
         used.clear()
         if (silent) { used += "silence:"; run?.silent = true; return "" } // [silent]: the recording has no sound at all, and models invent speech for that (Gemini: «Las matemáticas son muy difíciles.»): no request
@@ -187,7 +187,7 @@ class Transcriber(private val gemini: Gemini? = null) {
             fun say(t: String) = diag("tx piece ${Math.round(p.startS)}s/${Math.round(p.seconds)}s $t")
             fun lost(): Nothing = throw TxFail(TxFail.BUSY, "Gemini: nothing said in ${p.seconds.toInt()} s", bad = true)
             val text = store[key]?.also { used += "gemini:$m" } ?: // a piece kept from an earlier pass: this model wrote it
-                when (val r = g.transcribe(adtsChunk(p.frames, rate, channels, objectType).bytes, p.seconds, listOf(m), before, run)) {
+                when (val r = g.transcribe(adtsChunk(p.frames, rate, channels, objectType).bytes, p.seconds, listOf(m), before, run, other)) {
                     is Gem.Text -> {
                         say("gemini ok $m"); used += "gemini:$m"; store[busyKey] = "0"
                         shiftStamps(tidy(r.text.trim()), p.startS).also { if (it.isBlank() && keepOld && p.seconds > 90) lost(); store[key] = it }
@@ -322,18 +322,20 @@ object Tx {
         val recs = Library.list(c, 100_000)
         val ledger = Ledger(c.getSharedPreferences("ledger", Context.MODE_PRIVATE))
         val keys = prefs.geminiKeys
-        val gemini = keys.takeIf { it.isNotEmpty() }?.let { Gemini(it, ledger, prefs.languages) }
+        val gemini = keys.takeIf { it.isNotEmpty() }?.let { Gemini(it, ledger, prefs.languages, ownName = prefs.ownName) }
+        val names = Library.contactNames(c) // the call log's own cache of contact names: READ_CALL_LOG, which recording asks for anyway, not the contacts permission
+        fun other(r: Library.Rec) = app.grabador.ui.parseName(r.name, r.added).number?.let { names[numberKey(it)] }
         val engine = Transcriber(gemini)
         val models = gemini?.models ?: GEMINI_MODELS
         diag("tx pass: recordings=${recs.size} withText=${recs.count { file(c, it.name).isFile }} geminiKeys=${keys.size}")
         val failed = transcribePending(c, recs, states, stopped) { r ->
-            overModels(models) { m -> Library.frames(c, r.uri) { rate, ch, obj, frames -> engine.transcribeRecording(frames, rate, ch, obj, FilePieces(pieces(c, r.key)), m, silent = soundless(c, r), run = current) } } to info(engine)
+            overModels(models) { m -> Library.frames(c, r.uri) { rate, ch, obj, frames -> engine.transcribeRecording(frames, rate, ch, obj, FilePieces(pieces(c, r.key)), m, silent = soundless(c, r), run = current, other = other(r)) } } to info(engine)
         }
         if (failed != null && !noModelLeft(failed)) return failed // Gemini itself is down or out: the same answer would come for the next recording
         if (gemini == null) return failed
         return redoAll(c, recs, states, ledger, stopped, { gemini.requests.get() }) { r ->
             val keepOld = text(c, r.name).orEmpty().isNotBlank()
-            val text = overModels(models) { m -> Library.frames(c, r.uri) { rate, ch, obj, frames -> engine.transcribeRecording(frames, rate, ch, obj, FilePieces(pieces(c, r.key)), m, keepOld = keepOld, silent = soundless(c, r), run = current) } }
+            val text = overModels(models) { m -> Library.frames(c, r.uri) { rate, ch, obj, frames -> engine.transcribeRecording(frames, rate, ch, obj, FilePieces(pieces(c, r.key)), m, keepOld = keepOld, silent = soundless(c, r), run = current, other = other(r)) } }
             text to info(engine)
         } ?: failed // a recording left without a usable model still asks for a later pass
     }
