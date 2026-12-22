@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.22.0
+
+- Some phones kill the app in the background and never start its accessibility service again, although Settings shows it switched on. With one permission granted by hand over adb (README, «Phones that stop the service»), the 15-minute check now switches the service off and on by itself. Without the permission nothing changes: the notification asks to do it by hand.
+- The log says why Android ended the app, as far back as Android remembers it (`process ended … reason=`): low memory, a system cleaner, a crash.
+
 ## 1.21.0
 
 - New look, built on Material 3. The main screen is the list: a top app bar, one status line («Todo funciona», a calm card while Gemini transcribes or waits, or the one problem with its button), the search field and the recordings by day. **Grabar** is the screen's floating button instead of a 96 dp disc and its labels taking the top third, so about twice as many recordings fit on the first screen.

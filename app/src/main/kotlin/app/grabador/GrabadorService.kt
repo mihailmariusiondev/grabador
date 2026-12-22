@@ -114,6 +114,7 @@ class GrabadorService : AccessibilityService() {
         instance = this
         connected = true
         prefs.everConnected = true
+        prefs.repairing = false // it runs: a switch-off from now on is the person's
         Alert.clear(this)
         getSystemService(NotificationManager::class.java).apply {
             deleteNotificationChannel("rec")

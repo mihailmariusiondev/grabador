@@ -1,6 +1,7 @@
 package app.grabador
 
 import android.app.*
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -127,7 +128,9 @@ class WatchWorker(private val c: Context, p: WorkerParameters) : Worker(c, p) {
         Sync.kick(c)
         Tx.kick(c)
         var running = GrabadorService.instance != null
-        if (!running && accessibilityOn(c)) { Thread.sleep(15_000); running = GrabadorService.instance != null } // a cold process: Android binds it a moment later
+        if (!running && (accessibilityOn(c) || Prefs(c).repairing)) { // a cold process: Android binds it a moment later
+            running = serviceWithin(10_000) || (Repair.run(c) && serviceWithin(10_000))
+        }
         diagState(c, "watch")
         Alert.check(c, accessibilityOn(c), running)
         Result.success()
@@ -136,6 +139,50 @@ class WatchWorker(private val c: Context, p: WorkerParameters) : Worker(c, p) {
 
 fun accessibilityOn(c: Context) = Settings.Secure.getString(c.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
     ?.split(':')?.any { it.startsWith("${c.packageName}/") } == true
+
+private fun serviceWithin(ms: Long): Boolean {
+    val end = android.os.SystemClock.elapsedRealtime() + ms
+    while (GrabadorService.instance == null && android.os.SystemClock.elapsedRealtime() < end) Thread.sleep(250)
+    return GrabadorService.instance != null
+}
+
+/**
+ * Switches the accessibility service off and on, what a person does by hand when Settings says it is not working: after its process died Android skips it
+ * until it leaves the enabled list (AccessibilityManagerService.updateServicesLocked; AccessibilityUserState.removeDisabledServicesFromTemporaryStatesLocked on
+ * Android 14+, updateCrashedServicesIfNeededLocked on 12 and 13, which frees a crashed service but not one stuck while binding).
+ * Needs WRITE_SECURE_SETTINGS, granted once over adb; without it nothing happens. A service the person switched off is never switched on.
+ */
+object Repair {
+    private const val LIST = Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+
+    /** True when the service runs already or was switched off and on again. */
+    @Synchronized fun run(c: Context, pauseMs: Long = 2_000): Boolean {
+        if (c.checkSelfPermission(android.Manifest.permission.WRITE_SECURE_SETTINGS) != PackageManager.PERMISSION_GRANTED) return false
+        val prefs = Prefs(c)
+        if (!accessibilityOn(c) && !prefs.repairing) return false
+        return runCatching {
+            if (GrabadorService.instance != null) return@runCatching true // connected meanwhile, maybe already recording
+            prefs.repairing = true
+            Settings.Secure.putString(c.contentResolver, LIST, others(c).joinToString(":"))
+            Thread.sleep(pauseMs) // Android reads the setting through an observer: it has to see the list without the service
+            Settings.Secure.putString(c.contentResolver, LIST, (others(c) + ComponentName(c, GrabadorService::class.java).flattenToString()).joinToString(":"))
+            Settings.Secure.putInt(c.contentResolver, Settings.Secure.ACCESSIBILITY_ENABLED, 1)
+            val on = accessibilityOn(c) // putString answers false, without an exception, when the settings provider fails
+            prefs.repairing = !on
+            diag("accessibility service switched off and on: enabled=$on")
+            on
+        }.onFailure { diag("accessibility repair failed", it) }.getOrDefault(false)
+    }
+
+    /** At app start: finishes at once a repair killed between off and on. A service back in the list is left alone: this process may be starting to run it. */
+    fun resume(c: Context) {
+        val prefs = Prefs(c)
+        if (!prefs.repairing) return
+        if (accessibilityOn(c)) prefs.repairing = false else Thread { run(c) }.start()
+    }
+
+    private fun others(c: Context) = Settings.Secure.getString(c.contentResolver, LIST).orEmpty().split(':').filter { it.isNotEmpty() && !it.startsWith("${c.packageName}/") }
+}
 
 /** The single alert besides the recording notification. */
 object Alert {

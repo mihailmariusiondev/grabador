@@ -51,6 +51,41 @@ class WorstCasesTest {
         assertEquals(1, nm.allNotifications.size)
     }
 
+    /** 1b. Repair: off and on without touching other services, only with the permission, never a service the person switched off, and finished after a kill halfway. */
+    @Test fun repairSwitchesOnlyAStuckServiceOffAndOn() {
+        val list = android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+        fun read() = android.provider.Settings.Secure.getString(c.contentResolver, list)
+        fun write(v: String) = android.provider.Settings.Secure.putString(c.contentResolver, list, v)
+        val own = "app.grabador/app.grabador.GrabadorService"
+        write("other.app/.Reader:app.grabador/.GrabadorService")
+        assertFalse(Repair.run(c, 0)) // no permission
+        assertEquals("other.app/.Reader:app.grabador/.GrabadorService", read())
+        shadowOf(c as Application).grantPermissions(android.Manifest.permission.WRITE_SECURE_SETTINGS)
+        assertTrue(Repair.run(c, 0))
+        assertEquals("other.app/.Reader:$own", read())
+        assertFalse(Prefs(c).repairing)
+        write("other.app/.Reader")
+        assertFalse(Repair.run(c, 0)) // switched off by the person
+        assertEquals("other.app/.Reader", read())
+        Prefs(c).repairing = true // killed between off and on
+        assertTrue(Repair.run(c, 0))
+        assertEquals("other.app/.Reader:$own", read())
+        write("other.app/.Reader")
+        Prefs(c).repairing = true // killed halfway, then the person switched it on, it ran, and they switched it off
+        org.robolectric.Robolectric.buildService(GrabadorService::class.java).create().get().let { s ->
+            android.accessibilityservice.AccessibilityService::class.java.getDeclaredMethod("onServiceConnected").apply { isAccessible = true }.invoke(s)
+            assertFalse(Prefs(c).repairing)
+            s.onDestroy()
+        }
+        assertFalse(Repair.run(c, 0))
+        assertEquals("other.app/.Reader", read())
+        write("other.app/.Reader:$own")
+        Prefs(c).repairing = true // killed halfway, then switched on by the person: the app start leaves it alone
+        Repair.resume(c)
+        assertFalse(Prefs(c).repairing)
+        assertEquals("other.app/.Reader:$own", read())
+    }
+
     /** 2. Backup waiting over a day, or receiver unreachable with the network up (VPN down): red. */
     @Test fun backupRedStates() {
         val now = 100 * day

@@ -1,5 +1,6 @@
 package app.grabador
 
+import android.app.ActivityManager
 import android.app.Application
 import android.content.Context
 import android.content.pm.PackageManager
@@ -105,6 +106,14 @@ internal inline fun Worker.traced(name: String, body: () -> ListenableWorker.Res
     return try { body().also { diag("worker $name end $it") } } catch (t: Throwable) { diag("worker $name crashed", t); throw t }
 }
 
+/** Why Android ended the app's processes since the last look (low memory, a system cleaner, a crash), oldest first: a killed process cannot write it itself. */
+internal fun logExits(c: Context) {
+    val prefs = Prefs(c)
+    val new = c.getSystemService(ActivityManager::class.java).getHistoricalProcessExitReasons(null, 0, 0).filter { it.timestamp > prefs.lastExit }.sortedBy { it.timestamp }
+    new.forEach { diag("process ended at ${Instant.ofEpochMilli(it.timestamp)} reason=${it.reason} importance=${it.importance} description=${it.description?.let { d -> AppLog.scrub(d, digits = true) }}") }
+    new.lastOrNull()?.let { prefs.lastExit = it.timestamp }
+}
+
 /** Opens the log before any component runs, and writes down a crash that kills the process. */
 class GrabadorApp : Application() {
     override fun onCreate() {
@@ -115,6 +124,8 @@ class GrabadorApp : Application() {
         val version = runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull()
         diag("app start v=$version sdk=${android.os.Build.VERSION.SDK_INT} model=${android.os.Build.MODEL}")
         diagState(this, "start", force = true)
+        runCatching { logExits(this) }.onFailure { diag("reading the process ends failed", it) }
+        Repair.resume(this)
     }
 }
 

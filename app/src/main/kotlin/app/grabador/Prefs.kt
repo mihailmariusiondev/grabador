@@ -96,6 +96,14 @@ class Prefs(private val c: Context) {
     var alerted: Boolean
         get() = sp.getBoolean("alerted", false)
         set(v) = sp.edit().putBoolean("alerted", v).apply()
+    /** [Repair] took the service out of the enabled list and has not put it back yet. On disk before the list changes: the process may be killed in between. */
+    var repairing: Boolean
+        get() = sp.getBoolean("repairing", false)
+        set(v) { sp.edit().putBoolean("repairing", v).commit() }
+    /** Time of the newest process end already written to the log ([logExits]). */
+    var lastExit: Long
+        get() = sp.getLong("last_exit", 0)
+        set(v) = sp.edit().putLong("last_exit", v).apply()
 }
 
 /**
