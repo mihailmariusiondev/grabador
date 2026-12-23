@@ -2,8 +2,6 @@ package app.grabador
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
-import app.grabador.ui.Engines
-import app.grabador.ui.TxState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull

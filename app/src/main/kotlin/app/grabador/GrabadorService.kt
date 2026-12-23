@@ -34,8 +34,6 @@ class GrabadorService : AccessibilityService() {
         /** A recording that was stopped and is being saved (call-log number, file export: up to ~20 s), shown on the main screen until it is in the list; null = none. Written on the main thread only. */
         var saving by mutableStateOf<Live?>(null)
             private set
-        /** String resource of the last failure (could not record, could not save), shown on the main screen until the next start works. */
-        var error by mutableStateOf<Int?>(null)
         /** Bumped when a finished recording lands in the library or an attempt failed, so the list redraws. */
         var saved by mutableIntStateOf(0)
             private set
@@ -287,7 +285,6 @@ class GrabadorService : AccessibilityService() {
         recorder = r
         syncSources() // they may have changed while it opened
         fellBack = false
-        error = null
         earpieceMs = 0
         onBluetooth = false
         onEarpiece = false
@@ -297,11 +294,12 @@ class GrabadorService : AccessibilityService() {
         watchdog(a.id)
     }
 
+    private fun say(msg: Int) = Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+
     /** Nothing was recorded: say so on screen and in the list, free everything. */
     private fun fail(a: Act.Start, msg: Int, why: String) {
         diag("recording ${a.id} not started: $why")
-        error = msg
-        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+        say(msg)
         marks.add(Marks.FAILED, "${recs[a.id]?.start ?: System.currentTimeMillis()}|${a.kind}|$why")
         runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
         forceBubble = false
@@ -417,11 +415,11 @@ class GrabadorService : AccessibilityService() {
             diag("recording $id saved=$saved kind=${final.kind} numberKnown=${final.number != null} source=${r.source} call_s=${r.route.callMs / 1000} mic_s=${r.route.micMs / 1000} peak=${r.peakMax} broken=${r.broken} cut=${r.cut} silence=${r.silenceMark()} stop_by=$by")
             Feed.add(Feed.SAVED, final.kind)
             if (saved == Library.Saved.Failed) {
-                handler.post { error = R.string.save_failed }
+                handler.post { say(R.string.save_failed) }
             }
         } catch (t: Throwable) {
             diag("finishing $id failed, the raw file stays for recovery", t)
-            handler.post { error = R.string.save_failed }
+            handler.post { say(R.string.save_failed) }
         } finally {
             Library.busy -= id
             handler.post { saved++; if (saving?.id == id) saving = null }

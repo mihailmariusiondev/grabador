@@ -10,39 +10,20 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
-import app.grabador.ui.Ago
-import app.grabador.ui.AppTheme
-import app.grabador.ui.Engines
-import app.grabador.ui.Issue
-import app.grabador.ui.Fix
-import app.grabador.ui.HomeActions
-import app.grabador.ui.HomeScreen
-import app.grabador.ui.HomeState
-import app.grabador.ui.KeyRow
-import app.grabador.ui.Perm
-import app.grabador.ui.Perms
-import app.grabador.ui.Server
-import app.grabador.ui.ServerKind
-import app.grabador.ui.ServerResult
-import app.grabador.ui.ServerView
-import app.grabador.ui.Up
-import app.grabador.ui.serverState
-import app.grabador.ui.SettingsActions
-import app.grabador.ui.SettingsScreen
-import app.grabador.ui.SettingsState
-import app.grabador.ui.SetupActions
-import app.grabador.ui.SetupScreen
-import app.grabador.ui.SetupState
-import app.grabador.ui.ago
-import app.grabador.ui.issue
-import app.grabador.ui.missing
-import app.grabador.ui.needsSetup
-import app.grabador.ui.verdict
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithContentDescription
+import app.grabador.ui.*
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -51,6 +32,7 @@ import org.robolectric.annotation.Config
 
 /** The setup guide's decisions, the banner, the clipboard import and what the reorganised Settings shows. */
 @RunWith(RobolectricTestRunner::class)
+@org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
 @Config(sdk = [35], qualifiers = "w360dp-h3200dp-port-xxhdpi") // tall: a lazy list composes only what is on screen
 class SetupFlowTest {
     @get:Rule val rule = createComposeRule()
@@ -64,13 +46,21 @@ class SetupFlowTest {
 
     // --- when the guide opens by itself ---
 
-    @Test fun theGuideOpensWhilePermissionsOrKeysAreMissing() {
-        assertTrue(needsSetup(Perms(false, true, true, true, true, true, true), 1)) // a required permission
-        assertTrue(needsSetup(Perms(true, false, true, true, true, true, true), 1))
-        assertTrue(needsSetup(Perms(true, true, false, true, true, true, true), 1))
-        assertTrue(needsSetup(all, 0)) // no key: nothing would be transcribed (a fresh install, a reinstall, a phone that was in server mode)
-        assertFalse(needsSetup(all, 1)) // a key of either provider is enough
-        assertFalse(needsSetup(Perms(true, true, true, false, false, false, false), 2)) // the optional permissions never open it
+    /** Only a phone where the app has never been set up: anything given now or before, or one recording, and it stays away. */
+    @Test fun theGuideOpensOnlyOnATrueFirstRun() {
+        val none = Perms(false, false, false, false, false, false, false)
+        assertTrue(firstRun(none, known = false) { false })
+        assertFalse(firstRun(none, known = true) { false }) // seen before: a permission lost later is a notice
+        assertFalse(firstRun(none, known = false) { true }) // recordings from an earlier install
+        for (p in listOf(Perms(true, false, false, false, false, false, false), Perms(false, true, false, false, false, false, false), Perms(false, false, true, false, false, false, false), Perms(false, false, false, true, false, false, false), Perms(false, false, false, false, true, false, false)))
+            assertFalse(firstRun(p, known = false) { false })
+        assertTrue(firstRun(Perms(false, false, false, false, false, true, true), known = false) { false }) // what Android gives by itself says nothing
+    }
+
+    @Test fun theGuideIsAskedOnceInTheLifeOfTheApp() {
+        val none = Perms(false, false, false, false, false, false, false)
+        assertEquals(listOf(HOME, SETUP), firstScreens(c, Prefs(c), none))
+        assertEquals(listOf(HOME), firstScreens(c, Prefs(c), none))
     }
 
     @Test fun missingPermissionsComeRequiredFirst() {
@@ -79,37 +69,26 @@ class SetupFlowTest {
         assertTrue(all.missing().isEmpty())
     }
 
-    // --- the one status line of the main screen ---
+    // --- the one notice of the main screen ---
 
     private val ok = Server(ServerKind.Ok)
-    private fun status(fix: Fix? = null, e: Engines = Engines(1), s: Server = ok, low: Boolean = false, txFailed: Boolean = false) = issue(fix, e, s, low, txFailed = txFailed)
+    private fun status(fix: Fix? = null, keys: Int = 1, s: Server = ok, low: Boolean = false, refused: Boolean = false, chosen: Boolean = true) = issue(fix, keys, s, low, chosen, refused)
 
-    @Test fun theStatusLineSaysAllWorksOrTheOneThingThatDoesNot() {
-        assertNull(status()) // keys on the phone, calls recorded
-        assertNull(status(s = Server(ServerKind.Unset))) // a server is optional
-        assertNull(status(s = Server(ServerKind.Offline, 3))) // no internet is waiting, not a thing to fix
-        assertNull(status(s = Server(ServerKind.Pending, 1)))
-        assertEquals(Issue.Calls, status(fix = Fix.Mic)) // calls first, whatever else is wrong
-        assertEquals(Issue.Calls, status(fix = Fix.Accessibility, e = Engines(0), low = true))
-        assertEquals(Issue.LowSpace, status(low = true, e = Engines(0)))
-        assertEquals(Issue.NoKeys, status(e = Engines(0))) // no key: nothing is transcribed, with or without a server
-        assertEquals(Issue.NoKeys, status(e = Engines(0), s = Server(ServerKind.Ok)))
-        assertEquals(Issue.Rejected, status(s = Server(ServerKind.Token, 2))) // a configured server is held to account: it must take the copies
-        assertEquals(Issue.ServerDown, status(s = Server(ServerKind.Stale, 3)))
-        assertEquals(Issue.ServerDown, status(s = Server(ServerKind.Unreachable, 1)))
+    @Test fun theNoticeIsTheMostUrgentThingAndNothingWhenAllIsWell() {
+        assertNull(status()); assertNull(status(s = Server(ServerKind.Unset))) // a server is optional
+        assertEquals(Issue.Calls, status(fix = Fix.Accessibility, keys = 0, low = true, chosen = false)) // calls first, whatever else is wrong
+        assertEquals(Issue.LowSpace, status(low = true, keys = 0))
+        assertEquals(Issue.NoKeys, status(keys = 0, refused = true, s = Server(ServerKind.Token)))
+        assertEquals(Issue.KeyRefused, status(refused = true, s = Server(ServerKind.Token)))
+        assertEquals(Issue.Password, status(s = Server(ServerKind.Token, 2), chosen = false))
+        assertEquals(Issue.ServerSilent, status(s = Server(ServerKind.Stale, 3, silent = true)))
+        assertEquals(Issue.Languages, status(chosen = false)) // last, and only until they are chosen
     }
 
-    /** The bug of 1.13: the main screen said "Todo funciona" under a recording that said "No se pudo subir". */
-    @Test fun aFailedUploadOrTranscriptionIsNeverAllWorks() {
-        val now = 1_000_000L
-        val failedUp = serverState(true, true, "error", listOf(Up.Failed("HTTP 500") to now - 1_000, Up.Done to now - 1_000), now)
-        assertEquals(ServerKind.Failed, failedUp.kind)
-        assertEquals(Issue.UploadFailed, status(s = failedUp))
-        assertEquals(Issue.UploadFailed, status(s = serverState(true, true, "ok", listOf(Up.Conflict to now - 1_000), now))) // a text or audio the server refuses as other bytes
-        assertEquals(Issue.TxFailed, status(txFailed = true))
-        assertEquals(Issue.UploadFailed, status(s = Server(ServerKind.Failed, 1), txFailed = true)) // one line: the upload first
-        assertEquals(Issue.NoKeys, status(e = Engines(0), txFailed = true))
-        assertNull(status(s = Server(ServerKind.Pending, 1))) // waiting is not failing
+    /** What only takes time is no notice: there is nothing the person could press. */
+    @Test fun whatIsTriedAgainByItselfIsNeverANotice() {
+        for (kind in listOf(ServerKind.Offline, ServerKind.Pending, ServerKind.Unreachable, ServerKind.Failed)) assertNull("$kind", status(s = Server(kind, 1)))
+        assertNull(status(s = Server(ServerKind.Stale, 1))) // a day without a copy with the server answering, or with the phone offline: the address is not at fault
     }
 
     @Test fun theVerdictIsTheLastCheckOtherwiseWhatTheBackupPassesFound() {
@@ -158,29 +137,34 @@ class SetupFlowTest {
     // --- what the screens say ---
 
     private val server = ServerView("https://receiver.example.invalid", ServerResult.Ok)
-    private val keys = listOf(KeyRow("AIza…x3Fq", "Gemini", KeyStatus.Works), KeyRow("AIza…9kLm", "Gemini", KeyStatus.Cooling(1_800_000_000_000)))
-    private fun settings(perms: Perms = all, server: ServerView? = null, keys: List<KeyRow> = emptyList(), languages: List<String> = listOf("es", "ro")) =
-        SettingsState(perms, true, "hidden", languages, server, keys)
-
-    private fun show(s: SettingsState, a: SettingsActions = SettingsActions()) = rule.setContent { AppTheme(false) { SettingsScreen(s, a) } }
-
+    private val keys = listOf(KeyRow("AIza…x3Fq", KeyStatus.Works), KeyRow("AIza…9kLm", KeyStatus.Cooling(1_800_000_000_000)))
+    private fun advanced(perms: Perms = all, both: BothView = BothView(BothState.Off), server: ServerView? = null, keys: List<KeyRow> = emptyList(), a: AdvancedActions = AdvancedActions()) = rule.setContent { AppTheme(false) { AdvancedScreen(perms, both, keys, server, a) } }
     private fun ComposeRule.count(t: String, sub: Boolean = false) = onAllNodes(hasText(t, substring = sub)).fetchSemanticsNodes().size
+    private fun press(t: String) = rule.onNode(hasText(t) and hasClickAction()).performClick()
 
-    @Test fun completePermissionsAreOneLineAndNothingIsHiddenBehindATap() {
-        show(settings())
-        assertEquals(1, rule.count("Todo concedido")); assertEquals(0, rule.count("Micrófono")); assertEquals(0, rule.count("Avanzado"))
+    @Test fun settingsHasFiveRowsAndEachOpensItsOwn() {
+        val did = mutableListOf<String>()
+        rule.setContent { AppTheme(false) { SettingsScreen(true, "hidden", listOf("es", "ro"), false, { did += "back" }, { did += "auto $it" }, { did += "$it" }) { did += "advanced" } } }
+        rule.onAllNodesWithTag("row").assertCountEquals(5)
+        assertEquals(1, rule.count("Español, Rumano")); assertEquals(1, rule.count("Ponlo para salir como «Tú»"))
+        for (t in listOf("Grabar las llamadas", "Botón flotante", "Idiomas de las llamadas", "Tu nombre", "Avanzado")) rule.onNode(hasText(t) and hasClickAction()).performClick()
+        assertEquals(listOf("auto false", "Bubble", "Languages", "Name", "advanced"), did)
+        rule.onNode(hasText("Grabar las llamadas")).assertIsOn()
     }
 
-    @Test fun onlyMissingPermissionsAreListedWithTheirButtons() {
-        show(settings(Perms(false, true, true, true, true, true, true)))
-        assertEquals(1, rule.count("Falta 1 permiso")); assertEquals(1, rule.count("Accesibilidad")); assertEquals(0, rule.count("Micrófono")); assertEquals(0, rule.count("Todo concedido"))
+    @Test fun onlyMissingPermissionsAreListedAndATapAsksForThatOne() {
+        val asked = mutableListOf<Perm>()
+        advanced(Perms(false, true, true, true, true, true, false), a = AdvancedActions(perm = { asked += it }))
+        assertEquals(0, rule.count("Micrófono")); assertEquals(0, rule.count("Todos concedidos"))
+        press("Accesibilidad"); press("Batería sin límite")
+        assertEquals(listOf(Perm.Accessibility, Perm.Battery), asked)
     }
 
-    @Test fun theLanguagesShowAsPlainNamesAndTheDialogStopsAtFive() {
+    @Test fun completePermissionsAreOneRow() { advanced(); assertEquals(1, rule.count("Todos concedidos")); assertEquals(0, rule.count("Accesibilidad")) }
+
+    @Test fun theLanguagesDialogStopsAtFive() {
         var saved: List<String>? = null
-        show(settings(languages = listOf("es", "en", "ro", "ca", "fr")), SettingsActions(setLanguages = { saved = it }))
-        assertEquals(1, rule.count("Español, Inglés, Rumano, Catalán, Francés")) // the phone's names, no codes
-        rule.onAllNodes(hasText("Cambiar"))[0].performClick()
+        rule.setContent { AppTheme(false) { LanguagesDialog(listOf("es", "en", "ro", "ca", "fr"), {}) { saved = it } } }
         rule.onNodeWithText("Alemán").assertIsNotEnabled() // five is the limit: the rest wait until one is unticked
         rule.onNodeWithText("Catalán").performClick() // untick one...
         rule.onNodeWithText("Alemán").assertIsEnabled() // ...and room is back
@@ -188,47 +172,33 @@ class SetupFlowTest {
         assertEquals(setOf("es", "en", "ro", "fr"), saved!!.toSet())
     }
 
-    @Test fun theKeysShowOneRowEachWithTheirStateAndTheServerIsAnOptionalSection() {
-        show(settings(keys = keys))
-        assertEquals(1, rule.count("Sincronizar con un servidor")); assertEquals(0, rule.count("Solo en este móvil")); assertEquals(0, rule.count("En un servidor")); assertEquals(0, rule.count("Conectado", sub = true))
-        assertEquals(1, rule.count("AIza…x3Fq · Gemini")); assertEquals(1, rule.count("funciona"))
-        assertEquals(1, rule.count("AIza…9kLm · Gemini")); assertEquals(1, rule.count("vuelve a las", sub = true)) // from the time the limit comes back
-        assertEquals(1, rule.count("Añadir clave")); assertEquals(1, rule.count("aistudio.google.com/apikey", sub = true)) // and where to get one
+    @Test fun theKeysShowOneRowEachWithTheirStateAndGoOnlyAfterAsking() {
+        val did = mutableListOf<String>()
+        advanced(keys = keys, a = AdvancedActions(removeKey = { did += "remove $it" }, open = { did += "$it" }))
+        assertEquals(1, rule.count("Funciona")); assertEquals(1, rule.count("Descansa hasta las", sub = true)); assertEquals(1, rule.count("aistudio.google.com/apikey", sub = true)) // and where to get one
+        press("AIza…9kLm"); assertEquals(emptyList<String>(), did); rule.onNodeWithText("Quitar").performClick()
+        press("Añadir una clave")
+        assertEquals(listOf("remove 1", "Key"), did)
     }
 
-    @Test fun withNoKeysThePhoneSaysNothingIsTranscribed() {
-        show(settings())
-        assertEquals(1, rule.count("Sin claves: las llamadas no se pasan a texto"))
-    }
-
-    @Test fun aConnectedServerShowsNextToTheKeysAndNeverReplacesThem() {
-        show(settings(server = server, keys = keys))
-        assertEquals(1, rule.count("Conectado a receiver.", sub = true)) // the host, in words
-        assertEquals(1, rule.count("Añadir clave")); assertEquals(1, rule.count("AIza…x3Fq · Gemini")) // the phone still transcribes with its own keys
-        assertEquals(0, rule.count("Opcional.", sub = true))
-    }
-
-    @Test fun withoutAServerTheSectionIsOptionalAndOffersToConnect() {
-        show(settings())
-        assertEquals(1, rule.count("Opcional.", sub = true))
-        rule.onNodeWithText("Escribir dirección y contraseña").assertIsEnabled() // the typed fields live in its dialog (a field there blinks its caret forever, so the dialog is only photographed, see Shots)
-    }
-
-    @Test fun disconnectingAServerAsksFirst() {
-        var removed = 0
-        show(settings(server = server), SettingsActions(removeServer = { removed++ }))
-        rule.onNodeWithText("Desconectar").performClick()
-        assertEquals(1, rule.count("¿Desconectar del servidor?")); assertEquals(0, removed) // a server is never dropped by one tap
+    @Test fun theServerIsOptionalAndIsNeverDroppedByOneTap() {
+        val did = mutableListOf<String>()
+        var s by mutableStateOf<ServerView?>(null)
+        rule.setContent { AppTheme(false) { AdvancedScreen(all, BothView(BothState.Off), emptyList(), s, AdvancedActions(removeServer = { did += "removed" }, open = { did += "$it" })) } }
+        assertEquals(1, rule.count("Opcional", sub = true)); press("Conectar un servidor")
+        s = server; rule.waitForIdle()
+        assertEquals(1, rule.count("receiver.example.invalid")); assertEquals(0, rule.count("Opcional", sub = true))
+        press("Desconectar"); assertEquals(1, rule.count("¿Desconectar del servidor?")); assertEquals(listOf("Server"), did)
         rule.onNode(hasText("Desconectar").and(hasAnyAncestor(isDialog()))).performClick()
-        assertEquals(1, removed)
+        assertEquals(listOf("Server", "removed"), did)
+        s = ServerView(server.origin, ServerResult.Denied); rule.waitForIdle(); assertEquals(1, rule.count("No acepta la contraseña"))
     }
 
     @Test fun theShareDialogSaysWhatTheLinkCarries() {
         var shared = 0
-        show(settings(server = server, keys = keys), SettingsActions(shareConfig = { shared++ }))
-        rule.onNodeWithText("Compartir configuración").performClick()
-        assertEquals(1, rule.count("tus claves y la contraseña de tu servidor", sub = true)); assertEquals(0, rule.count("Incluir", sub = true))
-        assertEquals(1, rule.count("pídele a quien gestiona el servidor un enlace para este móvil", sub = true)); assertEquals(0, rule.count("receiver.py", sub = true)) // no command shown to an ordinary reader; each phone should get its own link from the server's owner
+        rule.setContent { AppTheme(false) { ShareConfigDialog(true, {}) { shared++ } } }
+        assertEquals(1, rule.count("tus claves y la contraseña de tu servidor", sub = true))
+        assertEquals(1, rule.count("pídele a quien gestiona el servidor un enlace para este móvil", sub = true)) // each phone should get its own link from the server's owner
         rule.onNodeWithText("Compartir").assertIsNotEnabled() // the person's own password is not shared by a single tap
         rule.onNodeWithText("Quiero compartir mi contraseña igualmente").performClick()
         rule.onNodeWithText("Compartir").assertIsEnabled().performClick()
@@ -236,59 +206,77 @@ class SetupFlowTest {
     }
 
     @Test fun onThePhoneAloneTheShareDialogSaysItCarriesTheKeys() {
-        show(settings(keys = keys))
-        rule.onNodeWithText("Compartir configuración").performClick()
-        assertEquals(1, rule.count("recibirá tus claves de transcripción", sub = true))
-        assertEquals(0, rule.count("pídele a quien gestiona", sub = true)); rule.onNodeWithText("Compartir").assertIsEnabled() // no server password: no tick
+        rule.setContent { AppTheme(false) { ShareConfigDialog(false, {}, {}) } }
+        assertEquals(1, rule.count("recibirá tus claves de transcripción", sub = true)); rule.onNodeWithText("Compartir").assertIsEnabled() // no server password: no tick
     }
 
-    @Test fun sharingIsOffWithNothingToShare() {
-        show(settings())
-        rule.onNodeWithText("Compartir configuración").assertIsNotEnabled()
-        assertEquals(1, rule.count("Primero añade una clave o conecta un servidor."))
+    @Test fun thereIsNothingToShareWithoutAKeyOrAServerAndPasteIsAlwaysThere() {
+        val did = mutableListOf<String>()
+        advanced(a = AdvancedActions(paste = { did += "paste" }, shareLog = { did += "log" }, guide = { did += "guide" }))
+        assertEquals(0, rule.count("Compartir ajustes"))
+        press("Pegar configuración"); press("Compartir registro"); press("Abrir la guía")
+        assertEquals(listOf("paste", "log", "guide"), did)
     }
 
-    @Test fun pasteIsAlwaysThereAndTheTypedFieldsAreHiddenUntilAsked() {
-        var pastes = 0
-        show(settings(), SettingsActions(paste = { pastes++ }))
-        assertEquals(0, rule.count("Dirección", sub = true)) // no raw fields on the screen
-        rule.onNodeWithText("Pegar configuración").performClick()
-        assertEquals(1, pastes)
-    }
-
-    @Test fun theLogCanBeSharedFromSettings() {
-        var shared = 0
-        show(settings(), SettingsActions(shareLog = { shared++ }))
-        rule.onNodeWithText("Compartir registro").performClick()
-        assertEquals(1, shared)
-        assertEquals(1, rule.count("sin claves ni textos de llamadas", sub = true)) // what the person is told the file holds
+    /** The both-sides status lives here now: the switch, the one step that is missing, and its button. */
+    @Test fun bothSidesSaysItsStateOrTheMissingStep() {
+        val did = mutableListOf<String>()
+        val a = AdvancedActions(both = BothActions({ did += "set $it" }, { did += "open $it" }, { did += "retry" }, { did += "done" }, { did += "check" }))
+        var v by mutableStateOf(BothView(BothState.Off))
+        rule.setContent { AppTheme(false) { AdvancedScreen(all, v, emptyList(), null, a) } }
+        press("Grabar los dos lados")
+        v = BothView(BothState.Setup, BothStep.Usb); rule.waitForIdle(); assertEquals(1, rule.count("Paso 4 de 6")); press("Abrir ajustes")
+        v = BothView(BothState.Ready, proven = true, net = true); rule.waitForIdle(); assertEquals(1, rule.count("se graban los dos lados", sub = true)); press("Comprobar")
+        v = BothView(BothState.Down); rule.waitForIdle(); press("Probar ahora"); press("Grabar los dos lados")
+        assertEquals(listOf("set true", "open Usb", "check", "retry", "set false"), did)
     }
 
     @Test fun noScreenTextUsesTheWordsAnOrdinaryPersonDoesNotKnow() {
         val xml = java.io.File("src/main/res/values/strings.xml").readText()
         val values = Regex("<string name=\"[^\"]+\">(.*?)</string>", RegexOption.DOT_MATCHES_ALL).findAll(xml).map { it.groupValues[1] }.toList()
         assertTrue(values.size > 200)
-        for (w in listOf("token", "receptor", "plan b", "cupo", "avanzado", "api key")) assertEquals(w, emptyList<String>(), values.filter { w in it.lowercase() })
+        for (w in listOf("token", "receptor", "plan b", "cupo", "api key", "gemini 3", "flash", "503", "429")) assertEquals(w, emptyList<String>(), values.filter { w in it.lowercase() })
     }
 
-    @Test fun theGuideReadsReadyOnlyWithPermissionsAndAKey() {
-        var closed = 0
-        fun guide(s: SetupState) = rule.setContent { AppTheme(false) { SetupScreen(s, SetupActions(close = { closed++ })) } }
-        guide(SetupState(all, listOf("es"), keys = 1))
-        rule.onNodeWithText("Empezar").performClick(); assertEquals(1, closed)
+    /** Settings › Actividad: one line for each recording that is not whole on the server, with what it waits for. */
+    @Test fun everyRecordingTheServerHasNotConfirmedIsListedOnce() {
+        val uri = android.net.Uri.parse("content://x/1")
+        fun item(name: String, up: Up, textUp: Up?, u: android.net.Uri? = uri) = Item(u, java.time.LocalDateTime.of(2026, 12, 1, 20, 17), "manual", null, 0, up, name = name, textUp = textUp)
+        val got = uncopied(listOf(item("a", Up.Done, Up.Done), item("b", Up.Done, Up.Conflict), item("c", Up.Failed("HTTP 503 busy"), null), item("d", Up.Pending, Up.Pending), item("e", Up.Pending, null, u = null)))
+        assertEquals(listOf("b", "c", "d"), got.map { it.first.name }); assertEquals(Up.Conflict, got[0].second); assertEquals(Up.Pending, got[2].second)
     }
 
-    @Test fun theGuideAsksForAKeyOrALinkAndSaysWhereToGetOne() {
-        var pastes = 0
-        rule.setContent { AppTheme(false) { SetupScreen(SetupState(all, listOf("es"), keys = 0), SetupActions(paste = { pastes++ })) } }
-        assertEquals(0, rule.count("Empezar")); assertEquals(1, rule.count("Añadir clave")); assertEquals(1, rule.count("aistudio.google.com/apikey", sub = true))
-        assertEquals(0, rule.count("En un servidor")); assertEquals(0, rule.count("Solo en este móvil")) // no question about where the recordings go
-        rule.onNodeWithText("Pegar configuración").performClick(); assertEquals(1, pastes)
+    // --- the guide ---
+
+    private fun guide(perms: Perms, keys: Int = 0, first: Int = 0): MutableList<String> {
+        val did = mutableListOf<String>()
+        rule.setContent { AppTheme(false) { SetupScreen(perms, keys, SetupActions({ did += "close" }, { did += "$it" }, { did += "settings" }, { did += "type" }), first) } }
+        return did
     }
 
-    @Test fun theGuideShowsTheLanguagesStepBetweenPermissionsAndKeys() {
-        rule.setContent { AppTheme(false) { SetupScreen(SetupState(all, listOf("es", "ro")), SetupActions()) } }
-        assertEquals(1, rule.count("Español, Rumano")); assertEquals(1, rule.count("Idiomas de tus llamadas"))
+    @Test fun theGuideGoesOneStepAtATimeAndOnlyWhenThePersonSaysSo() {
+        var perms by mutableStateOf(Perms(false, false, false, false, false, false, false)); val did = mutableListOf<String>()
+        rule.setContent { AppTheme(false) { SetupScreen(perms, 0, SetupActions({ did += "close" }, { did += "$it" })) } }
+        assertEquals(1, rule.count("1 de 4")); assertEquals(0, rule.count("Ahora no"))
+        rule.onNodeWithText("Abrir Accesibilidad").performClick(); rule.waitForIdle()
+        assertEquals(1, rule.count("Ahora no")) // it was asked and it is still missing: nobody gets stuck
+        perms = Perms(true, false, false, false, false, false, false); rule.waitForIdle()
+        assertEquals(1, rule.count("1 de 4")); rule.onNodeWithText("Seguir").performClick() // given: it says so and waits
+        assertEquals(1, rule.count("2 de 4")); rule.onNodeWithText("Permitir el micrófono").performClick(); rule.onNodeWithText("Ahora no").performClick()
+        assertEquals(1, rule.count("3 de 4")); rule.onNodeWithContentDescription("Volver").performClick()
+        assertEquals(1, rule.count("2 de 4")); rule.onNodeWithContentDescription("Volver").performClick(); rule.onNodeWithContentDescription("Volver").performClick()
+        assertEquals(listOf("Calls", "Mic", "close"), did)
+    }
+
+    @Test fun theLastStepTakesALinkOrAKeyAndCanBeLeftForLater() {
+        val did = guide(all, first = 3)
+        rule.onNodeWithText("Pegar configuración").performClick(); rule.onNodeWithText("Escribir una clave").performClick(); rule.onNodeWithText("Ahora no").performClick()
+        assertEquals(listOf("Text", "type", "close"), did)
+    }
+
+    @Test fun withAKeyTheLastStepBegins() {
+        val did = guide(all, keys = 1, first = 3)
+        assertEquals(0, rule.count("Ahora no")); rule.onNodeWithText("Empezar").performClick(); assertEquals(listOf("close"), did)
     }
 
     // --- languages: a phone that never chose (an update from 1.11.0, a fresh install) is asked once, and sends the phone's language until it answers ---
@@ -307,81 +295,6 @@ class SetupFlowTest {
         p.languages = listOf("es", "ro")
         assertTrue(Prefs(c).languagesChosen); assertEquals(listOf("es", "ro"), Prefs(c).languages)
         assertEquals(3, c.getSharedPreferences("grabador", Context.MODE_PRIVATE).getInt("v", 0)) // migrated once: the next start keeps the choice
-    }
-
-    @Test fun theStatusLineAsksForTheLanguagesLastAndOnlyUntilTheyAreChosen() {
-        assertEquals(Issue.Languages, issue(null, Engines(1), ok, false, languagesChosen = false))
-        assertNull(issue(null, Engines(1), ok, false, languagesChosen = true))
-        assertEquals(Issue.NoKeys, issue(null, Engines(0), ok, false, languagesChosen = false)) // a real problem comes first
-        assertEquals(Issue.Calls, issue(Fix.Mic, Engines(1), ok, false, languagesChosen = false))
-    }
-
-    @Test fun theMainScreenAsksInOneLineAndSavesTheAnswer() {
-        var saved: List<String>? = null
-        rule.setContent { AppTheme(false) { HomeScreen(HomeState(null, languages = listOf("es"), languagesChosen = false), HomeActions(setLanguages = { saved = it })) } }
-        assertEquals(1, rule.count("¿En qué idiomas son tus llamadas?")); assertEquals(0, rule.count("Todo funciona"))
-        rule.onNodeWithText("Elegir idiomas").performClick()
-        rule.onNodeWithText("Alemán").performClick()
-        rule.onNodeWithText("Guardar").performClick()
-        assertEquals(setOf("es", "de"), saved!!.toSet())
-    }
-
-    @Test fun onceChosenTheMainScreenDoesNotAsk() {
-        rule.setContent { AppTheme(false) { HomeScreen(HomeState(null, languages = listOf("es", "ro"), languagesChosen = true), HomeActions()) } }
-        assertEquals(0, rule.count("¿En qué idiomas son tus llamadas?")); assertEquals(1, rule.count("Todo funciona"))
-    }
-
-    @Test fun theGuideIsNotReadyUntilTheLanguagesAreConfirmed() {
-        rule.setContent { AppTheme(false) { SetupScreen(SetupState(all, listOf("es"), keys = 1, languagesChosen = false), SetupActions()) } }
-        assertEquals(0, rule.count("Empezar")); assertEquals(1, rule.count("Terminar más tarde"))
-    }
-
-    @Test fun theGuideWithMissingStepsOffersToFinishLater() {
-        rule.setContent { AppTheme(false) { SetupScreen(SetupState(Perms(false, true, true, true, true, true, true)), SetupActions()) } }
-        assertEquals(1, rule.count("Terminar más tarde")); assertEquals(0, rule.count("Empezar"))
-        assertEquals(1, rule.count("Activar")) // one card, one button, for the one missing permission
-    }
-
-    @Test fun aHomeScreenWithAFailedUploadDoesNotSayAllWorks() {
-        rule.setContent { AppTheme(false) { HomeScreen(HomeState(null, server = Server(ServerKind.Failed, 1)), HomeActions()) } }
-        assertEquals(0, rule.count("Todo funciona")); assertEquals(1, rule.count("No se pudo subir alguna grabación"))
-    }
-
-    // --- a phone without a server shows no upload state at all ---
-
-    private var rows = 0
-    private fun row(up: Up) = app.grabador.ui.Item(android.net.Uri.parse("content://media/external/audio/media/${++rows}"), java.time.LocalDateTime.now(), "manual", null, 5_000, up, name = "x$rows", textUp = up)
-    private fun ComposeRule.described(d: String) = onAllNodes(androidx.compose.ui.test.hasContentDescription(d)).fetchSemanticsNodes().size
-
-    @Test fun withoutAServerNoRowShowsAnUploadMarkOrFailure() {
-        rule.setContent { AppTheme(false) { HomeScreen(HomeState(null, server = Server(ServerKind.Unset), items = listOf(row(Up.Pending), row(Up.Done), row(Up.Failed("HTTP 500")), row(Up.Conflict))), HomeActions()) } }
-        for (d in listOf("Pendiente de subir", "Esperando conexión", "Subida")) assertEquals(d, 0, rule.described(d))
-        for (t in listOf("No se pudo subir", "El servidor tiene otro audio", "HTTP 500")) assertEquals(t, 0, rule.count(t, sub = true))
-        assertEquals(0, rule.count("Reintentar"))
-    }
-
-    @Test fun withAServerTheRowsKeepTheirUploadMarks() {
-        rule.setContent { AppTheme(false) { HomeScreen(HomeState(null, server = Server(ServerKind.Pending, 1), items = listOf(row(Up.Pending), row(Up.Done))), HomeActions()) } }
-        assertEquals(1, rule.described("Pendiente de subir")); assertEquals(1, rule.described("Subida"))
-    }
-
-    @Test fun theDetailOfARecordingSaysNothingOfTheServerWithoutOne() {
-        fun detail(backup: Boolean) = rule.setContent { AppTheme(false) { app.grabador.ui.DetailScreen(row(Up.Done), "hola", null, { app.grabador.ui.PlayerUi() }, app.grabador.ui.DetailActions(), backup = backup) } }
-        detail(false)
-        assertEquals(0, rule.count("Copia en el servidor", sub = true))
-    }
-
-    @Test fun theDetailOfARecordingWithAServerShowsTheCopy() {
-        rule.setContent { AppTheme(false) { app.grabador.ui.DetailScreen(row(Up.Done), "hola", null, { app.grabador.ui.PlayerUi() }, app.grabador.ui.DetailActions(), backup = true) } }
-        assertTrue(rule.count("Copia en el servidor", sub = true) >= 1)
-    }
-
-    @Test fun aHomeScreenWithAFailedTranscriptionDoesNotSayAllWorks() {
-        var retried = 0
-        val item = app.grabador.ui.Item(android.net.Uri.parse("content://media/external/audio/media/1"), java.time.LocalDateTime.now(), "manual", null, 5_000, Up.Done, name = "x", tx = app.grabador.ui.TxState.Failed)
-        rule.setContent { AppTheme(false) { HomeScreen(HomeState(null, items = listOf(item)), HomeActions(retryTx = { retried++ })) } }
-        assertEquals(0, rule.count("Todo funciona")); assertEquals(1, rule.count("No se pudo pasar a texto alguna grabación"))
-        rule.onAllNodes(hasText("Reintentar"))[0].performClick(); assertEquals(1, retried)
     }
 }
 

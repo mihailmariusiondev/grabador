@@ -10,6 +10,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.After
 import org.junit.Before
+import app.grabador.ui.REWIND_MS
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -55,6 +56,9 @@ class PlaybackTest {
         assertTrue(player(p)!!.isPlaying); assertEquals(30_000, p.ui().positionMs)
         p.skip(10_000); idle()
         assertEquals(40_000, p.ui().positionMs)
+        p.skip(-REWIND_MS); idle(); assertEquals(30_000, p.ui().positionMs)
+        p.skip(-60_000); idle(); assertEquals(0, p.ui().positionMs) // never before the start
+        p.skip(600_000); idle(); assertEquals(120_000, p.ui().positionMs) // nor past the end
     }
 
     /** A player that fails (Error state) is released at once: the screen's poll never throws and the bar goes away. */
@@ -77,15 +81,6 @@ class PlaybackTest {
         again.toggle("b", other) // another recording replaces it and a recording never heard starts at 0
         idle()
         assertEquals(0, again.ui().positionMs)
-    }
-
-    /** 1x, 1.5x, 2x and back; the change never starts a paused player. */
-    @Test fun theSpeedCyclesAndNeverStartsAPausedPlayer() {
-        val p = playback()
-        p.toggle("a", uri); idle(); p.pause()
-        assertEquals(listOf(1.5f, 2f, 1f), List(3) { p.cycleSpeed(); p.speed })
-        assertFalse(player(p)!!.isPlaying)
-        p.cycleSpeed(); assertEquals(1.5f, p.ui().speed)
     }
 
     /** Closing the player to delete its recording must not write a resume position for it. */

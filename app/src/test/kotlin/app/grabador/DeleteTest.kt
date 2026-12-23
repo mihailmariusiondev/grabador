@@ -3,7 +3,8 @@ package app.grabador
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import app.grabador.ui.Up
-import app.grabador.ui.canDelete
+import app.grabador.ui.Goodbye
+import app.grabador.ui.goodbye
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -19,14 +20,15 @@ import org.robolectric.annotation.Config
 class DeleteTest {
     private val c = ApplicationProvider.getApplicationContext<Context>()
 
-    @Test fun onlyWhenTheServerHoldsIt() {
-        assertTrue(canDelete(Up.Done, Up.Done, false))
-        assertTrue(canDelete(Up.Done, null, false)) // no text yet: the server has the audio, the text can be made again
+    @Test fun theDialogSaysWhetherThereIsACopyBeforeAnythingIsDeleted() {
+        assertEquals(Goodbye.Copied, goodbye(Up.Done, Up.Done, false, backup = true))
+        assertEquals(Goodbye.Copied, goodbye(Up.Done, null, false, backup = true)) // no text yet: the server has the audio, the text can be made again
         for (bad in listOf(Up.Pending, Up.Failed("x"), Up.Conflict)) {
-            assertFalse(canDelete(bad, null, false))
-            assertFalse(canDelete(Up.Done, bad, false)) // a text only the phone has
+            assertEquals(Goodbye.NoCopy, goodbye(bad, null, false, backup = true))
+            assertEquals(Goodbye.NoCopy, goodbye(Up.Done, bad, false, backup = true)) // a text only the phone has
         }
-        assertFalse(canDelete(Up.Done, Up.Done, true)) // transcribing now
+        assertEquals(Goodbye.Busy, goodbye(Up.Done, Up.Done, true, backup = true)) // transcribing now
+        assertEquals(Goodbye.Only, goodbye(Up.Pending, Up.Pending, false, backup = false)); assertEquals(Goodbye.Busy, goodbye(Up.Pending, Up.Pending, true, backup = false))
     }
 
     /** The dialog was opened from the screen's state; what counts is what the receiver has confirmed when Borrar is pressed. */
@@ -36,6 +38,7 @@ class DeleteTest {
         Prefs(c).configureBackup(backupConfig(url, "synthetic-token"))
         val up = Uploads(c)
         assertFalse(Library.deletable(c, name)) // no receipt: the server may not have it
+        assertTrue(Library.deletable(c, name, noCopy = true)) // told so, and deleted all the same
         up[key] = receipt("a".repeat(64), url)
         assertTrue(Library.deletable(c, name)) // audio confirmed, no text yet
         Tx.file(c, name).writeText("texto nuevo") // a transcript appeared after the dialog was opened
@@ -54,12 +57,10 @@ class DeleteTest {
         up[key] = "conflict:" + "a".repeat(64)
         assertFalse(Library.deletable(c, name))
         up[key] = receipt("a".repeat(64), url)
-        Library.busy += key; assertFalse(Library.deletable(c, name)); Library.busy -= key // still being saved
+        Library.busy += key; assertFalse(Library.deletable(c, name)); assertFalse(Library.deletable(c, name, noCopy = true)); Library.busy -= key // still being saved
     }
 
     @Test fun anUnconfiguredReceiverDoesNotBlockLocalDeletion() {
-        assertTrue(canDelete(Up.Pending, Up.Pending, false, backup = false))
-        assertFalse(canDelete(Up.Pending, Up.Pending, true, backup = false))
         assertTrue(Library.deletable(c, "2032-01-02_12-00-00_manual_fixture"))
     }
 

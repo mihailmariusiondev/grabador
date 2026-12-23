@@ -22,8 +22,8 @@ android {
         applicationId = "app.grabador"
         minSdk = 31
         targetSdk = 36
-        versionCode = 44
-        versionName = "1.24.0"
+        versionCode = 45
+        versionName = "2.0.0"
         ndk { abiFilters += "arm64-v8a" } // the only native lib is Compose's path helper; the phone is arm64
     }
 
@@ -42,6 +42,7 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            vcsInfo.include = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
             signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
@@ -57,6 +58,11 @@ android {
     androidResources { localeFilters += "es" } // Spanish-only UI: drops the libraries' other translations
 
     buildFeatures { compose = true }
+
+    // read by build tools, the debugger and kotlin-reflect, never by the app; META-INF/services stays (coroutines finds its main thread there)
+    packaging.resources.excludes += setOf(
+        "META-INF/*.version", "META-INF/androidx/**", "**/*.kotlin_builtins", "DebugProbesKt.bin", "kotlin-tooling-metadata.json",
+    )
 
     testOptions {
         unitTests.isIncludeAndroidResources = true
@@ -74,13 +80,10 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     implementation("androidx.work:work-runtime:2.10.1")
-    // FTS5 search: Android's own SQLite has no FTS5, this one is built with it (https://developer.android.com/kotlin/multiplatform/sqlite)
-    implementation("androidx.sqlite:sqlite-bundled:2.7.1")
 
     // Screenshots of every screen state (src/test): ./gradlew :app:recordRoborazziDebug
     debugImplementation("androidx.compose.ui:ui-test-manifest")
     testImplementation("junit:junit:4.13.2")
-    testImplementation("androidx.sqlite:sqlite-bundled-jvm:2.7.1") // host natives for the FTS5 tests
     testImplementation("org.robolectric:robolectric:4.14.1")
     testImplementation("org.conscrypt:conscrypt-openjdk-uber:2.5.2") // already there through Robolectric: a TLS exporter for the pairing tests, which the JDK has not
     testImplementation("androidx.test:core:1.6.1")

@@ -217,8 +217,8 @@ object Alert {
 }
 
 /**
- * The quiet notifications of the transcription (channel "tx", low importance: no sound, no heads-up): the progress of a running pass (the foreground notice of [TxWorker]),
- * and one notice when recordings wait for something only time or the person fixes (the day's limit, no key), posted once per cause and removed when a pass ends without it.
+ * The quiet notifications of the transcription (channel "tx", low importance: no sound, no heads-up): one while a text is being made (the foreground notice of [TxWorker]), and one when texts
+ * wait for a key, which only the person can give; what only takes time is not told. Posted once and removed when a pass ends without it.
  */
 object TxNotice {
     private const val CHANNEL = "tx"
@@ -232,36 +232,25 @@ object TxNotice {
 
     private fun open(c: Context) = PendingIntent.getActivity(c, 2, Intent(c, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
 
-    /** «Transcribiendo · Gemini 4 Hydrogen · parte 2 de 4 · esperando respuesta» with the time since the request went out and a bar over the pieces. */
+    /** «Preparando el texto», with a bar when the recording goes in parts. */
     fun info(c: Context, p: TxProgress): ForegroundInfo {
         channel(c)
-        val text = listOfNotNull(
-            p.model?.let { app.grabador.ui.providerName("gemini:$it") },
-            if (p.pieces > 1) c.getString(R.string.tx_piece, p.piece + 1, p.pieces) else null,
-            c.getString(if (p.sentAt > 0) R.string.tx_answer_wait else R.string.tx_turn_wait),
-        ).joinToString(" · ")
-        val n = Notification.Builder(c, CHANNEL).setSmallIcon(R.drawable.ic_rec)
-            .setContentTitle(c.getString(if (p.kind == "redo") R.string.tx_notice_redo else R.string.tx_notice_title)).setContentText(text)
-            .setOngoing(true).setOnlyAlertOnce(true).setContentIntent(open(c))
-            .apply { if (p.sentAt > 0) setWhen(p.sentAt).setShowWhen(true).setUsesChronometer(true) }
-            .setProgress(p.pieces, p.piece, p.pieces <= 1).build()
+        val n = Notification.Builder(c, CHANNEL).setSmallIcon(R.drawable.ic_rec).setContentTitle(c.getString(R.string.preparing))
+            .setOngoing(true).setOnlyAlertOnce(true).setContentIntent(open(c)).setProgress(p.pieces, p.piece, p.pieces <= 1).build()
         return ForegroundInfo(PROGRESS, n, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
     }
 
-    /** After a pass: the day's limit or no key gets one notice (with when Gemini is back); any other end removes it. */
+    /** After a pass: no key gets one notice; any other end removes it. */
     fun waiting(c: Context, fail: TxFail?) {
         val states = TxStates(c)
-        val cause = fail?.kind?.takeIf { it == TxFail.QUOTA || it == TxFail.KEY }
+        val cause = fail?.kind?.takeIf { it == TxFail.KEY }
         if (cause == states[SHOWN]) return
         val nm = channel(c)
         states[SHOWN] = cause
         if (cause == null) { nm.cancel(WAITING); return }
         if (android.os.Build.VERSION.SDK_INT >= 33 && c.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
-        val body = if (cause == TxFail.KEY) c.getString(R.string.tx_key_help)
-            else c.getString(R.string.tx_notice_quota, hhmm(System.currentTimeMillis() + (fail?.retryMs ?: untilNextUtcDay())))
         nm.notify(WAITING, Notification.Builder(c, CHANNEL).setSmallIcon(R.drawable.ic_rec)
-            .setContentTitle(c.getString(if (cause == TxFail.KEY) R.string.tx_key else R.string.tx_quota)).setContentText(body)
-            .setStyle(Notification.BigTextStyle().bigText(body)).setContentIntent(open(c)).setAutoCancel(true).build())
+            .setContentTitle(c.getString(R.string.issue_no_keys)).setContentText(c.getString(R.string.tx_key_help)).setContentIntent(open(c)).setAutoCancel(true).build())
         diag("tx waiting notice $cause")
     }
 }

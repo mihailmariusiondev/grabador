@@ -1,78 +1,121 @@
 package app.grabador.ui
 
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineBreak
+import androidx.compose.ui.text.style.LineHeightStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import app.grabador.R
 
-/**
- * The colours Material has no role for: [success] and [warning] for states, [rec] the one red that means «recording now» (the live bar and the dot, nothing else),
- * [speakers] one ink per voice in a transcript, in the order the voices first speak.
- */
-@Immutable
-class Extended(val success: Color, val warning: Color, val rec: Color, val onRec: Color, val speakers: List<Color>)
-
-private val LightExtended = Extended(
-    Color(0xFF1E6B47), Color(0xFF8A5100), Color(0xFFC62828), Color.White,
-    listOf(Color(0xFF2B4BA6), Color(0xFF8A4B00), Color(0xFF006A5F), Color(0xFF7A4479), Color(0xFF5B5F00)),
-)
-private val DarkExtended = Extended(
-    Color(0xFF7CD8A4), Color(0xFFF2B866), Color(0xFFC62828), Color.White,
-    listOf(Color(0xFFB4C5FF), Color(0xFFFFB77C), Color(0xFF5CDBC8), Color(0xFFF0B3EC), Color(0xFFD3D86B)),
-)
-private val LocalExtended = staticCompositionLocalOf { LightExtended }
-
-val MaterialTheme.extended: Extended
-    @Composable @ReadOnlyComposable get() = LocalExtended.current
-
-// Ballpoint ink on a cool page: a blue primary for what the person does (play, search, links), neutral tonal surfaces, and red kept for recording and errors only.
-// A static scheme on purpose: the recording red and the speaker inks must keep their meaning on every wallpaper.
-private val LightColors = lightColorScheme(
-    primary = Color(0xFF2B4BA6), onPrimary = Color(0xFFFFFFFF), primaryContainer = Color(0xFFDCE1FF), onPrimaryContainer = Color(0xFF0B215F),
-    secondary = Color(0xFF575E71), onSecondary = Color(0xFFFFFFFF), secondaryContainer = Color(0xFFDCE2F9), onSecondaryContainer = Color(0xFF141B2C),
-    tertiary = Color(0xFF8A5100), onTertiary = Color(0xFFFFFFFF), tertiaryContainer = Color(0xFFFFDCBE), onTertiaryContainer = Color(0xFF2D1600),
-    background = Color(0xFFF9F9FC), onBackground = Color(0xFF1A1B21), surface = Color(0xFFF9F9FC), onSurface = Color(0xFF1A1B21),
-    surfaceVariant = Color(0xFFE2E2EC), onSurfaceVariant = Color(0xFF45464F), surfaceTint = Color(0xFF2B4BA6),
-    surfaceContainerLowest = Color(0xFFFFFFFF), surfaceContainerLow = Color(0xFFF3F3F8), surfaceContainer = Color(0xFFEDEDF3),
-    surfaceContainerHigh = Color(0xFFE7E7ED), surfaceContainerHighest = Color(0xFFE2E2E8),
-    error = Color(0xFFBA1A1A), onError = Color(0xFFFFFFFF), errorContainer = Color(0xFFFFDAD6), onErrorContainer = Color(0xFF410002),
-    outline = Color(0xFF767680), outlineVariant = Color(0xFFC6C6D0),
-    inverseSurface = Color(0xFF2F3036), inverseOnSurface = Color(0xFFF1F0F7), inversePrimary = Color(0xFFB4C5FF),
-)
-
-private val DarkColors = darkColorScheme(
-    primary = Color(0xFFB4C5FF), onPrimary = Color(0xFF11296F), primaryContainer = Color(0xFF2C4487), onPrimaryContainer = Color(0xFFDCE1FF),
-    secondary = Color(0xFFBFC6DC), onSecondary = Color(0xFF293042), secondaryContainer = Color(0xFF3F4759), onSecondaryContainer = Color(0xFFDCE2F9),
-    tertiary = Color(0xFFFFB77C), onTertiary = Color(0xFF4A2800), tertiaryContainer = Color(0xFF6A3C00), onTertiaryContainer = Color(0xFFFFDCBE),
-    background = Color(0xFF121318), onBackground = Color(0xFFE3E2E9), surface = Color(0xFF121318), onSurface = Color(0xFFE3E2E9),
-    surfaceVariant = Color(0xFF45464F), onSurfaceVariant = Color(0xFFC6C5D0), surfaceTint = Color(0xFFB4C5FF),
-    surfaceContainerLowest = Color(0xFF0D0E13), surfaceContainerLow = Color(0xFF1A1B21), surfaceContainer = Color(0xFF1E1F25),
-    surfaceContainerHigh = Color(0xFF292A2F), surfaceContainerHighest = Color(0xFF34343A),
-    error = Color(0xFFFFB4AB), onError = Color(0xFF690005), errorContainer = Color(0xFF93000A), onErrorContainer = Color(0xFFFFDAD6),
-    outline = Color(0xFF90909A), outlineVariant = Color(0xFF45464F),
-    inverseSurface = Color(0xFFE3E2E9), inverseOnSurface = Color(0xFF2F3036), inversePrimary = Color(0xFF2B4BA6),
-)
-
-/** Figures that line up: times, lengths, the timer and the player read with tabular digits. */
-val TextStyle.tabular get() = copy(fontFeatureSettings = "tnum")
-
-object Spacing {
+/** The only distances the screens may use: a 4/8 grid. */
+object Space {
+    val seam = 2.dp // between the rows of one block
     val xs = 4.dp
-    val sm = 8.dp
-    val md = 12.dp
-    val lg = 16.dp
+    val s = 8.dp
+    val m = 12.dp // screen gutter, and the padding inside a block
+    val l = 16.dp
     val xl = 24.dp
-    /** Side margin of the screens: titles, section heads and rows align here (Material's 16 dp). */
-    val gutter = 16.dp
+    val xxl = 32.dp
 }
 
-/** Material 3's own type scale and shapes in the system face (Roboto): the app reads like the phone it runs on, and every text follows the font size setting. */
+/** Fixed sizes. Rows are sized by their lines of text, so they grow with the font and stay equal. */
+object Size {
+    val glyph = 20.dp // says what a row is
+    val icon = 24.dp // can be pressed
+    val touch = 48.dp
+    val main = 56.dp // the one round button of the dock
+    val dock = 88.dp
+    val slot = 72.dp // title, or the one thing that needs the person
+    val header = 40.dp
+    val wide = 640.dp // the widest a column grows: lines stay readable on a tablet
+}
+
+/** Blocks are 16, seams inside a block 4, whatever can be pressed is fully round. */
+object Radius {
+    private val outer = 16.dp
+    private val seam = 4.dp
+    val block = RoundedCornerShape(outer)
+    val round = CircleShape
+    /** A row of a block, set apart by a seam. */
+    fun piece(first: Boolean, last: Boolean) = part(first, last, seam)
+    /** A stretch of one unbroken block. */
+    fun stretch(first: Boolean, last: Boolean) = part(first, last, 0.dp)
+    private fun part(first: Boolean, last: Boolean, inner: Dp) = RoundedCornerShape(
+        topStart = if (first) outer else inner, topEnd = if (first) outer else inner, bottomStart = if (last) outer else inner, bottomEnd = if (last) outer else inner,
+    )
+}
+
+private val face = FontFamily(Font(R.font.gsf_400, FontWeight.Normal), Font(R.font.gsf_600, FontWeight.SemiBold))
+private fun style(size: Int, line: Int, weight: FontWeight) =
+    TextStyle(fontFamily = face, fontSize = size.sp, lineHeight = line.sp, fontWeight = weight, fontFeatureSettings = "tnum",
+        lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None)) // every line takes its full height, so rows land on the grid
+
+/** The five text styles of the whole app. */
+object Type {
+    val title = style(24, 32, FontWeight.SemiBold).copy(lineBreak = LineBreak.Heading)
+    val strong = style(16, 24, FontWeight.SemiBold)
+    val body = style(16, 24, FontWeight.Normal)
+    val smallStrong = style(14, 20, FontWeight.SemiBold)
+    val small = style(14, 20, FontWeight.Normal)
+}
+
+/** Roles Material has no name for. Red exists only here, for «recording now»: `error` in the scheme is amber too. */
+@Immutable
+class Signals(val rec: Color, val onRec: Color, val recBlock: Color, val onRecBlock: Color, val alert: Color, val onAlert: Color, val alertBlock: Color, val onAlertBlock: Color)
+
+val lightSignals = Signals(
+    rec = Color(0xFFC4291C), onRec = Color.White, recBlock = Color(0xFFFFDFDA), onRecBlock = Color(0xFF47100A),
+    alert = Color(0xFF6B4700), onAlert = Color.White, alertBlock = Color(0xFFFFE2AE), onAlertBlock = Color(0xFF352300),
+)
+val darkSignals = Signals(
+    rec = Color(0xFFFF897B), onRec = Color(0xFF470A04), recBlock = Color(0xFF511A14), onRecBlock = Color(0xFFFFDFDA),
+    alert = Color(0xFFF5BE58), onAlert = Color(0xFF352300), alertBlock = Color(0xFF453108), onAlertBlock = Color(0xFFFFE2AE),
+)
+
+/** Every role a Material component of the app reads (menus, dialogs, switches, snackbars): one left out would show Material's own violet. */
+private fun ColorScheme.whole(page: Color, block: Color, high: Color, ink: Color, soft: Color) = copy(
+    secondary = primary, onSecondary = onPrimary, secondaryContainer = primaryContainer, onSecondaryContainer = onPrimaryContainer,
+    surface = page, background = page, onSurface = ink, onBackground = ink, surfaceVariant = high, onSurfaceVariant = soft, surfaceTint = primary,
+    surfaceContainerLowest = block, surfaceContainerLow = block, surfaceContainer = high, surfaceContainerHigh = high, surfaceContainerHighest = high,
+    outlineVariant = outline, inverseSurface = ink, inverseOnSurface = page,
+)
+val lightColors = lightColorScheme(
+    primary = Color(0xFF0B5566), onPrimary = Color.White, primaryContainer = Color(0xFFCDE7ED), onPrimaryContainer = Color(0xFF06323D), outline = Color(0xFF66767B), inversePrimary = Color(0xFF86D1E3),
+    error = lightSignals.alert, onError = lightSignals.onAlert, errorContainer = lightSignals.alertBlock, onErrorContainer = lightSignals.onAlertBlock,
+).whole(page = Color(0xFFEFF3F4), block = Color.White, high = Color(0xFFDCE5E7), ink = Color(0xFF12191B), soft = Color(0xFF4A585C))
+val darkColors = darkColorScheme(
+    primary = Color(0xFF86D1E3), onPrimary = Color(0xFF00343F), primaryContainer = Color(0xFF154652), onPrimaryContainer = Color(0xFFCDE7ED), outline = Color(0xFF82949A), inversePrimary = Color(0xFF0B5566),
+    error = darkSignals.alert, onError = darkSignals.onAlert, errorContainer = darkSignals.alertBlock, onErrorContainer = darkSignals.onAlertBlock,
+).whole(page = Color(0xFF0B1012), block = Color(0xFF161D1F), high = Color(0xFF232C2F), ink = Color(0xFFE4EAEC), soft = Color(0xFFA9B7BB))
+
+private val LocalSignals = staticCompositionLocalOf { lightSignals }
+
+/** Shorthand for the roles; `surfaceContainerLowest` is what content sits on, `surface` what those blocks sit on. */
+val colors @Composable @ReadOnlyComposable get() = MaterialTheme.colorScheme
+val signals @Composable @ReadOnlyComposable get() = LocalSignals.current
+
+// Material's fifteen names, all of them one of the five styles
+private val typography = Typography(
+    displayLarge = Type.title, displayMedium = Type.title, displaySmall = Type.title, headlineLarge = Type.title, headlineMedium = Type.title, headlineSmall = Type.title, titleLarge = Type.title,
+    titleMedium = Type.strong, titleSmall = Type.smallStrong, bodyLarge = Type.body, bodyMedium = Type.small, bodySmall = Type.small, labelLarge = Type.strong, labelMedium = Type.smallStrong, labelSmall = Type.smallStrong,
+)
+private val shapes = Shapes(Radius.block, Radius.block, Radius.block, Radius.block, Radius.block)
+
+/** A static scheme on purpose: the red of «recording now» must keep its meaning on every wallpaper. */
 @Composable
 fun AppTheme(dark: Boolean, content: @Composable () -> Unit) {
-    val scheme = if (dark) DarkColors else LightColors
-    // Text and icons outside a Surface read LocalContentColor, whose default is black: without this they vanish on the dark page.
-    CompositionLocalProvider(LocalExtended provides if (dark) DarkExtended else LightExtended, LocalContentColor provides scheme.onBackground) {
-        MaterialTheme(colorScheme = scheme, content = content)
+    val scheme = if (dark) darkColors else lightColors
+    MaterialTheme(scheme, shapes, typography) {
+        // text and icons outside a Surface read LocalContentColor, whose default is black: without this they vanish on the dark page
+        CompositionLocalProvider(LocalSignals provides if (dark) darkSignals else lightSignals, LocalContentColor provides scheme.onSurface, content = content)
     }
 }

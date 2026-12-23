@@ -4,15 +4,10 @@ import android.content.Context
 import android.media.AudioDeviceInfo
 import androidx.test.core.app.ApplicationProvider
 import app.grabador.ui.Issue
-import app.grabador.ui.Perms
 import app.grabador.ui.Server
 import app.grabador.ui.ServerKind
 import app.grabador.ui.issue
-import app.grabador.ui.needsSetup
-import app.grabador.ui.peakText
-import app.grabador.ui.providerName
 import app.grabador.ui.sizeText
-import app.grabador.ui.Engines
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -72,12 +67,11 @@ class SetupTest {
         assertEquals(backupConfig("https://first.example.invalid", token), p.backup) // still where copies go
         assertTrue(!old().contains("storage") && !old().contains("server_tx"))
         assertEquals(3, old().getInt("v", 0))
-        // no keys yet: the guide asks for them (typed or from a link), and the status line says so; nothing waits for the server
-        assertTrue(needsSetup(Perms(true, true, true, true, true, true, true), p.geminiKeys.size))
-        assertEquals(Issue.NoKeys, issue(null, Engines(0), Server(ServerKind.Ok), false))
+        // no keys yet: the main screen says so, with the button that adds one; nothing waits for the server
+        assertEquals(Issue.NoKeys, issue(null, 0, Server(ServerKind.Ok), false))
         addKey(p, "AIza" + "c".repeat(35))
         assertEquals(listOf("AIza" + "c".repeat(35)), Prefs(c).geminiKeys)
-        assertNull(issue(null, Engines(1), Server(ServerKind.Ok), false))
+        assertNull(issue(null, 1, Server(ServerKind.Ok), false))
     }
 
     @Test fun aPhoneFrom1110WithoutAServerKeepsItsKeys() {
@@ -182,10 +176,6 @@ class SetupTest {
         t["k"] = TxInfo(listOf("cloudflare:@cf/openai/whisper-large-v3-turbo", "groq:whisper-large-v3-turbo"), "es", 5L)
         assertEquals(listOf("cloudflare:@cf/openai/whisper-large-v3-turbo", "groq:whisper-large-v3-turbo"), t["k"]!!.used); assertEquals("es", t["k"]!!.lang)
         t["n"] = TxInfo(listOf("groq:m"), null, 6L); assertNull(t["n"]!!.lang)
-        assertEquals("Cloudflare Workers AI (@cf/openai/whisper-large-v3-turbo)", providerName("cloudflare:@cf/openai/whisper-large-v3-turbo"))
-        assertEquals("Groq (whisper-large-v3-turbo)", providerName("groq:whisper-large-v3-turbo"))
-        assertEquals("Gemini 3.5 Flash Lite", providerName("gemini:gemini-3.5-flash-lite")); assertEquals("Gemini 3.8 Flash", providerName("gemini:gemini-3.8-flash")); assertEquals("Gemini", providerName("gemini:")); assertEquals("transcrito por tu servidor", providerName("server:"))
-        assertTrue(providerName("restored:server").startsWith("texto recuperado"))
     }
 
     @Test fun routesAndTexts() {
@@ -193,6 +183,5 @@ class SetupTest {
         assertEquals("bt", routeLabel(AudioDeviceInfo.TYPE_BLUETOOTH_SCO)); assertEquals("bt", routeLabel(AudioDeviceInfo.TYPE_BLE_HEADSET))
         assertEquals("wired", routeLabel(AudioDeviceInfo.TYPE_WIRED_HEADSET)); assertEquals("other", routeLabel(AudioDeviceInfo.TYPE_TELEPHONY)); assertNull(routeLabel(null))
         assertEquals("1.5 MB", sizeText(1_500_000)); assertEquals("12 KB", sizeText(12_345)); assertEquals("1 KB", sizeText(10))
-        assertEquals("0 dBFS", peakText(32768)); assertEquals("-6 dBFS", peakText(16384)); assertEquals("silencio digital", peakText(0)); assertNull(peakText(-1))
     }
 }

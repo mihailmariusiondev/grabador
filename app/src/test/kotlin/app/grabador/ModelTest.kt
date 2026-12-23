@@ -1,26 +1,15 @@
 package app.grabador
 
-import app.grabador.ui.Fix
-import app.grabador.ui.ServerKind
-import app.grabador.ui.Up
-import app.grabador.ui.callsFix
-import app.grabador.ui.formatNumber
-import app.grabador.ui.kindRes
-import app.grabador.ui.lasted
-import app.grabador.ui.timeSpan
-import app.grabador.ui.parseName
-import app.grabador.ui.previewOf
-import app.grabador.ui.serverState
+import app.grabador.ui.*
 import java.time.LocalDateTime
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
 class ModelTest {
-    @Test fun startEndAndLengthInWords() {
-        val at = java.time.LocalDateTime.of(2026, 12, 7, 12, 7, 50)
-        assertEquals("12:07–12:40", timeSpan(at, 1_944_439)); assertEquals("12:07", timeSpan(at, 0)); assertEquals("23:59–00:01", timeSpan(at.withHour(23).withMinute(59), 120_000))
+    @Test fun momentsAndLengths() {
         assertEquals("45 s", lasted(45_900)); assertEquals("32 min", lasted(1_944_439)); assertEquals("1 h 5 min", lasted(3_900_000))
+        assertEquals("0:09", mmss(9_999)); assertEquals("59:59", mmss(3_599_000)); assertEquals("1:02:05", mmss(3_725_000))
     }
 
     @Test fun previewFoldsWhitespaceAndCuts() {
@@ -30,6 +19,7 @@ class ModelTest {
         assertEquals("Aló? Aló? dumneavoastră", previewOf("[ 00:00 ] Aló? [ 00:02 ] Aló? [ 00:03 ] dumneavoastră")) // spaced stamps
         assertEquals("O persoană", previewOf("[00:00] [MUSIC] [00:08] O persoană")) // stamps and non-speech tags are not words
         assertNull(previewOf("[00:00] [MUSIC]"))
+        assertEquals("Buenas tardes. ¿Dígame?", previewOf("[00:00] Taller Ejemplo: Buenas tardes.\n[00:03] Tú: ¿Dígame?")) // what was said, not who
         assertEquals(R.string.unknown_rec, kindRes(null)) // a name the app did not write
         assertEquals(R.string.kind_in, kindRes("entrante"))
     }
@@ -91,5 +81,17 @@ class ModelTest {
         assertNull(callsFix(true, true, true, true, true))
         assertEquals("+34 612 345 678", formatNumber("+34612345678"))
         assertEquals("+40700001001", formatNumber("+40700001001"))
+    }
+
+    /** Every call with one person: the same phone in any format; a note, a hidden number and an app's call have nobody. */
+    @Test fun aPersonIsTheirNumberInAnyFormat() {
+        fun item(kind: String, number: String?) = Item(null, LocalDateTime.MIN, kind, number, 0, Up.Done).person
+        assertEquals(item("entrante", "+34915123456"), item("saliente", "915123456"))
+        assertNull(item("manual", null)); assertNull(item("entrante", null)); assertNull(item("voip", "WhatsApp"))
+    }
+
+    @Test fun whatWasAgreedIsSharedAsPlainLines() {
+        val text = agreedText("Taller Ejemplo", java.time.LocalDate.of(2026, 12, 1), listOf(Point("Recoger el coche", "Jueves 10:00", "traer la factura", 0), Point("Pagar 180 €", "", "", 0)))
+        assertEquals("Taller Ejemplo, 1/12/2026\n- Jueves 10:00: Recoger el coche (traer la factura)\n- Pagar 180 €", text)
     }
 }

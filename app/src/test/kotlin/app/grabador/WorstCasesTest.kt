@@ -6,13 +6,8 @@ import android.content.Context
 import android.media.AudioDeviceInfo
 import androidx.test.core.app.ApplicationProvider
 import app.grabador.ui.ServerKind
-import app.grabador.ui.TxState
 import app.grabador.ui.Up
-import app.grabador.ui.red
 import app.grabador.ui.serverState
-import app.grabador.ui.txState
-import java.io.File
-import java.nio.file.Files
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -86,29 +81,23 @@ class WorstCasesTest {
         assertEquals("other.app/.Reader:$own", read())
     }
 
-    /** 2. Backup waiting over a day, or receiver unreachable with the network up (VPN down): red. */
+    /** 2. Backup waiting over a day, or receiver unreachable with the network up (VPN down). */
     @Test fun backupRedStates() {
         val now = 100 * day
         val fresh = listOf(Up.Done to now - 5 * day, Up.Pending to now - 3600_000)
         assertEquals(ServerKind.Pending, serverState(true, true, "ok", fresh, now).kind)
         val stale = serverState(true, true, "ok", listOf(Up.Pending to now - day - 1), now)
-        assertEquals(ServerKind.Stale, stale.kind); assertTrue(stale.red)
+        assertEquals(ServerKind.Stale, stale.kind); assertFalse(stale.silent)
         assertEquals(ServerKind.Stale, serverState(true, false, "offline", listOf(Up.Pending to now - 2 * day), now).kind) // even with no network
         val down = serverState(true, true, "offline", fresh, now)
-        assertEquals(ServerKind.Unreachable, down.kind); assertTrue(down.red)
-        assertEquals(ServerKind.Offline, serverState(true, false, "offline", fresh, now).kind) // phone offline: amber, not red
-        assertFalse(serverState(true, false, "offline", fresh, now).red)
+        assertEquals(ServerKind.Unreachable, down.kind); assertTrue(down.silent)
+        assertEquals(ServerKind.Offline, serverState(true, false, "offline", fresh, now).kind)
+        assertTrue(serverState(true, true, "offline", listOf(Up.Pending to now - 2 * day), now).silent) // a day without an answer while online: what the main screen tells
         assertEquals(ServerKind.Ok, serverState(true, false, "offline", listOf(Up.Done to 0L), now).kind)
     }
 
-    /** 3. No network or limit reached: the recording shows "transcripción pendiente" with its reason; it is retried. */
-    @Test fun pendingTranscriptionStates() {
-        assertEquals(TxState.Offline, txState(TxFail.OFFLINE, false))
-        assertEquals(TxState.Quota, txState(TxFail.QUOTA, false))
-        assertEquals(TxState.Key, txState(TxFail.KEY, false))
-        assertEquals(TxState.Failed, txState(TxFail.ERROR, false))
-        assertEquals(TxState.Waiting, txState(null, false))
-        assertEquals(TxState.Running, txState(TxFail.OFFLINE, true))
+    /** 3. The day's limit: the next try is just after it renews. */
+    @Test fun theNextTryAfterTheDaysLimit() {
         assertTrue(untilNextUtcDay(java.time.Instant.parse("2026-12-01T23:00:00Z").toEpochMilli()) in 60 * 60_000L..66 * 60_000L)
     }
 
@@ -119,21 +108,6 @@ class WorstCasesTest {
         assertFalse(earpieceSample("saliente", AudioDeviceInfo.TYPE_BUILTIN_SPEAKER))
         assertFalse(earpieceSample(null, AudioDeviceInfo.TYPE_BUILTIN_EARPIECE))
         assertEquals(8, (EARPIECE_MARK_MS / 2000 + 1).toInt()) // 8 samples of 2 s = a quick switch to speaker is not marked
-    }
-
-    /** 8. The index is only a copy: deleted or corrupt, it comes back from the texts with the same answers. */
-    @Test fun indexRebuildsFromTexts() {
-        val dir = Files.createTempDirectory("tx").toFile()
-        File(dir, "2026-12-01_10-00-00_+34915000000_entrante_0a1b2c3d4e5f.txt").writeText("la cita del médico es el jueves")
-        File(dir, "2026-12-01_11-00-00_manual_1a1b2c3d4e5f.txt").writeText("comprar pan y leche")
-        val db = File(dir, "search.db")
-        val first = Index(db.path).use { it.rebuild(dir); it.search("medico").map { h -> h.name } }
-        db.delete(); File(db.path + "-wal").delete()
-        val again = Index(db.path).use { assertEquals(0, it.count()); it.rebuild(dir); it.search("médico").map { h -> h.name } }
-        assertEquals(first, again)
-        assertEquals(listOf("2026-12-01_10-00-00_+34915000000_entrante_0a1b2c3d4e5f"), again)
-        db.writeText("not a database") // corrupt: the app drops and rebuilds it (Search.get)
-        assertTrue(runCatching { Index(db.path).use { it.count() } }.isFailure)
     }
 
     /** 12. Update over 0.6.0: same receipts, keys survive, and the key list parses as it was written. */

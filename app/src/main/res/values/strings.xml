@@ -1,216 +1,267 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+
+    <!-- the dock -->
+    <string name="rec_start">Grabar nota de voz</string>
+    <string name="saving">Guardando…</string>
+    <string name="live_interrupted">Sin micrófono ahora</string>
+    <string name="live_silenced">No entra sonido</string>
+    <string name="live_earpiece">Pon el altavoz</string>
+    <string name="play">Escuchar</string>
+    <string name="pause">Pausar</string>
+    <string name="skip_back">Volver 10 segundos</string>
+    <string name="player_position">Momento de la grabación</string>
+    <string name="player_state">%1$s de %2$s</string>
+    <string name="need_accessibility">Activa Grabador en Accesibilidad para poder grabar</string>
+
+    <!-- the list -->
+    <string name="today">Hoy</string>
+    <string name="yesterday">Ayer</string>
+    <string name="on_day">el %1$s</string>
+    <string name="empty_body">Las llamadas aparecen aquí al colgar. Para grabar tú, pulsa el micrófono.</string>
+    <string name="kind_in">Llamada entrante</string>
+    <string name="kind_out">Llamada saliente</string>
+    <string name="kind_call">Llamada</string>
+    <string name="kind_voip">Llamada por internet</string>
+    <string name="kind_manual">Nota de voz</string>
+    <string name="unknown_rec">Grabación</string>
+    <string name="number_hidden">Número oculto</string>
+    <string name="called_you">Te llamó</string>
+    <string name="you_called">Llamaste</string>
+    <string name="you">Tú</string>
+    <string name="preparing">Preparando el texto…</string>
+    <string name="row_silent">No se oye nada</string>
+    <string name="row_no_words">No se entiende ninguna palabra</string>
+    <string name="row_no_key">Sin texto: falta la clave</string>
+    <string name="fail_mic">No se grabó: faltaba el micrófono</string>
+    <string name="fail_android">No se grabó: Android no dejó</string>
+    <string name="fail_nothing">No se grabó nada</string>
+    <string name="row_unsaved">Sin guardar todavía, se reintenta</string>
+
+    <!-- the one thing that needs the person -->
+    <string name="issue_calls">Las llamadas no se graban</string>
+    <string name="activate">Activar</string>
+    <string name="issue_space">Queda poco espacio</string>
+    <string name="issue_space_btn">Liberar</string>
+    <string name="issue_no_keys">Falta la clave para tener el texto</string>
+    <string name="issue_no_keys_btn">Añadir</string>
+    <string name="issue_key_refused">La clave del texto ya no vale</string>
+    <string name="change">Cambiar</string>
+    <string name="issue_access">Las copias no se guardan</string>
+    <string name="issue_access_btn">Corregir</string>
+    <string name="issue_server">Hace un día que no hay copias</string>
+    <string name="issue_server_btn">Revisar</string>
+    <string name="issue_languages">¿En qué idiomas hablas?</string>
+    <string name="issue_languages_btn">Elegir</string>
+
+    <!-- search -->
+    <string name="search_hint">Buscar en lo que se dijo</string>
+    <string name="search_clear">Borrar la búsqueda</string>
+    <string name="search_going">Buscando…</string>
+    <string name="search_none">Sin resultados</string>
+    <string name="search_none_body">Prueba con otra palabra. Solo se busca en las grabaciones que ya tienen texto.</string>
+    <string name="listen_here">Escuchar este momento</string>
+
+    <!-- one recording -->
+    <string name="share">Compartir</string>
+    <string name="agreed">Lo acordado</string>
+    <string name="conversation">La conversación</string>
+    <string name="the_text">El texto</string>
+    <string name="the_audio">El audio</string>
+    <string name="all_calls">Todas las llamadas con %1$s</string>
+    <string name="save_contact">Guardar en contactos</string>
+    <string name="unsaved">sin guardar</string>
+    <string name="copy_text">Copiar texto</string>
+    <string name="copied">Texto copiado</string>
+    <string name="redo">Volver a transcribir</string>
+    <string name="redo_waiting">Volviendo a transcribir…</string>
+    <string name="redo_failed">Se volvió a transcribir, pero el texto nuevo no salió bien. Se queda el de antes.</string>
+    <string name="redo_started">Se vuelve a transcribir. El texto de ahora sigue hasta que esté el nuevo.</string>
+    <string name="details">Detalles</string>
+    <string name="delete">Borrar</string>
+    <string name="hearing">Sonando</string>
+    <string name="seek_to">Escuchar desde %1$s</string>
+    <string name="preparing_long">Preparando el texto… Aparecerá aquí solo.</string>
+    <string name="silent_long">No se oye nada en esta grabación: el móvil no dio el sonido.</string>
+    <string name="no_key_long">Para tener el texto hace falta una clave. Se añade en Ajustes, Avanzado.</string>
+    <string name="delete_busy_title">Todavía no se puede borrar</string>
+    <string name="delete_busy">Se está pasando a texto. Cuando termine, podrás borrarla.</string>
+    <string name="delete_title">¿Borrar esta grabación?</string>
+    <string name="delete_no_copy_title">¿Borrarla sin tener copia?</string>
+    <string name="delete_confirm">Borrar</string>
+    <string name="delete_forever">Borrar para siempre</string>
+    <string name="delete_copied">Se borran de este móvil el audio y su texto. La copia del servidor se queda.</string>
+    <string name="delete_no_copy">En el servidor no hay copia de esta grabación, o no está entera. Si la borras, no se podrá recuperar.</string>
+    <string name="delete_only">Se borran el audio y su texto. No hay otra copia: no se podrá recuperar.</string>
+    <string name="delete_failed">No se pudo borrar</string>
+    <string name="d_day">Día</string>
+    <string name="d_length">Duración</string>
+    <string name="d_number">Número</string>
+    <string name="d_sound">Sonido</string>
+    <string name="d_text">Texto</string>
+    <string name="d_copy">Copia</string>
+    <string name="d_size">Tamaño</string>
+    <string name="source_both">Se grabaron los dos lados.</string>
+    <string name="source_mixed">Se grabaron los dos lados; un rato, solo el micrófono.</string>
+    <string name="source_mic">Se grabó con el micrófono.</string>
+    <string name="bluetooth">Solo se oye tu voz, por los auriculares.</string>
+    <string name="earpiece">El otro puede no oírse: sonaba por el auricular.</string>
+    <string name="silent_part">Un rato no se oye nada.</string>
+    <string name="interrupted">Se cortó: el móvil dejó de dar el micrófono.</string>
+    <string name="recovered">Se recuperó tras un cierre inesperado.</string>
+    <string name="old_text">Es antiguo y puede tener frases inventadas. «Volver a transcribir» lo mejora.</string>
+    <string name="copied_at">Guardada en el servidor %1$s</string>
+    <string name="not_copied">Todavía no está en el servidor</string>
+
+    <!-- settings -->
+    <string name="settings">Ajustes</string>
+    <string name="back">Volver</string>
+    <string name="more_options">Más opciones</string>
+    <string name="cancel">Cancelar</string>
+    <string name="ok">Vale</string>
+    <string name="save">Guardar</string>
+    <string name="open">Abrir</string>
+    <string name="recording_title">Grabación</string>
+    <string name="o_auto">Grabar las llamadas</string>
+    <string name="o_auto_on">Todas, siempre</string>
+    <string name="o_auto_off">Ninguna: solo notas de voz</string>
+    <string name="o_bubble">Botón flotante</string>
+    <string name="b_hidden">No se ve</string>
+    <string name="b_calls">Solo durante las llamadas</string>
+    <string name="b_always">Siempre a la vista</string>
+    <string name="bubble_help">Un botón sobre las otras apps, para grabar y parar.</string>
+    <string name="text_title">Texto</string>
+    <string name="lang_row">Idiomas de las llamadas</string>
+    <string name="own_name_row">Tu nombre</string>
+    <string name="own_name_set">Sales como «Tú»</string>
+    <string name="own_name_none">Ponlo para salir como «Tú»</string>
+    <string name="own_name_help">Así el texto sabe cuál de las voces es la tuya y la llama «Tú».</string>
+    <string name="more_title">Más</string>
+    <string name="advanced">Avanzado</string>
+    <string name="advanced_what">Permisos, copias y ayuda</string>
+
+    <!-- advanced -->
+    <string name="perms_title">Permisos</string>
+    <string name="perms_all">Todos concedidos</string>
+    <string name="perms_all_what">Ábrelos para cambiarlos</string>
+    <string name="p_accessibility">Accesibilidad</string>
+    <string name="p_accessibility_why">Para notar las llamadas</string>
+    <string name="p_mic">Micrófono</string>
+    <string name="p_mic_why">Para poder grabar</string>
+    <string name="p_phone">Teléfono</string>
+    <string name="p_phone_why">Para saber que hay una llamada</string>
+    <string name="p_calllog">Registro de llamadas</string>
+    <string name="p_calllog_why">Para poner quién te llamó</string>
+    <string name="p_storage">Grabaciones antiguas</string>
+    <string name="p_storage_why">Para verlas si reinstalas</string>
+    <string name="p_notif">Avisos</string>
+    <string name="p_notif_why">Para decirte si deja de grabar</string>
+    <string name="p_battery">Batería sin límite</string>
+    <string name="p_battery_why">Para que Android no lo cierre</string>
+    <string name="s_autostart">Inicio automático</string>
+    <string name="s_autostart_what">Para que vuelva al reiniciar</string>
+    <string name="app_settings">Ajustes de la app</string>
+    <string name="app_settings_what">Ahí está el menú ⋮</string>
+    <string name="both_on">También con auriculares</string>
+    <string name="both_off">Ahora, lo que oiga el micrófono</string>
+    <string name="keys_title">Claves para el texto</string>
+    <string name="add_key">Añadir una clave</string>
+    <string name="keys_howto">En aistudio.google.com/apikey</string>
+    <string name="key_works">Funciona</string>
+    <string name="key_cooling">Descansa hasta las %1$s</string>
+    <string name="key_refused">Ya no vale</string>
+    <string name="key_untested">Sin probar todavía</string>
+    <string name="key_remove_title">¿Quitar esta clave?</string>
+    <string name="key_remove">Quitar</string>
+    <string name="key_remove_body">La clave se borra de este móvil y no se puede volver a ver. Guárdala antes si no la tienes en otro sitio.</string>
+    <string name="sync_title">Copias en un servidor</string>
+    <string name="type_server">Conectar un servidor</string>
+    <string name="type_server_what">Opcional: guarda allí copias</string>
+    <string name="server_disconnect">Desconectar</string>
+    <string name="server_disconnect_what">Dejar de copiar allí</string>
+    <string name="v_checking">Comprobando la conexión…</string>
+    <string name="v_ok">Conectado</string>
+    <string name="v_denied">No acepta la contraseña</string>
+    <string name="v_offline">Sin internet: copia al volver</string>
+    <string name="v_unreachable">No responde</string>
+    <string name="v_not_server">No es un servidor de Grabador</string>
+    <string name="v_invalid">Dirección o contraseña no válidas</string>
+    <string name="cfg_title">Otro móvil</string>
+    <string name="cfg_share">Compartir ajustes</string>
+    <string name="cfg_share_what">Un enlace con tus claves</string>
+    <string name="paste_link">Pegar configuración</string>
+    <string name="paste_what">El enlace que te enviaron</string>
+    <string name="help_title">Ayuda</string>
+    <string name="open_guide">Abrir la guía</string>
+    <string name="open_guide_what">Los pasos del principio</string>
+    <string name="activity">Actividad</string>
+    <string name="activity_what">Lo último que hizo la app</string>
+    <string name="log_share">Compartir registro</string>
+    <string name="log_what">Sin claves ni lo que se dijo</string>
+    <string name="uncopied">Sin copia todavía</string>
+    <string name="and_more">y %1$d más</string>
+    <string name="lately">Lo último</string>
+    <string name="feed_none">Nada desde que se abrió la app</string>
+    <string name="feed_saved">Grabación guardada</string>
+    <string name="feed_tx_ok">Texto listo</string>
+    <string name="feed_tx_fail">Un texto tuvo que esperar</string>
+    <string name="feed_sync_ok">Todo copiado</string>
+    <string name="feed_sync_offline">Sin conexión para copiar</string>
+    <string name="up_failed">No se pudo copiar</string>
+    <string name="up_conflict">El servidor ya tiene otra con ese nombre</string>
+    <string name="up_waiting">Esperando su turno</string>
+
+    <!-- the guide -->
+    <string name="step_of">%1$d de %2$d</string>
+    <string name="step_calls">Deja que Grabador note las llamadas</string>
+    <string name="step_calls_why">Android te llevará a Accesibilidad. Busca «Grabador» y enciéndelo.</string>
+    <string name="step_calls_btn">Abrir Accesibilidad</string>
+    <string name="step_mic">Deja que Grabador use el micrófono</string>
+    <string name="step_mic_why">Sin él no puede grabar. Cuando Android pregunte, elige la primera opción.</string>
+    <string name="step_mic_btn">Permitir el micrófono</string>
+    <string name="step_phone">Deja que Grabador sepa quién llama</string>
+    <string name="step_phone_why">Así graba solo y pone el nombre. Di que sí a todo lo que pregunte.</string>
+    <string name="step_phone_btn">Permitir el teléfono</string>
+    <string name="step_text">Convierte la voz en texto</string>
+    <string name="step_text_why">Copia el enlace que te enviaron y pulsa el botón, o escribe tu clave de Gemini.</string>
+    <string name="type_key">Escribir una clave</string>
+    <string name="not_now">Ahora no</string>
+    <string name="step_done">Hecho.</string>
+    <string name="next">Seguir</string>
+    <string name="setup_start">Empezar</string>
+    <string name="example_switch">Enciéndelo</string>
+    <string name="example_name">Taller Ejemplo</string>
+    <string name="example_when">Jueves 10:00</string>
+    <string name="example_what">Recoger el coche</string>
+
+    <!-- notifications -->
+    <string name="tx_key_help">Añádela en Ajustes, Avanzado.</string>
+
+    <plurals name="search_count">
+        <item quantity="one">%d resultado</item>
+        <item quantity="other">%d resultados</item>
+    </plurals>
+    <plurals name="calls">
+        <item quantity="one">%d llamada</item>
+        <item quantity="other">%d llamadas</item>
+    </plurals>
+
+    <!-- the service, its notifications, the server, sharing the configuration and both sides of a call -->
     <string name="app_name">Grabador</string>
     <string name="accessibility_description">Detecta las llamadas, también las de WhatsApp y otras apps, para grabarlas y muestra la burbuja de grabación si la activas. No lee ni envía el contenido de la pantalla ni de las notificaciones.</string>
-
-    <!-- notification and service messages -->
     <string name="recording">Grabando</string>
     <string name="stop">Parar</string>
     <string name="ending">Se para en</string>
     <string name="rec_failed">No se pudo grabar: micrófono no disponible</string>
     <string name="fgs_refused">No se pudo grabar: Android no dejó usar el micrófono en segundo plano. Abre Grabador y pulsa Grabar.</string>
     <string name="save_failed">No se pudo guardar la última grabación. El audio sigue en el móvil y se reintenta solo.</string>
-    <string name="need_accessibility">Activa el servicio de accesibilidad de Grabador para grabar</string>
     <string name="need_mic">Falta el permiso de micrófono: ábrelo en la app</string>
     <string name="alert_channel">Avisos</string>
     <string name="alert_title">Las llamadas NO se están grabando</string>
     <string name="alert_body">Android apagó la accesibilidad de Grabador. Toca para volver a activarla.</string>
-
-    <!-- home: state of the call recording -->
-    <string name="calls_ok_sub">Entrantes y salientes</string>
-    <string name="calls_bad">Las llamadas NO se graban</string>
-    <string name="fix_accessibility">Falta activar el servicio de accesibilidad de Grabador</string>
-    <string name="fix_service">La accesibilidad de Grabador está activada pero Android no la ha arrancado: desactívala y vuelve a activarla</string>
-    <string name="fix_mic">Falta el permiso de micrófono</string>
-    <string name="fix_phone">Falta el permiso de estado del teléfono</string>
-    <string name="fix_auto">La grabación automática está desactivada</string>
-    <string name="fix_accessibility_btn">Activar</string>
-    <string name="fix_grant_btn">Conceder</string>
-    <string name="fix_auto_btn">Activar</string>
-
-    <!-- home: server line -->
-    <string name="low_space">Quedan %1$s GB libres: libera espacio antes de grabar o la grabación se cortará</string>
-
-    <!-- home: record panel -->
-    <string name="rec_start">Grabar</string>
-    <string name="rec_stop">Parar</string>
-    <string name="rec_call">Grabando llamada</string>
     <string name="rec_interrupted">Interrumpida</string>
-    <string name="live_interrupted">El móvil no deja usar el micrófono: ahora no se graba nada. Se sigue intentando.</string>
-    <string name="rec_stopping">Guardando…</string>
-    <string name="rec_stopping_hint">Cerrando el archivo</string>
-    <string name="rec_number_later">El número se añade al colgar</string>
-    <string name="rec_level">Nivel del micrófono</string>
-    <string name="retry">Reintentar</string>
-
-    <!-- home: list -->
-    <string name="today">Hoy</string>
-    <string name="yesterday">Ayer</string>
-    <string name="empty_title">Aún no hay grabaciones</string>
-    <string name="empty_body">Las llamadas aparecen aquí al colgar. Para grabar tú, pulsa Grabar.</string>
-    <string name="kind_in">Entrante</string>
-    <string name="kind_out">Saliente</string>
-    <string name="kind_manual">Manual</string>
-    <string name="kind_call">Llamada</string>
-    <string name="kind_voip">Llamada por internet</string>
-    <string name="rec_not_recorded">No se pudo grabar</string>
-    <string name="silent_all">Grabación en silencio: Android no dio audio</string>
-    <string name="silent_part">Parte en silencio: Android cortó el audio un rato</string>
-    <string name="interrupted">Interrumpida: el micrófono se cortó</string>
-    <string name="unknown_rec">Grabación</string>
-    <string name="number_hidden">Número oculto</string>
-    <string name="u_done">Subida</string>
-    <string name="u_pending">Pendiente de subir</string>
-    <string name="u_offline">Esperando conexión</string>
-    <string name="u_error">No se pudo subir</string>
-    <string name="u_conflict">El servidor tiene otro audio con este nombre: se queda en el móvil</string>
-    <string name="bluetooth">Solo se oye tu voz (Bluetooth)</string>
-    <string name="earpiece">Solo se oye tu voz (llamada por el auricular)</string>
-    <string name="recovered">Recuperada tras un cierre inesperado</string>
-    <string name="play">Reproducir</string>
-    <string name="pause">Pausa</string>
-    <string name="skip_back">Retroceder 10 segundos</string>
-    <string name="skip_forward">Adelantar 10 segundos</string>
-    <string name="player_position">Posición en la grabación</string>
-    <string name="player_close">Cerrar el reproductor</string>
-    <string name="player_speed">Velocidad de reproducción %1$s</string>
-
-    <!-- search -->
-    <string name="search_hint">Buscar en lo que se dijo</string>
-    <string name="search_clear">Borrar búsqueda</string>
-    <string name="search_none_title">Nada con esas palabras</string>
-    <string name="search_none_body">Busca otra palabra. Las grabaciones sin transcribir aún no aparecen.</string>
-
-    <!-- transcription -->
-    <string name="tx_running">Transcribiendo…</string>
-    <string name="tx_waiting">Transcripción pendiente</string>
-    <string name="tx_offline">Transcripción pendiente: sin conexión</string>
-    <string name="tx_quota">Transcripción pendiente: límite de hoy alcanzado</string>
-    <string name="tx_key">Sin claves de transcripción: añádelas en Ajustes</string>
-    <string name="tx_failed">No se pudo transcribir: se reintenta</string>
-    <string name="tx_waiting_help">Se transcribe sola en cuanto %1$s responda.</string>
-    <string name="tx_offline_help">Se reintenta sola cuando vuelva la conexión.</string>
-    <string name="tx_quota_help">Se reintenta sola cuando se renueve el límite de %1$s.</string>
-    <string name="tx_key_help">Añade una clave en Ajustes, Claves de transcripción.</string>
-    <string name="tx_failed_help">Hubo un error con %1$s. Se reintenta sola en unos minutos.</string>
-
-    <!-- detail -->
-    <string name="whisper_flag">Transcrito con Whisper: puede tener frases inventadas</string>
-    <string name="whisper_halluc">Contiene una frase típica de relleno: «%1$s»</string>
-    <string name="redo">Volver a transcribir</string>
-    <string name="redo_started">Se vuelve a transcribir con Gemini</string>
-    <string name="transcript">Transcripción</string>
-    <string name="transcript_empty">(no se entendió ninguna palabra)</string>
-    <string name="copy_text">Copiar texto</string>
-    <string name="share_audio">Compartir audio</string>
-    <string name="share_text">Compartir texto</string>
-    <string name="copied">Texto copiado</string>
-    <string name="backup_line">Copia en el servidor: audio %1$s · texto %2$s</string>
-    <string name="backup_text_none">aún sin texto</string>
-    <string name="backup_done">guardado</string>
-    <string name="backup_pending">pendiente</string>
-    <string name="backup_failed">con error</string>
-    <string name="backup_conflict">en conflicto</string>
-    <string name="settings">Ajustes</string>
-    <string name="back">Atrás</string>
-    <string name="delete">Borrar grabación</string>
-    <string name="delete_title">¿Borrar esta grabación?</string>
-    <string name="delete_body">Se borra del móvil: el audio y su texto. La copia del servidor se queda.</string>
-    <string name="delete_local_body">El audio y su texto se borrarán de este dispositivo.</string>
-    <string name="delete_busy_title">Grabación en uso</string>
-    <string name="delete_confirm">Borrar</string>
-    <string name="cancel">Cancelar</string>
-    <string name="delete_wait_title">Espera a que se suba la copia</string>
-    <string name="delete_wait_body">Todavía se está guardando, transcribiendo o copiando al servidor. Cuando termine, podrás borrarla.</string>
-    <string name="ok">Vale</string>
-    <string name="delete_failed">No se pudo borrar</string>
-
-    <!-- detail: information -->
-    <string name="info_title">Información</string>
-    <string name="info_none">—</string>
-    <string name="info_duration">Duración</string>
-    <string name="info_size">Tamaño</string>
-    <string name="info_source">Fuente de audio</string>
-    <string name="info_fgs_bubble">el micrófono solo arrancó con la burbuja visible</string>
-    <string name="info_route">Salida de audio durante la grabación</string>
-    <string name="info_input">Micrófono usado</string>
-    <string name="input_mic">micrófono del teléfono</string>
-    <string name="input_bt">micrófono del auricular Bluetooth</string>
-    <string name="input_wired">micrófono del auricular con cable</string>
-    <string name="input_other">otro micrófono</string>
-    <string name="info_level">Silencios y nivel</string>
-    <string name="info_peak">nivel máximo %1$s</string>
-    <string name="info_tx">Transcripción</string>
-    <string name="info_lang">idioma %1$s</string>
-    <string name="info_lang_auto">detectado por el motor, sin informar</string>
-    <string name="info_server">Copia en el servidor</string>
-    <string name="info_server_match">verificada, mismo sha256 que en el teléfono</string>
-    <string name="info_server_not_yet">todavía no verificada</string>
-    <string name="route_speaker">altavoz</string>
-    <string name="route_earpiece">auricular</string>
-    <string name="route_bt">Bluetooth</string>
-    <string name="route_wired">cable</string>
-    <string name="route_other">otra</string>
-
-    <!-- setup guide -->
-    <string name="setup_title">Puesta en marcha</string>
-    <string name="setup_intro">Unos pasos y Grabador graba tus llamadas solo.</string>
-    <string name="setup_perms">Permisos</string>
-    <string name="setup_perms_all">Todos los permisos concedidos</string>
-    <string name="setup_keys">Claves para pasar las llamadas a texto</string>
-    <string name="setup_perms_granted">Ya concedidos: %1$s</string>
-    <string name="setup_done">Listo</string>
-    <string name="setup_ready">Todo listo: las llamadas se graban solas.</string>
-    <string name="setup_not_ready">Aún falta algo. Puedes empezar ya y terminarlo después desde Ajustes.</string>
-    <string name="setup_start">Empezar</string>
-    <string name="setup_later">Terminar más tarde</string>
-    <string name="open_guide">Abrir la guía de configuración</string>
-    <string name="paste_link">Pegar configuración</string>
-    <string name="paste_help">Copia el enlace que te enviaron (mantén pulsado el mensaje y elige Copiar) y vuelve aquí.</string>
     <string name="paste_none">No hay ningún enlace de configuración copiado</string>
-    <string name="type_server">Escribir dirección y contraseña</string>
-
-    <!-- permissions -->
-    <string name="allow">Permitir</string>
-    <string name="p_accessibility">Accesibilidad</string>
-    <string name="p_accessibility_why">Es lo que deja a Grabador notar las llamadas y grabarlas solo. Android te llevará a sus ajustes: busca «Grabador» y actívalo.</string>
-    <string name="p_mic">Micrófono</string>
-    <string name="p_mic_why">Para poder grabar el audio.</string>
-    <string name="p_phone">Saber cuándo hay una llamada</string>
-    <string name="p_phone_why">Para empezar y parar de grabar sin que hagas nada.</string>
-    <string name="p_calllog">Poner el número en el nombre</string>
-    <string name="p_calllog_why">Para que cada grabación diga con quién hablaste.</string>
-    <string name="p_storage">Recuperar grabaciones si reinstalas</string>
-    <string name="p_storage_why">Para volver a ver las grabaciones antiguas después de reinstalar.</string>
-    <string name="p_notif">Avisos</string>
-    <string name="p_notif_why">Para avisarte si las llamadas dejan de grabarse.</string>
-    <string name="p_battery">Batería sin restricciones</string>
-    <string name="p_battery_why">Para que Android no cierre Grabador y las llamadas se graben siempre.</string>
-
-    <!-- settings -->
-    <string name="setup">Permisos</string>
-    <string name="open">Abrir</string>
-    <string name="state_done">Listo</string>
-    <string name="perms_all">Todo concedido</string>
-    <plurals name="perms_missing">
-        <item quantity="one">Falta %d permiso</item>
-        <item quantity="other">Faltan %d permisos</item>
-    </plurals>
-    <string name="s_autostart">Inicio automático (si tu móvil lo tiene)</string>
     <string name="restricted_help">Si Android responde «ajuste restringido» al activar la accesibilidad: Ajustes de la app, menú ⋮, Permitir ajustes restringidos. Solo hace falta una vez por instalación.</string>
-    <string name="app_settings">Ajustes de la app</string>
-
-
-    <string name="options">Grabación</string>
-    <string name="o_auto">Grabar las llamadas automáticamente</string>
-    <string name="o_bubble">Burbuja</string>
-    <string name="b_always">Siempre</string>
-    <string name="b_calls">Solo en llamadas</string>
-    <string name="b_hidden">Oculta</string>
-
-    <!-- server -->
-    <string name="server_change">Cambiar</string>
-    <string name="server_disconnect">Desconectar</string>
     <string name="server_connect">Conectar</string>
     <string name="server_dialog_title">Dirección y contraseña</string>
     <string name="server_dialog_help">Te las dio quien montó tu servidor. La dirección empieza por https://</string>
@@ -228,50 +279,16 @@
         <item quantity="one">hace %d día</item>
         <item quantity="other">hace %d días</item>
     </plurals>
-
-    <string name="v_checking">Comprobando la conexión…</string>
-    <string name="v_ok">Conectado</string>
-    <string name="v_ok_why">Tus grabaciones se copian solas al servidor.</string>
-    <string name="v_denied">No se puede conectar: revisa la contraseña</string>
-    <string name="v_denied_why">El servidor no la acepta. Las grabaciones nuevas se quedan en este móvil hasta que la cambies.</string>
-    <string name="v_offline">Sin internet</string>
-    <string name="v_offline_why">Se copiarán cuando vuelva la conexión.</string>
-    <string name="v_unreachable">El servidor no responde</string>
-    <string name="v_unreachable_why">Mira que esté encendido y que la dirección sea correcta.</string>
-    <string name="v_not_server">Esa dirección no es un servidor de Grabador</string>
-    <string name="v_not_server_why">Revisa que la has copiado entera.</string>
-    <string name="v_invalid">Dirección o contraseña no válidas</string>
-    <string name="v_invalid_why">La dirección empieza por https://</string>
-
-    <string name="banner_rejected_title">Tu servidor no acepta la contraseña</string>
-    <string name="banner_rejected_body">Las grabaciones nuevas se quedan en el móvil, sin copiar.</string>
-    <string name="banner_rejected_btn">Volver a conectar</string>
-
-    <!-- transcription -->
-    <string name="tx_remove">Quitar</string>
-    <string name="tx_remove_body">La clave se borra de este móvil y no se puede volver a ver. Guárdala antes si no la tienes en otro sitio.</string>
-    <string name="key_works">funciona</string>
-    <string name="key_cooling">vuelve a las %1$s</string>
-    <string name="key_refused">rechazada</string>
-    <string name="key_untested">sin probar todavía</string>
-    <string name="key_save">Guardar</string>
-
-    <!-- sharing the configuration -->
-    <string name="cfg_title">Configuración</string>
-    <string name="cfg_share">Compartir configuración</string>
-    <string name="cfg_send">Compartir configuración</string>
-    <string name="cfg_nothing">Primero añade una clave o conecta un servidor.</string>
     <string name="cfg_gets_keys">El otro móvil recibirá tus claves de transcripción.</string>
     <string name="cfg_gets_server">El otro móvil recibirá tus claves de transcripción y la dirección de tu servidor con su contraseña, y guardará allí sus copias.</string>
     <string name="cfg_warning_server">Aviso: el enlace lleva tus claves y la contraseña de tu servidor. Quien lo abra podrá usarlas. Envíalo solo a alguien de confianza y bórralo del chat después.</string>
     <string name="cfg_warning_keys">Aviso: el enlace lleva tus claves. Quien lo abra podrá usarlas. Envíalo solo a alguien de confianza y bórralo del chat después.</string>
-    <string name="cfg_share_go">Compartir</string>
     <string name="cfg_own_link">Lo ideal es que cada móvil tenga su propia contraseña: pídele a quien gestiona el servidor un enlace para este móvil. Así se puede quitar el acceso a un móvil sin tocar los demás.</string>
     <string name="cfg_own_confirm">Quiero compartir mi contraseña igualmente</string>
     <string name="cfg_share_text">Configuración de Grabador. En el otro móvil, toca el enlace, o cópialo y usa «Pegar configuración» en Grabador:\n%1$s</string>
     <string name="cfg_import_title">¿Guardar esta configuración?</string>
     <string name="cfg_import_server">Servidor: %1$s</string>
-    <string name="cfg_import_refused">Primero desconecta el servidor actual en Ajustes. Este enlace trae otro servidor y no se guardará; el actual es %1$s.</string>
+    <string name="cfg_import_refused">Primero desconecta el servidor actual en Ajustes, Avanzado. Este enlace trae otro servidor y no se guardará; el actual es %1$s.</string>
     <plurals name="cfg_import_copy">
         <item quantity="one">Se copiará tu %d grabación y su texto a este servidor.</item>
         <item quantity="other">Se copiarán tus %d grabaciones y sus textos a este servidor.</item>
@@ -282,65 +299,10 @@
     <string name="cfg_import_note">Las claves que escribiste en la app se conservan.</string>
     <string name="cfg_import_bad">Enlace de configuración no válido</string>
     <string name="cfg_saved">Configuración guardada</string>
-
-
-    <string name="diag_title">Diagnóstico</string>
-    <string name="diag_more">y %1$d más</string>
-    <string name="log_share">Compartir registro</string>
-    <string name="log_help">El registro cuenta qué hizo la app y qué respondió cada servicio, sin claves ni textos de llamadas. Mándalo si algo falla.</string>
-
-    <!-- the one status line of the main screen -->
-    <string name="status_ok">Todo funciona</string>
-    <string name="low_space_title">Poco espacio en el móvil</string>
-    <string name="issue_upload">No se pudo subir alguna grabación</string>
-    <string name="issue_upload_body">Se reintenta sola. Si sigue igual, mira el estado de tu servidor en Ajustes o comparte el registro.</string>
-    <string name="issue_tx">No se pudo pasar a texto alguna grabación</string>
-    <string name="issue_tx_body">Se reintenta sola en unos minutos. El registro de Ajustes dice el motivo.</string>
-    <string name="issue_stale">Hace más de un día que no se copia nada</string>
-    <string name="issue_down">Tu servidor no responde</string>
-    <string name="issue_down_body">Mira que esté encendido. Las copias se hacen cuando vuelva; la transcripción no espera.</string>
-    <string name="issue_no_keys">No se pasa a texto: falta una clave</string>
-    <string name="issue_languages">¿En qué idiomas son tus llamadas?</string>
-    <string name="issue_languages_btn">Elegir idiomas</string>
-    <string name="issue_no_keys_body">Añade una clave de Gemini en Ajustes.</string>
-
-    <!-- languages -->
-    <string name="lang_row">Idiomas de tus llamadas</string>
-    <string name="lang_title">Idiomas de tus llamadas</string>
     <string name="lang_help">Marca los que se hablan, hasta %1$d. El texto sale mejor cuando se mezclan en una frase.</string>
-    <string name="setup_languages">Idiomas de tus llamadas</string>
-    <string name="setup_languages_why">Para que el texto salga bien aunque se mezclen idiomas.</string>
-
-    <!-- the optional server -->
-    <string name="sync_title">Sincronizar con un servidor</string>
-    <string name="sync_none">Opcional. Con un servidor, cada grabación y su texto se copian también allí. Las llamadas se pasan a texto siempre en este móvil, con tus claves.</string>
-    <string name="connected_to">Conectado a %1$s</string>
-
-    <!-- transcription keys -->
-    <string name="keys_title">Claves de transcripción</string>
-    <string name="add_key">Añadir clave</string>
-    <string name="keys_none">Sin claves: las llamadas no se pasan a texto</string>
-    <string name="keys_howto">Crea una clave de Gemini en aistudio.google.com/apikey</string>
-    <plurals name="keys_held">
-        <item quantity="one">Tienes %d clave</item>
-        <item quantity="other">Tienes %d claves</item>
-    </plurals>
     <string name="key_add_title">Añadir clave</string>
     <string name="key_label">Clave</string>
     <string name="key_hint">Pega una clave de Gemini (empieza por AIza o AQ.).</string>
-
-    <!-- 1.20.0: what is happening, on screen -->
-    <string name="tx_busy">Gemini saturado: se reintenta solo</string>
-    <string name="tx_busy_help">%1$s no pudo con ella en el último intento. Lo vuelve a intentar solo.</string>
-    <string name="why_busy">Gemini saturado (503)</string>
-    <string name="why_limit">Límite por minuto de Gemini (429)</string>
-    <string name="why_cooling">Gemini en pausa tras varios errores</string>
-    <string name="why_timeout">Gemini no contestó en 5 minutos</string>
-    <string name="why_network">Se cortó la conexión con Gemini</string>
-    <string name="why_repeated">Respuesta repetitiva descartada</string>
-    <string name="why_rejected">Respuesta de Gemini descartada: no pasó las comprobaciones</string>
-    <string name="why_ruled_out">Ningún modelo pudo terminarla por ahora</string>
-    <string name="why_error">Error al transcribir</string>
     <string name="up_why_tls">Certificado del servidor no reconocido (la red bloquea la conexión o el certificado ha caducado)</string>
     <string name="up_why_timeout">El servidor no contestó a tiempo</string>
     <string name="up_why_dns">No se encuentra el servidor (sin conexión o dirección mal escrita)</string>
@@ -350,72 +312,9 @@
     <string name="up_why_too_big">El servidor no acepta un archivo tan grande</string>
     <string name="up_why_server">El servidor falló al guardar la copia</string>
     <string name="tx_channel">Transcripción</string>
-    <string name="tx_notice_title">Transcribiendo grabación</string>
-    <string name="tx_notice_redo">Volviendo a transcribir</string>
-    <string name="tx_notice_quota">Gemini vuelve a las %1$s y se transcribe sola entonces.</string>
-    <string name="tx_piece">parte %1$d de %2$d</string>
-    <string name="tx_answer_wait">esperando respuesta</string>
-    <string name="tx_turn_wait">esperando turno</string>
-    <string name="tx_now_title">Transcribiendo con %1$s</string>
-    <string name="tx_now_sent">Esperando respuesta de Gemini · %1$s</string>
-    <string name="tx_now_turn">Esperando turno para preguntar a Gemini</string>
-    <string name="tx_next">Próximo intento a las %1$s (en %2$s)</string>
-    <string name="tx_next_net">Próximo intento en cuanto haya conexión</string>
-    <string name="tx_paused">Gemini en pausa hasta las %1$s</string>
-    <string name="tx_queue">En cola: %1$d.ª</string>
-    <string name="tx_details_show">Ver detalles</string>
-    <string name="tx_details_hide">Ocultar detalles</string>
-    <string name="tx_d_attempt">%1$s: intento %2$d de %3$d</string>
-    <string name="tx_d_gone">%1$s descartado para esta grabación hasta el %2$s</string>
-    <string name="tx_d_key">Clave %1$d de %2$d</string>
-    <string name="tx_d_last">Último fallo: %1$s, %2$s</string>
-    <string name="redo_waiting">Volver a transcribir: pendiente</string>
-    <string name="retry_paused">Gemini está en pausa hasta las %1$s: lo intenta solo entonces</string>
-    <string name="retry_running">Ya se está transcribiendo</string>
-    <string name="retry_offline">Sin conexión: se intenta al volver</string>
-    <string name="retry_now">Reintentando ahora</string>
-    <string name="status_tx_running">Transcribiendo una grabación</string>
-    <plurals name="status_tx_waiting">
-        <item quantity="one">%d grabación esperando a Gemini</item>
-        <item quantity="other">%d grabaciones esperando a Gemini</item>
-    </plurals>
-    <string name="status_next">Próximo intento a las %1$s</string>
-    <string name="status_ok_copy">Última copia en el servidor %1$s</string>
-    <string name="saving_title">Guardando la grabación…</string>
-    <string name="saving_call">Buscando el número en el registro de llamadas</string>
-    <string name="saving_manual">Cerrando el archivo</string>
-    <string name="live_silenced">El micrófono recibe silencio: Android está cortando el audio</string>
-    <string name="live_earpiece">En el auricular: el otro lado puede no oírse. Pon el altavoz.</string>
-    <string name="models_title">Modelos de Gemini</string>
-    <string name="model_free">libre</string>
-    <string name="model_paused">en pausa hasta las %1$s</string>
-    <string name="model_quota">sin cuota hasta las %1$s</string>
-    <string name="models_help">Gemini pone estas pausas tras errores o límites; la app las respeta y sigue sola.</string>
-    <string name="sync_running">Copiando al servidor…</string>
-    <string name="sync_retry">Intento %1$d · próximo a las %2$s</string>
-    <string name="feed_title">Actividad reciente</string>
-    <string name="feed_none">Nada todavía desde que se abrió la app</string>
-    <string name="feed_saved">Grabación guardada (%1$s)</string>
-    <string name="feed_tx_ok">Texto listo con %1$s</string>
-    <string name="feed_tx_fail">No se pudo transcribir: %1$s</string>
-    <string name="feed_model_next">%1$s no pudo terminar: pasa al siguiente modelo</string>
-    <string name="feed_sync">Copia al servidor: %1$s</string>
-    <string name="sync_r_ok">todo copiado</string>
-    <string name="sync_r_error">con errores</string>
-    <string name="sync_r_offline">sin conexión</string>
-    <string name="sync_r_token">contraseña rechazada</string>
-    <string name="own_name_row">Tu nombre</string>
-    <string name="own_name_help">La transcripción te nombra así. Vacío: dice «Hombre 1» o «Mujer 1».</string>
-    <string name="own_name_none">Sin poner</string>
     <string name="own_name_field">Nombre</string>
-
-    <string name="more_options">Más opciones</string>
-    <string name="seek_to">Reproducir desde %1$s</string>
-    <string name="rec_actions">Acciones de la grabación</string>
-    <!-- 1.23.0: both sides of a phone call -->
     <string name="both_title">Grabar los dos lados de la llamada</string>
     <string name="both_section">Los dos lados de la llamada</string>
-    <string name="both_optional">Opcional. Sin esto, Grabador graba igual que siempre, con el micrófono.</string>
     <string name="both_why">Con auriculares o sin altavoz, el micrófono solo oye tu voz. Con esto se graba también a la otra persona, en las llamadas normales y, desde Android 14, en las de WhatsApp, Messenger y otras apps. Se prepara una vez, sin ordenador, y luego va solo.</string>
     <string name="both_note">Mientras esté activado, la «depuración USB» del móvil se queda encendida. Alguna app de banco puede quejarse: apaga este interruptor y vuelve a abrirla.</string>
     <string name="both_note_halfway">Si lo dejas a medias, la «depuración USB» y la «depuración inalámbrica» del móvil se quedan encendidas: apágalas tú en Opciones de desarrollador. Alguna app de banco puede quejarse.</string>
@@ -431,7 +330,6 @@
     <string name="both_check_btn">Comprobar</string>
     <string name="both_ask_btn">Preguntar otra vez</string>
     <string name="both_try">Probar ahora</string>
-
     <string name="both_s_perms">Permite Accesibilidad y Avisos</string>
     <string name="both_h_perms">Accesibilidad sirve para notar las llamadas. Los avisos, para que luego escribas un código en uno de ellos.</string>
     <string name="both_s_wifi">Conéctate a la wifi de casa</string>
@@ -455,8 +353,6 @@
     <string name="both_h_usbmode">Con el modo de ahora, cada vez que se bloquea la pantalla se deja de grabar a la otra persona. En Opciones de desarrollador, «Configuración de USB predeterminada», elige «Sin transferencia de datos». Vuelve y pulsa «Comprobar».</string>
     <string name="both_s_autostart">Permite el inicio automático</string>
     <string name="both_h_autostart">Así vuelve solo tras reiniciar el móvil. Pulsa «Abrir ajustes», busca Grabador y enciéndelo. Android no deja comprobarlo: dímelo tú con «Ya está activado».</string>
-
-    <string name="both_l_off">Llamadas: solo el micrófono. Toca para grabar también a la otra persona</string>
     <string name="both_l_setup">Llamadas: solo el micrófono. Falta un paso para grabar los dos lados</string>
     <string name="both_l_starting">Preparando la grabación de los dos lados…</string>
     <string name="both_l_ready">Llamadas: se graban los dos lados.</string>
@@ -468,9 +364,6 @@
     <string name="both_l_deaf">Llamadas: solo el micrófono. Este móvil no dio el sonido de las últimas llamadas.</string>
     <string name="both_l_wifi">Llamadas: solo el micrófono. Conéctate a la wifi de casa una vez</string>
     <string name="both_l_down">Llamadas: solo el micrófono. Se reintenta solo</string>
-    <string name="both_live_yes">Se graban los dos lados</string>
-    <string name="both_live_no">Ahora mismo, solo el micrófono</string>
-
     <string name="both_code_title">Escribe aquí el código de 6 números</string>
     <string name="both_code_body">Es el que ves en la pantalla. No la cierres: toca «Escribir código» y envíalo.</string>
     <string name="both_code_btn">Escribir código</string>
@@ -483,13 +376,10 @@
     <string name="both_ready">Listo para grabar los dos lados</string>
     <string name="both_ready_body">Ya puedes salir de Ajustes. Haz una llamada de prueba y escúchala para confirmar que se oye a los dos.</string>
     <string name="both_refused">Preparado, pero el móvil no da el sonido de las llamadas</string>
-    <string name="both_refused_body">Las llamadas se siguen grabando con el micrófono. En Grabador, Ajustes, Diagnóstico, «Comprobar» dice el motivo.</string>
+    <string name="both_refused_body">Las llamadas se siguen grabando con el micrófono. En Grabador, Ajustes, Avanzado, «Comprobar» dice el motivo.</string>
     <string name="both_stuck">No se ha podido cerrar del todo: reinicia el móvil para terminarlo.</string>
     <string name="both_more">Código aceptado, falta algo más</string>
     <string name="both_more_body">Toca aquí para volver a Grabador: te dice el paso que falta.</string>
-
-    <string name="both_check_title">Audio de las llamadas</string>
-    <string name="both_check_help">Comprueba si Grabador puede abrir el sonido de los dos lados.</string>
     <string name="both_checking">Comprobando…</string>
     <string name="both_check_ok">Puede abrir el sonido de las llamadas. Haz una llamada de prueba para confirmar que se oye a los dos.</string>
     <string name="both_check_net">También puede copiar el sonido de las llamadas de WhatsApp y otras apps, si la app lo permite.</string>
@@ -497,9 +387,4 @@
     <string name="both_check_none">No está en marcha: ahora las llamadas se graban con el micrófono.</string>
     <string name="both_check_busy">Hay una grabación en curso: pruébalo cuando termine.</string>
     <string name="both_check_error">Está en marcha, pero el móvil no le deja abrir el sonido de las llamadas:</string>
-
-    <string name="source_both">los dos lados de la llamada</string>
-    <string name="source_net">los dos lados: tu micrófono y el sonido de la llamada</string>
-    <string name="source_mixed">los dos lados; un rato, solo el micrófono</string>
-    <string name="source_mic">solo el micrófono</string>
 </resources>

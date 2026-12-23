@@ -1,87 +1,108 @@
 package app.grabador
 
 import android.content.Context
-import androidx.sqlite.SQLiteConnection
-import androidx.sqlite.driver.bundled.BundledSQLiteDriver
-import androidx.sqlite.execSQL
 import app.grabador.ui.parseName
 import java.io.File
+import java.text.Normalizer
+import java.util.concurrent.ConcurrentHashMap
 
-// Full-text search with SQLite FTS5 (https://sqlite.org/fts5.html). Android's own SQLite is built without FTS5 (AOSP
-// external/sqlite/dist/Android.bp enables FTS3/FTS4 only), so the app bundles SQLite through androidx.sqlite:sqlite-bundled,
-// whose build enables SQLITE_ENABLE_FTS5 (https://developer.android.com/kotlin/multiplatform/sqlite#driver-implementations).
+// Search is a scan over the folded texts, held in memory: a few thousand calls take milliseconds, so there is no index on disk to keep in step.
 
 /** One result: [snippet] has the matched words between [HIT_ON] and [HIT_OFF]. */
 class Hit(val name: String, val snippet: String)
 
 const val HIT_ON = '\u0002'
 const val HIT_OFF = '\u0003'
-/** 2 = rows without spaced stamps and non-speech tags (1.9.1). */
-const val INDEX_VERSION = 2
 
-/**
- * The words of what was typed, each as an FTS5 string (so no character is an operator; a '"' is doubled), joined by
- * implicit AND, the last one as a prefix so results come while typing. Null when nothing searchable is left.
- * Syntax: https://sqlite.org/fts5.html#fts5_strings and #fts5_prefix_queries.
- */
-fun ftsQuery(input: String): String? {
-    val words = Regex("[\\p{L}\\p{N}]+").findAll(input).map { it.value }.toList()
-    if (words.isEmpty()) return null
-    return words.mapIndexed { i, w -> "\"${w.replace("\"", "\"\"")}\"" + if (i == words.lastIndex) "*" else "" }.joinToString(" ")
+private val ACCENTS = '\u0300'..'\u036f'
+private val STRAY_ACCENTS = Regex("[\u0300-\u036f]")
+
+/** [s] with each accented letter as one character: what [fold] needs to keep places. */
+private fun composed(s: String) = Normalizer.normalize(s, Normalizer.Form.NFC).replace(STRAY_ACCENTS, "")
+
+/** [composed] text in lower case, without diacritics and with a space for everything that is not part of a word; the same length, so a place in one is the same place in the other. */
+private fun fold(s: String): String {
+    val out = StringBuilder(s.length)
+    var i = 0
+    while (i < s.length) {
+        val ch = s[i]
+        val cp = s.codePointAt(i)
+        val word = Character.isLetterOrDigit(cp) || when (Character.getType(cp).toByte()) {
+            Character.LETTER_NUMBER, Character.OTHER_NUMBER -> true
+            Character.NON_SPACING_MARK, Character.COMBINING_SPACING_MARK -> i > 0 && out[i - 1] != ' ' // the vowel signs of Hindi and others belong to their word
+            else -> false
+        }
+        when {
+            cp > 0xFFFF -> { if (word) out.append(ch).append(s[i + 1]) else out.append("  "); i++ }
+            !word -> out.append(' ')
+            ch < '\u0080' -> out.append(ch.lowercaseChar())
+            else -> { // only a Latin-style accent comes off: a Korean syllable or a Japanese voiced kana also decomposes, into other letters
+                val d = Normalizer.normalize(ch.toString(), Normalizer.Form.NFD)
+                out.append((if (d.length > 1 && d[1] in ACCENTS) d[0] else ch).lowercaseChar())
+            }
+        }
+        i++
+    }
+    return out.toString()
 }
 
-/**
- * The index: table t(name, who, body). `unicode61 remove_diacritics 2` folds case and removes diacritics from every Latin
- * character (https://sqlite.org/fts5.html#unicode61_tokenizer), so "llamó" = "llamo" = "LLAMO"; bm25() orders best first
- * (lower is better, https://sqlite.org/fts5.html#the_bm25_function); snippet() cuts the matched fragment
- * (https://sqlite.org/fts5.html#the_snippet_function). It holds only copies of the texts in filesDir/texto: deleting it
- * loses nothing, [rebuild] makes it again. One connection, used by one thread at a time (SQLITE_THREADSAFE=2).
- */
-class Index(path: String) : AutoCloseable {
-    private val db: SQLiteConnection = BundledSQLiteDriver().open(path)
+/** The words of [input] as the search compares them. */
+internal fun searchWords(input: String): List<String> = fold(composed(input)).split(' ').filter { it.isNotEmpty() }
 
-    init {
-        db.execSQL("CREATE VIRTUAL TABLE IF NOT EXISTS t USING fts5(name UNINDEXED, who, body, tokenize = 'unicode61 remove_diacritics 2')")
+/** The texts of [dir] (<name>.txt; null = none), read at the first search. Every call but the constructor may read files: never on the main thread. */
+class Index(private var dir: File? = null) {
+    /** [who] and [text] are folded with a space on each side, so a whole word is " word "; [body] is the text people see, as UTF-8 (half the memory of a String with accents). */
+    private class Row(val who: String, val text: String, val body: ByteArray)
+
+    private val rows = ConcurrentHashMap<String, Row>()
+
+    @Synchronized private fun load() {
+        dir?.listFiles { f -> f.extension == "txt" && !rows.containsKey(f.nameWithoutExtension) }?.forEach { f -> runCatching { add(f.nameWithoutExtension, f.readText()) }.onFailure { diag("search: a text cannot be read", it) } }
+        dir = null
     }
 
-    @Synchronized fun put(name: String, body: String) {
-        db.prepare("DELETE FROM t WHERE name = ?").use { it.bindText(1, name); it.step() }
-        db.prepare("INSERT INTO t(name, who, body) VALUES (?, ?, ?)").use {
-            it.bindText(1, name); it.bindText(2, who(name)); it.bindText(3, spoken(body)); it.step()
-        }
+    private fun add(name: String, body: String) {
+        val said = composed(spoken(body))
+        rows[name] = Row(" ${fold(composed(who(name)))} ", " ${fold(said)} ", said.toByteArray())
     }
 
-    @Synchronized fun remove(name: String) = db.prepare("DELETE FROM t WHERE name = ?").use { it.bindText(1, name); it.step() }
+    @Synchronized fun put(name: String, body: String) = add(name, body)
 
-    @Synchronized fun count(): Int = db.prepare("SELECT count(*) FROM t").use { it.step(); it.getInt(0) }
+    @Synchronized fun remove(name: String) { rows.remove(name) }
 
-    @Synchronized fun search(input: String, limit: Int = 50): List<Hit> {
-        val q = ftsQuery(input) ?: return emptyList()
-        return db.prepare(
-            "SELECT name, snippet(t, 2, '$HIT_ON', '$HIT_OFF', '…', 16) FROM t WHERE t MATCH ? ORDER BY bm25(t) LIMIT ?",
-        ).use { s ->
-            s.bindText(1, q); s.bindInt(2, limit)
-            buildList { while (s.step()) add(Hit(s.getText(0), s.getText(1))) }
-        }
+    /** Recordings holding every word of [input], the last one as the start of a word so results come while typing: those with more hits first, then the newest. */
+    fun search(input: String, limit: Int = 50): List<Hit> {
+        val typed = searchWords(input)
+        if (typed.isEmpty()) return emptyList()
+        load()
+        val words = typed.mapIndexed { i, w -> if (i == typed.lastIndex) " $w" else " $w " }.distinct()
+        return rows.entries.mapNotNull { (name, row) ->
+            var n = 0
+            for (w in words) n += (count(row.who, w) + count(row.text, w)).also { if (it == 0) return@mapNotNull null }
+            Triple(name, row, n)
+        }.sortedWith(compareByDescending<Triple<String, Row, Int>> { it.third }.thenByDescending { it.first }) // names start with the date
+            .take(limit).map { (name, row) -> Hit(name, snippet(row, words)) }
     }
 
-    /** Which cleaning built the rows (PRAGMA user_version): an index from an older one is rebuilt, its rows still hold spaced stamps and tags in their snippets. */
-    @Synchronized fun version(): Int = db.prepare("PRAGMA user_version").use { it.step(); it.getInt(0) }
+    /** Places of [w] in [s]; the space that closes one word opens the next. */
+    private inline fun each(s: String, w: String, at: (Int) -> Unit) { var i = s.indexOf(w); while (i >= 0) { at(i); i = s.indexOf(w, i + w.length - 1) } }
+    private fun count(s: String, w: String): Int { var n = 0; each(s, w) { n++ }; return n }
 
-    /** Empties the index and fills it from the texts in [dir] (<name>.txt), in one transaction. */
-    @Synchronized fun rebuild(dir: File) {
-        db.execSQL("BEGIN IMMEDIATE")
-        try {
-            db.execSQL("DELETE FROM t")
-            dir.listFiles { f -> f.extension == "txt" }?.forEach { put(it.nameWithoutExtension, it.readText()) }
-            db.execSQL("PRAGMA user_version = $INDEX_VERSION")
-            db.execSQL("COMMIT")
-        } catch (t: Throwable) {
-            db.execSQL("ROLLBACK"); throw t
-        }
+    /** About [SNIPPET] characters of the text around the hits, where most of the [words] are together; the beginning when only the caller matched. */
+    private fun snippet(row: Row, words: List<String>): String {
+        val body = row.body.decodeToString()
+        val hits = ArrayList<Triple<Int, Int, Int>>() // start and end in the body, and which word
+        // place i + 1 of the folded text is place i of the body
+        words.forEachIndexed { k, w -> each(row.text, w) { i -> hits += Triple(i, row.text.indexOf(' ', i + 1) - 1, k) } }
+        hits.sortBy { it.first }
+        val first = hits.indices.maxByOrNull { i -> hits.subList(i, hits.size).asSequence().takeWhile { it.second <= hits[i].first + SNIPPET - LEAD }.distinctBy { it.third }.count() }?.let { hits[it].first } ?: 0
+        val from = if (first <= LEAD) 0 else row.text.indexOf(' ', first - LEAD + 1).coerceAtMost(first)
+        val to = if (from + SNIPPET >= body.length) body.length else maxOf(row.text.lastIndexOf(' ', from + SNIPPET + 1) - 1, hits.firstOrNull { it.first == first }?.second ?: 0)
+        val out = StringBuilder(if (from > 0) "…" else "")
+        var at = from
+        for ((s, e) in hits) if (s >= at && e <= to) { out.append(body, at, s).append(HIT_ON).append(body, s, e).append(HIT_OFF); at = e }
+        return out.append(body, at, to).append(if (to < body.length) "…" else "").toString()
     }
-
-    override fun close() = db.close()
 
     /** Searchable caller: the number in the forms people type (+34 915…, 915…) and its place. */
     private fun who(name: String): String {
@@ -91,21 +112,19 @@ class Index(path: String) : AutoCloseable {
     }
 }
 
+private const val SNIPPET = 110
+/** Characters of a snippet before its first hit. */
+private const val LEAD = 35
+
 object Search {
     @Volatile private var index: Index? = null
 
-    /** The app's index, rebuilt from the texts when it is missing, unreadable or out of step with them. */
-    @Synchronized fun get(c: Context): Index {
-        index?.let { return it }
-        val path = File(c.filesDir, "search.db")
-        val texts = Tx.dir(c)
-        val n = texts.listFiles { f -> f.extension == "txt" }?.size ?: 0
-        val idx = runCatching { Index(path.path).also { if (it.count() != n || it.version() != INDEX_VERSION) it.rebuild(texts) } }.getOrElse {
-            listOf(path, File("${path.path}-wal"), File("${path.path}-shm")).forEach(File::delete) // a copy: safe to drop
-            Index(path.path).also { it.rebuild(texts) }
+    /** The app's index: it reads the texts at the first search, so this never waits for them. */
+    fun get(c: Context): Index = index ?: synchronized(this) {
+        index ?: Index(Tx.dir(c)).also {
+            index = it
+            for (old in listOf("search.db", "search.db-wal", "search.db-shm")) File(c.filesDir, old).delete() // the SQLite index of 1.x, a copy of the texts
         }
-        index = idx
-        return idx
     }
 
     fun put(c: Context, name: String, text: String) = get(c).put(name, text)

@@ -8,7 +8,6 @@ import app.grabador.*
 import app.grabador.R
 import java.time.*
 import java.util.Locale
-import kotlin.math.roundToInt
 
 /** Upload state of one recording, as Sync.kt stores it. */
 sealed interface Up {
@@ -19,60 +18,11 @@ sealed interface Up {
     data object Conflict : Up
 }
 
-/** Transcription of one recording. [Busy]: Gemini failed the last pass (503, no answer, a bad answer) and is asked again by itself. */
-enum class TxState { Done, Running, Waiting, Busy, Offline, Quota, Key, Failed }
+/** The text of one recording: here, being made, waiting for its turn (whatever the reason, it comes by itself), or stopped until there is a key that works. */
+enum class TxState { Done, Running, Waiting, Key }
 
 /**
- * What the transcription state prefs say about a recording that has no text yet. "busy" is what a pass stores when Gemini stayed busy; "model" is never stored
- * (Tx.overModels turns it into busy or quota), and "redo" (a by-hand re-transcription) only waits.
- */
-fun txState(state: String?, running: Boolean): TxState = when {
-    running -> TxState.Running
-    state == "busy" -> TxState.Busy
-    state == "offline" -> TxState.Offline
-    state == "quota" -> TxState.Quota
-    state == "key" -> TxState.Key
-    state == "error" -> TxState.Failed
-    else -> TxState.Waiting
-}
-
-/**
- * Why a recording still waits, for its detail: [why] the last reason code ([app.grabador.reasonOf]) and [at] when it failed (0 = never tried), [busy] the passes each model ended busy
- * (it gives up at [MODEL_BUSY_PASSES]), [gone] when each model ruled out for this recording may be asked again (epoch ms), [redo] a by-hand re-transcription is waiting.
- */
-data class TxWait(val why: String? = null, val at: Long = 0, val busy: Map<String, Int> = emptyMap(), val gone: Map<String, Long> = emptyMap(), val redo: Boolean = false)
-
-/** The busy passes and ruled-out models kept in a recording's pieces folder (`busy_<model>.txt`, `gone_<model>.txt`, see Transcriber). */
-fun txWait(state: String?, why: String?, pieces: java.io.File, now: Long = System.currentTimeMillis()): TxWait {
-    val files = pieces.listFiles().orEmpty()
-    fun read(prefix: String) = files.filter { it.name.startsWith(prefix) && it.name.endsWith(".txt") }
-        .mapNotNull { f -> runCatching { f.readText().trim().toLong() }.getOrNull()?.let { f.name.removePrefix(prefix).removeSuffix(".txt") to it } }.toMap()
-    val (code, at) = why?.split('|')?.let { it[0] to (it.getOrNull(1)?.toLongOrNull() ?: 0L) } ?: (null to 0L)
-    return TxWait(
-        code, at,
-        read("busy_").mapValues { it.value.toInt() }.filterValues { it > 0 },
-        read("gone_").mapValues { it.value + GONE_MS }.filterValues { it > now },
-        state == "redo",
-    )
-}
-
-/** The words for a reason code ([app.grabador.reasonOf]). */
-fun reasonRes(code: String?) = when (code) {
-    "busy" -> R.string.why_busy
-    "limit" -> R.string.why_limit
-    "cooling" -> R.string.why_cooling
-    "timeout" -> R.string.why_timeout
-    "network" -> R.string.why_network
-    "repeated" -> R.string.why_repeated
-    "rejected" -> R.string.why_rejected
-    "ruled_out" -> R.string.why_ruled_out
-    "quota" -> R.string.tx_quota
-    "key" -> R.string.tx_key
-    else -> R.string.why_error
-}
-
-/**
- * An upload error in plain words: the receipt keeps the exception's message (`err:<message>`), which says what broke but not to a person. null = no plain words known: the raw text is shown.
+ * An upload error in plain words: the receipt keeps the exception's message (`err:<message>`), which says what broke but not to a person. null = no plain words known.
  * A certificate the phone does not trust is named as such and never blamed on one cause: it is a network that intercepts the connection, or a certificate that expired or is wrong.
  */
 fun upWhy(raw: String): Int? = when {
@@ -87,29 +37,10 @@ fun upWhy(raw: String): Int? = when {
     else -> null
 }
 
-/** What the transcription is doing, for the screens: the recording being worked on ([progress], null = none), when the queued pass runs ([next], null = no time known),
- * when each model can be asked again ([pauses], see [modelPauses]), whether the phone is online, and a [clock] (epoch ms) that ticks only while something waits: only leaves read it. */
-class TxView(
-    val progress: TxProgress? = null,
-    val next: Long? = null,
-    val pauses: List<Pair<String, Long?>> = emptyList(),
-    val online: Boolean = true,
-    val clock: androidx.compose.runtime.State<Long> = androidx.compose.runtime.mutableLongStateOf(System.currentTimeMillis()),
-)
-
-/** The backup worker for the server card: copying now ([running]), or on try [attempt] with the next one at [next]. */
-class SyncNow(val running: Boolean, val attempt: Int = 0, val next: Long? = null)
-
-/** "Gemini 4 Hydrogen" for "gemini-4-hydrogen". */
-fun modelName(m: String) = providerName("gemini:$m")
-
-/** The phone transcribes, with the keys held per engine (the help texts name the engine that failed, the status line counts them). */
-class Engines(val gemini: Int = 0)
-
 /**
- * [kind] is the word used in the file name (entrante | saliente | llamada | manual), null for a name the app did not write.
- * [uri] null = an attempt that recorded nothing ("No se pudo grabar"). [silent]: SILENT_ALL / SILENT_PART / null.
- * [name] = file name without .m4a; [textUp] null while there is no text to copy; [snippet] = search fragment with marks.
+ * [kind] is the word used in the file name (entrante | saliente | llamada | voip | manual), null for a name the app did not write.
+ * [uri] null = there is nothing to open: an attempt that recorded nothing ([failWhy]: mic | rec | fgs | empty) or a recording that could not be saved yet (unsaved). [silent]: SILENT_ALL / SILENT_PART / null.
+ * [name] = file name without .m4a; [textUp] null while there is no text to copy.
  */
 data class Item(
     val uri: Uri?,
@@ -118,67 +49,82 @@ data class Item(
     val number: String?,
     val durationMs: Long,
     val up: Up,
-    val bluetooth: Boolean = false,
-    val recovered: Boolean = false,
-    val silent: String? = null,
-    val interrupted: Boolean = false,
     val name: String = "",
     val tx: TxState = TxState.Done,
-    val earpiece: Boolean = false,
     val textUp: Up? = null,
-    val snippet: String? = null,
-    /** First words of the transcript for the list row; null = no text yet. */
-    val preview: String? = null,
+    /** First words of the text; null = none said, or no text yet. */
+    val words: String? = null,
+    /** What was agreed, the most urgent first. */
+    val points: List<Point> = emptyList(),
+    /** The contact's name the call log knows for [number]. */
+    val who: String? = null,
+    /** Without a contact: who the newest call with this number says it is ([named]). */
+    val caller: String? = null,
+    val silent: String? = null,
+    val failWhy: String? = null,
+    val bluetooth: Boolean = false,
+    val earpiece: Boolean = false,
+    val interrupted: Boolean = false,
+    val recovered: Boolean = false,
+    /** The text is an old one, of a method that could make words up. */
+    val oldText: Boolean = false,
+    /** «Volver a transcribir» was asked and is still to be done. */
+    val redo: Boolean = false,
+    /** It was done and its answer was no good: the text is still the one before. */
+    val redoFailed: Boolean = false,
     /** Epoch ms since the audio / the text exist, for "copy waiting over a day". */
     val since: Long = 0,
     val textSince: Long = 0,
-    /** Detail screen: size in bytes, what the app noted while recording, who transcribed, when and with which hash the server confirmed the audio. */
     val sizeBytes: Long = 0,
-    val fact: Fact? = null,
-    val txInfo: TxInfo? = null,
+    val source: String? = null,
+    /** When the server confirmed the audio. */
     val upAt: Long? = null,
-    val upSha: String? = null,
-    /** Why an attempt recorded nothing (mic | rec | fgs), null for recordings and for attempts of 1.4 and before. */
-    val failWhy: String? = null,
-    /** The contact's name the call log knows for [number]; the row and the detail show it in place of the number. */
-    val who: String? = null,
-    /** Why a recording without a text (or with a by-hand redo) waits; null when it has its text. */
-    val wait: TxWait? = null,
-    /** Place in the transcription queue (1 = next), 0 when it is not waiting; [queue] is how many wait. */
-    val place: Int = 0,
-    val queue: Int = 0,
-    /** The recording key (id; the whole name before 0.6), as Tx and the stores use it. */
-    val key: String = name,
 )
+
+/** The person at the other end, the same whatever the number's format; null for a note, a hidden number or an app's call (there the number is the app's name). */
+val Item.person: String? get() = number?.takeIf { kind != "voip" && kind != "manual" }?.let(::numberKey)?.takeIf { it.length >= 5 }
+
+/** The person at the other end is not in the contacts. */
+val Item.unsaved: Boolean get() = who == null && person != null
+
+/** [items] with a name for every number that has no contact: the one its newest call that says it gives ([said], by recording name), the same in all its rows. */
+fun named(items: List<Item>, said: (String) -> String?): List<Item> {
+    val names = mutableMapOf<String, String>()
+    for (r in items.sortedByDescending { it.at }) if (r.unsaved) said(r.name)?.let { names.putIfAbsent(r.person!!, it) }
+    return if (names.isEmpty()) items else items.map { if (it.unsaved) it.copy(caller = names[it.person]) else it }
+}
 
 /** Label of a recording kind (also the description of its icon); a name the app did not write has kind null. */
 fun kindRes(kind: String?) = when (kind) { "entrante" -> R.string.kind_in; "saliente" -> R.string.kind_out; "llamada" -> R.string.kind_call; "voip" -> R.string.kind_voip; "manual" -> R.string.kind_manual; else -> R.string.unknown_rec }
 
-/** First words of a transcript for the list row: no stamps or non-speech tags, whitespace folded, at most 200 characters; null when there is nothing to show. */
-fun previewOf(text: String) = spoken(text).replace(Regex("\\s+"), " ").trim().takeIf { it.isNotEmpty() }?.take(200)
-
-/** The string that says why an attempt recorded nothing (Item.failWhy). */
-fun failText(why: String) = when (why) { "mic" -> R.string.need_mic; "fgs" -> R.string.fgs_refused; else -> R.string.rec_failed }
+/** First words of a transcript for the list row: what was said, without stamps, speakers or non-speech tags, at most 200 characters; null when there is nothing to show. */
+fun previewOf(text: String) = spoken(turns(tidy(text)).joinToString(" ") { it.text }).replace(Regex("\\s+"), " ").trim().takeIf { it.isNotEmpty() }?.take(200)
 
 fun sizeText(bytes: Long) = if (bytes >= 1_000_000) "%.1f MB".format(Locale.US, bytes / 1e6) else "%d KB".format(maxOf(1, bytes / 1000))
 
-/** Loudest sample as dBFS, e.g. "-23 dBFS"; null when unknown. */
-fun peakText(peak: Int) = peak.takeIf { it >= 0 }?.let { if (it == 0) "silencio digital" else "%d dBFS".format((20 * kotlin.math.log10(it / 32768.0)).roundToInt()) }
+/** What was agreed, as it is sent to somebody: who and when, then one line for each point. */
+fun agreedText(name: String, day: LocalDate, points: List<Point>) = (listOf("$name, ${day.dayOfMonth}/${day.monthValue}/${day.year}") + points.map { p ->
+    "- " + listOf(p.whenText, p.what).filter { it.isNotEmpty() }.joinToString(": ") + if (p.more.isEmpty()) "" else " (${p.more})"
+}).joinToString("\n")
 
-fun providerName(p: String): String {
-    val engine = p.substringBefore(':')
-    return when (engine) {
-        "restored" -> "texto recuperado de la copia del servidor (sin gastar cuota)"
-        "server" -> "transcrito por tu servidor"
-        "silence" -> "sin sonido: no se pidió texto"
-        "gemini" -> (listOf("Gemini") + p.substringAfter(':', "").removePrefix("gemini-").split('-').filter(String::isNotEmpty).map { it.replaceFirstChar(Char::uppercase) }).joinToString(" ") // gemini-3.5-flash-lite = Gemini 3.5 Flash Lite
-        else -> (if (engine == "cloudflare") "Cloudflare Workers AI" else if (engine == "groq") "Groq" else engine) + " (" + p.substringAfter(':') + ")"
-    }
+/** What deleting a recording from the phone means, as the dialog says it before anything is deleted. */
+enum class Goodbye {
+    /** It is being saved or turned into text right now: not yet. */
+    Busy,
+    /** The server holds all of it. */
+    Copied,
+    /** There should be a copy on the server and there is not one (of the audio or of the text). */
+    NoCopy,
+    /** No server: this phone has the only one. */
+    Only,
 }
 
-/** Deleting from the phone is allowed only when the server holds what would be lost (the audio, and the text if there is one) and no transcription is running. */
-fun canDelete(up: Up, textUp: Up?, transcribing: Boolean, backup: Boolean = true) =
-    !transcribing && (!backup || (up == Up.Done && (textUp == null || textUp == Up.Done)))
+fun goodbye(up: Up, textUp: Up?, busy: Boolean, backup: Boolean) = when {
+    busy -> Goodbye.Busy
+    !backup -> Goodbye.Only
+    up == Up.Done && (textUp == null || textUp == Up.Done) -> Goodbye.Copied
+    else -> Goodbye.NoCopy
+}
 
 /** What stops the calls from being recorded, in the order the user has to fix it. [Service]: enabled in Settings but not running. */
 enum class Fix { Accessibility, Service, Mic, Phone, Auto }
@@ -192,11 +138,11 @@ fun callsFix(accessibility: Boolean, connected: Boolean, mic: Boolean, phone: Bo
     else -> null
 }
 
-/** [Stale] and [Unreachable] are the red ones: a copy waiting over a day, or the receiver not answering while online (VPN down). */
+/** [Stale]: a copy waiting over a day; [Unreachable]: the receiver not answering while online. */
 enum class ServerKind { Unset, Ok, Pending, Offline, Failed, Token, Stale, Unreachable }
 
-/** [n] = recordings the line talks about (pending, or failed for [ServerKind.Failed]). */
-class Server(val kind: ServerKind, val n: Int = 0)
+/** [n] = the copies it talks about (pending, or failed for [ServerKind.Failed]); [silent]: it did not answer the last time, with the phone online. */
+class Server(val kind: ServerKind, val n: Int = 0, val silent: Boolean = false)
 
 const val STALE_MS = 24L * 3600 * 1000
 
@@ -211,22 +157,16 @@ fun serverState(hasToken: Boolean, online: Boolean, last: String?, ups: List<Pai
         !hasToken -> Server(ServerKind.Unset)
         last == "token" -> Server(ServerKind.Token, waiting.size)
         waiting.isEmpty() -> Server(ServerKind.Ok)
-        waiting.any { now - it.second > STALE_MS } -> Server(ServerKind.Stale, waiting.size)
-        online && last == "offline" -> Server(ServerKind.Unreachable, waiting.size)
+        waiting.any { now - it.second > STALE_MS } -> Server(ServerKind.Stale, waiting.size, online && last == "offline")
+        online && last == "offline" -> Server(ServerKind.Unreachable, waiting.size, true)
         !online -> Server(ServerKind.Offline, waiting.size)
         failed > 0 -> Server(ServerKind.Failed, failed)
         else -> Server(ServerKind.Pending, waiting.size)
     }
 }
 
-/** Every audio and text copy the server has not confirmed, one line each (name, which file, why), for the Diagnóstico lines of Settings: what «Copia: N sin subir» counts. */
-fun pendingLines(items: List<Item>): List<String> = items.filter { it.uri != null }.flatMap { r ->
-    listOfNotNull("audio" to r.up, r.textUp?.let { "texto" to it }).filter { it.second !is Up.Done }.map { (what, u) ->
-        "${r.name} · $what · " + when (u) { is Up.Conflict -> "conflicto"; is Up.Failed -> "error: ${u.why}"; else -> "pendiente" }
-    }
-}
-
-val Server.red get() = kind == ServerKind.Stale || kind == ServerKind.Unreachable || kind == ServerKind.Token
+/** The recordings the server has not confirmed whole, each with what its audio, or else its text, waits for. */
+fun uncopied(items: List<Item>): List<Pair<Item, Up>> = items.filter { it.uri != null }.mapNotNull { r -> (r.up.takeIf { it !is Up.Done } ?: r.textUp?.takeIf { it !is Up.Done })?.let { r to it } }
 
 private const val DATE = """(\d{4})-(\d\d)-(\d\d)_(\d\d)-(\d\d)-(\d\d)_"""
 private val NEW = Regex(DATE + """(?:([^_]+)_)?(entrante|saliente|manual|llamada|voip)(?:_((?=[0-9]*[a-f])[0-9a-f]{12}))?""") // date_time[_number]_kind[_id]
@@ -245,10 +185,8 @@ fun parseName(n: String, addedSec: Long): Parsed {
     return Parsed(LocalDateTime.ofInstant(Instant.ofEpochSecond(addedSec), ZoneId.systemDefault()), null, null)
 }
 
-fun mmss(ms: Long) = "%d:%02d".format(ms / 60000, ms / 1000 % 60)
-
-/** When a recording started and ended, `12:07–12:40` (only the start when its length is unknown). */
-fun timeSpan(at: LocalDateTime, ms: Long) = "%02d:%02d".format(at.hour, at.minute) + if (ms > 0) at.plusNanos(ms * 1_000_000).let { "–%02d:%02d".format(it.hour, it.minute) } else ""
+/** `1:23`, `1:02:05`: a moment or a length. */
+fun mmss(ms: Long) = (ms / 1000).let { s -> if (s < 3600) "%d:%02d".format(s / 60, s % 60) else "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60) }
 
 /** How long it lasted in words, `45 s`, `32 min`, `1 h 5 min`: `32:24` beside a clock time reads as another clock time. */
 fun lasted(ms: Long) = (ms / 1000).let { s -> when { s < 60 -> "$s s"; s < 3600 -> "${s / 60} min"; else -> "${s / 3600} h ${s / 60 % 60} min" } }
@@ -263,7 +201,7 @@ class Perms(
     val callLog: Boolean, val storage: Boolean, val notifications: Boolean, val battery: Boolean,
 )
 
-/** What the person is asked for, in plain words: the icon, the name and one sentence of why. The first three are what recording needs ([required]), the rest make it nicer. */
+/** What the person is asked for, in plain words: the icon, the name and why. The first three are what recording needs ([required]), the rest make it nicer. */
 enum class Perm(val icon: ImageVector, val title: Int, val why: Int) {
     Accessibility(Icons.Rounded.Accessibility, R.string.p_accessibility, R.string.p_accessibility_why),
     Mic(Icons.Rounded.Mic, R.string.p_mic, R.string.p_mic_why),
@@ -274,7 +212,6 @@ enum class Perm(val icon: ImageVector, val title: Int, val why: Int) {
     Battery(Icons.Rounded.BatteryChargingFull, R.string.p_battery, R.string.p_battery_why);
 
     val required get() = ordinal < 3
-    val button get() = if (this == Accessibility) R.string.fix_accessibility_btn else R.string.allow
 }
 
 fun Perms.has(p: Perm) = when (p) {
@@ -285,26 +222,23 @@ fun Perms.has(p: Perm) = when (p) {
 /** What is still missing, the required ones first. */
 fun Perms.missing() = Perm.entries.filter { !has(it) }
 
-val Perms.required get() = accessibility && mic && phone
-
-/** The guided setup opens by itself while recording cannot work or there is no key to transcribe with ([keys] counts both providers). */
-fun needsSetup(p: Perms, keys: Int) = !p.required || keys == 0
-
-/** The one thing the main screen says besides "Todo funciona": what needs the person, most urgent first. [Calls] carries its own [Fix]. */
-enum class Issue { Calls, LowSpace, NoKeys, Rejected, ServerDown, UploadFailed, TxFailed, Languages }
-
 /**
- * null = everything works. The phone must record and transcribe (keys); a server, when there is one, must accept the password, answer and take the copies: a failed upload or a transcription
- * that failed ([txFailed]) is a problem, a text only waiting for the network or the day's limit is not.
+ * A phone where Grabador has never been set up: no permission given now or before ([known]: the app has seen one, or has shown the guide), no recordings. Only then does the guide open by itself;
+ * a permission lost later is a [Issue], and so is a missing key.
  */
-fun issue(fix: Fix?, e: Engines, s: Server, lowSpace: Boolean, languagesChosen: Boolean = true, txFailed: Boolean = false): Issue? = when {
+fun firstRun(p: Perms, known: Boolean, recordings: () -> Boolean) = !known && !p.accessibility && !p.mic && !p.phone && !p.callLog && !p.storage && !recordings()
+
+/** The one thing that needs the person, most urgent first; each one has a button that opens exactly what fixes it. What only takes time (no network, a busy service, an upload that failed) is none. */
+enum class Issue { Calls, LowSpace, NoKeys, KeyRefused, Password, ServerSilent, Languages }
+
+/** null = the app says nothing. [keys] the phone holds; [refused]: a text stopped because none of them works. */
+fun issue(fix: Fix?, keys: Int, s: Server, lowSpace: Boolean, languagesChosen: Boolean = true, refused: Boolean = false): Issue? = when {
     fix != null -> Issue.Calls
     lowSpace -> Issue.LowSpace
-    e.gemini == 0 -> Issue.NoKeys
-    s.kind == ServerKind.Token -> Issue.Rejected
-    s.red -> Issue.ServerDown
-    s.kind == ServerKind.Failed -> Issue.UploadFailed
-    txFailed -> Issue.TxFailed
+    keys == 0 -> Issue.NoKeys
+    refused -> Issue.KeyRefused
+    s.kind == ServerKind.Token -> Issue.Password
+    s.kind == ServerKind.Stale && s.silent -> Issue.ServerSilent // a day without an answer: it is off, or its address changed
     !languagesChosen -> Issue.Languages // last: it only improves the text, and it goes away for good once answered
     else -> null
 }

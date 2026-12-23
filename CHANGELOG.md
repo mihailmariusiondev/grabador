@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.0.0
+
+- **New screens.** A list where every row is the same, one bar at the bottom for recording and playing, and settings on one screen with the technical part under **Avanzado**. Nothing on the screen moves, opens or closes by itself; Back always does one visible step; every list keeps its place.
+- What needs you takes the place of the title, with one button that fixes exactly that.
+- **All the calls with one person**, from the menu of a recording. Search shows each hit inside its sentence and plays it.
+- A recording that never reached the server can be deleted, after a warning.
+- A recording that could not be saved yet has its own row in the list until it is; a text made again that did not come out well is told in the recording.
+- Gone: the state of each Gemini model, the playback speed and the forward button.
+- **What was agreed** in each recording (appointments, amounts, who does what), taken from its text by Gemini with your own keys, each point tied to the moment it is said. Older recordings get theirs little by little.
+- **Who called**: a number that is not in your contacts shows the name said in the call, when it is said. A saved contact always goes first.
+- Old texts are no longer transcribed again by themselves; **Volver a transcribir** does it when you ask.
+- Search no longer needs its own copy of SQLite: the app is about a third smaller, and the old search file is deleted on the first start.
+
 ## 1.24.0
 
 - **Both sides of internet calls too** (WhatsApp, Messenger, Telegram, Meet and the others the app already noticed), under the same switch «Grabar los dos lados», with nothing to choose. From Android 14. The microphone records as before, and what the calling app plays is copied and mixed in, once also on the loudspeaker. The call itself is not touched. When there is no copy (Android 12 and 13, an app that keeps its sound from being captured, the process missing), the recording is the microphone's, without losing any of it.

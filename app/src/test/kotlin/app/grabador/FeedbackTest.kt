@@ -3,10 +3,6 @@ package app.grabador
 import android.content.Context
 import android.net.Uri
 import androidx.test.core.app.ApplicationProvider
-import app.grabador.ui.TxState
-import app.grabador.ui.reasonRes
-import app.grabador.ui.txState
-import app.grabador.ui.txWait
 import app.grabador.ui.upWhy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -34,13 +30,9 @@ class FeedbackTest {
         assertEquals("rejected", reasonOf(TxFail.BUSY, "Gemini: nothing said in 120 s"))
         assertEquals("ruled_out", reasonOf(TxFail.BUSY, "Gemini gemini-4-hydrogen was ruled out for this recording"))
         assertEquals("quota", reasonOf(TxFail.QUOTA, "anything")); assertEquals("key", reasonOf(TxFail.KEY, "no Gemini key"))
-        assertEquals(R.string.why_busy, reasonRes("busy")); assertEquals(R.string.why_error, reasonRes(null))
     }
 
-    @Test fun theStateOfABusyRecordingIsShownAsBusyAndModelIsNeverStored() {
-        assertEquals(TxState.Busy, txState(TxFail.BUSY, false))
-        assertEquals(TxState.Waiting, txState("redo", false)) // a by-hand redo only waits
-        assertEquals(TxState.Running, txState(TxFail.BUSY, true))
+    @Test fun aModelThatCannotFinishIsNeverStored() {
         // overModels turns a model that cannot finish into busy or quota: "model" never reaches the store
         assertEquals(TxFail.BUSY, runCatching { Tx.overModels(listOf("a", "b")) { throw TxFail(TxFail.MODEL, "Gemini $it out", bad = true) } }.exceptionOrNull().let { (it as TxFail).kind })
         assertEquals(TxFail.QUOTA, runCatching { Tx.overModels(listOf("a")) { throw TxFail(TxFail.MODEL, "Gemini $it out", 1000) } }.exceptionOrNull().let { (it as TxFail).kind })
@@ -73,25 +65,10 @@ class FeedbackTest {
         Tx.file(c, r.name).writeText("old")
         val states = TxStates(c)
         states[r.key] = "redo"
-        val ledger = Ledger(c.getSharedPreferences("l${System.nanoTime()}", Context.MODE_PRIVATE))
-        val fail = Tx.redoAll(c, listOf(r), states, ledger, { false }, { 0 }, kick = false) { throw TxFail(TxFail.BUSY, "Gemini m: HTTP 503") }
+        val fail = Tx.redoAll(c, listOf(r), states, { false }, kick = false) { throw TxFail(TxFail.BUSY, "Gemini m: HTTP 503") }
         assertEquals(TxFail.BUSY, fail!!.kind)
         assertEquals("redo", states[r.key]) // the next pass asks again by hand
         assertTrue(states[Tx.WHY + r.key]!!.startsWith("busy|"))
-        assertTrue(txWait(states[r.key], states[Tx.WHY + r.key], Tx.pieces(c, r.key)).redo)
-    }
-
-    @Test fun theWaitReadsBusyPassesAndRuledOutModelsFromThePiecesFolder() {
-        val dir = Tx.pieces(c, "0a0a0a0a0a05")
-        val store = FilePieces(dir)
-        val now = 1_766_000_000_000L
-        store["busy_gemini-4-hydrogen"] = "3"; store["busy_gemini-3.8-flash"] = "0"
-        store["gone_gemini-3.6-flash"] = (now - 3_600_000).toString(); store["gone_gemini-3.8-flash"] = "0"
-        store["gemini-4-hydrogen_0_120"] = "text of a piece"
-        val w = txWait("busy", "busy|${now - 60_000}", dir, now)
-        assertEquals(mapOf("gemini-4-hydrogen" to 3), w.busy)
-        assertEquals(mapOf("gemini-3.6-flash" to now - 3_600_000 + GONE_MS), w.gone)
-        assertEquals("busy", w.why); assertEquals(now - 60_000, w.at); assertFalse(w.redo)
     }
 
     @Test fun piecesAreCountedAsTheCutterCutsThem() {
@@ -99,20 +76,6 @@ class FeedbackTest {
         assertEquals(4, expectedPieces(3_600_000 + 1_800_000 + 31_000)) // 1 h 30 min 31 s: three of 30 min and a tail of 31 s
         assertEquals(2, expectedPieces(3_600_000 + 20_000)) // a 20 s tail joins the piece before
         assertEquals(3, expectedPieces(3_600_000 + 40_000))
-    }
-
-    @Test fun modelPausesSayWhenEachModelIsBack() {
-        val l = Ledger(c.getSharedPreferences("p${System.nanoTime()}", Context.MODE_PRIVATE))
-        val keys = listOf("AIzaFAKEKEYFORTESTS0000000000001", "AIzaFAKEKEYFORTESTS0000000000002")
-        val now = 1_000_000L
-        l.cool(GKey(keys[0]), GEMINI_MODELS[0], now + 60_000); l.cool(GKey(keys[1]), GEMINI_MODELS[0], now + 120_000)
-        l.cool(GKey(keys[0]), GEMINI_MODELS[1], now + 60_000) // the second key is free on this model
-        val p = modelPauses(l, keys, now)
-        assertEquals(now + 60_000, p[0].second); assertNull(p[1].second); assertNull(p[2].second)
-        assertNull(geminiBackAt(p)) // some model is free
-        GEMINI_MODELS.drop(1).forEach { m -> keys.forEach { k -> l.cool(GKey(k), m, now + 300_000) } }
-        assertEquals(now + 60_000, geminiBackAt(modelPauses(l, keys, now)))
-        assertNull(geminiBackAt(modelPauses(l, emptyList(), now)))
     }
 
     @Test fun uploadErrorsInPlainWordsNeverBlameOneCause() {

@@ -21,14 +21,15 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
-import app.grabador.ui.AppTheme
-import app.grabador.ui.HomeActions
-import app.grabador.ui.HomeScreen
-import app.grabador.ui.HomeState
-import app.grabador.ui.Item
-import app.grabador.ui.Server
-import app.grabador.ui.ServerKind
-import app.grabador.ui.Up
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.onAllNodesWithTag
+import app.grabador.ui.*
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -37,6 +38,7 @@ import org.robolectric.annotation.Config
 
 /** The main screen's search field: what typing does to the screen around it. */
 @RunWith(RobolectricTestRunner::class)
+@org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
 @Config(sdk = [35], qualifiers = "w360dp-h900dp-port-xxhdpi")
 class HomeTest {
     @get:Rule val rule = createComposeRule()
@@ -44,18 +46,14 @@ class HomeTest {
     private var n = 0
     private fun row() = Item(android.net.Uri.parse("content://media/external/audio/media/${++n}"), java.time.LocalDateTime.now(), "manual", null, 192_000, Up.Done, name = "r$n")
 
-    /** The field sits in a list whose items before it come and go (the status line is hidden while searching): it must stay the same field, or the keyboard closes on the first key. */
+    @Composable
+    private fun Home(items: List<Item>, query: String = "", found: List<Found>? = null, issue: Issue? = null, search: (String) -> Unit = {}, listen: (Item, Moment) -> Unit = { _, _ -> }, open: (Item) -> Unit = {}) =
+        AppTheme(false) { HomeScreen(items, query, found, issue, Sample.today, "", {}, search, {}, {}, open, listen) }
+
+    /** The title, the notice and the list change while typing: the field must stay the same one, or the keyboard closes on the first key. */
     @Test fun theSearchFieldKeepsItsFocusWhileTheListSwitchesToResults() {
-        val all = listOf(row(), row())
         var query by mutableStateOf("")
-        rule.setContent {
-            AppTheme(false) {
-                HomeScreen(
-                    HomeState(null, server = Server(ServerKind.Ok), items = all, query = query, results = if (query.isBlank()) null else all.take(1)),
-                    HomeActions(search = { query = it }),
-                )
-            }
-        }
+        rule.setContent { Home(Sample.items, query, if (query.isBlank()) null else emptyList(), search = { query = it }) }
         val field = rule.onNode(hasSetTextAction())
         field.performClick()
         for (key in "hol") {
@@ -63,17 +61,97 @@ class HomeTest {
             rule.waitForIdle()
             field.assertIsFocused()
         }
-        rule.runOnIdle { assert(query == "hol") { "typed text lost: '$query'" } }
-        rule.onNodeWithText("hol").assertIsFocused()
+        rule.runOnIdle { assertEquals("hol", query) }
     }
 
-    /** A call from a number the phone has a name for shows the name in the row (the number moves to the line under it); without a name, the number as before. */
-    @Test fun aRowShowsTheContactNameAndKeepsTheNumberUnderIt() {
-        val named = row().copy(kind = "entrante", number = "+34612345678", who = "Ana Gómez"); val plain = row().copy(kind = "entrante", number = "+34915123456")
-        rule.setContent { AppTheme(false) { HomeScreen(HomeState(null, server = Server(ServerKind.Ok), items = listOf(named, plain)), HomeActions()) } }
+    /** A call from a number the phone has a name for shows the name; without one, the number. */
+    @Test fun aRowShowsTheContactNameOrElseTheNumber() {
+        rule.setContent { Home(listOf(row().copy(kind = "entrante", number = "+34612345678", who = "Ana Gómez"), row().copy(kind = "entrante", number = "+34915123456"))) }
         rule.onAllNodes(hasText("Ana Gómez")).assertCountEquals(1)
-        rule.onAllNodes(hasText("+34 612 345 678", substring = true)).assertCountEquals(1) // under the name
-        rule.onAllNodes(hasText("+34 915 123 456")).assertCountEquals(1) // the row without a name: the number is the title
+        rule.onAllNodes(hasText("+34 915 123 456")).assertCountEquals(1)
+    }
+
+    /** A number with no contact goes by who its newest call says it is, in all its rows; a saved contact always wins, and nobody else is touched. */
+    @Test fun aNumberWithoutAContactTakesItsNameFromItsNewestCall() {
+        val day = java.time.LocalDateTime.of(2026, 12, 1, 10, 0)
+        fun call(name: String, daysAgo: Long, number: String?, who: String? = null, kind: String = "entrante") = Item(android.net.Uri.parse("content://x/$name"), day.minusDays(daysAgo), kind, number, 0, Up.Done, name, who = who)
+        val said = mapOf("old" to "Banco Viejo", "new" to "Banco Ejemplo (tarjetas)", "saved" to "Otro", "app" to "Alguien")
+        val got = named(listOf(call("old", 5, "+34915000001"), call("new", 2, "915000001"), call("newest", 0, "+34915000001"), call("saved", 0, "+34915000002", "Ana Ejemplo"), call("app", 0, "WhatsApp", kind = "voip"), call("hidden", 0, null), call("other", 0, "+34915000003")), said::get).associateBy { it.name }
+        for (n in listOf("old", "new", "newest")) assertEquals(n, "Banco Ejemplo (tarjetas)", got[n]!!.caller)
+        for (n in listOf("saved", "app", "hidden", "other")) assertEquals(n, null, got[n]!!.caller)
+        assertEquals("Banco Ejemplo", Caller("Banco Ejemplo", "").label)
+        rule.setContent { Home(listOf(got["new"]!!, got["saved"]!!)) }
+        fun spoken(name: String) = rule.onNode(hasText(name)).fetchSemanticsNode().config[SemanticsProperties.ContentDescription].single()
+        assertEquals("Te llamó, sin guardar", spoken("Banco Ejemplo (tarjetas)")); assertEquals("Te llamó", spoken("Ana Ejemplo"))
+    }
+
+    @Test fun savingAContactOpensThePhonesOwnScreenFilledIn() {
+        val i = newContact("Banco Ejemplo (tarjetas)", "+34915000001")
+        assertEquals(android.content.Intent.ACTION_INSERT, i.action); assertEquals(android.provider.ContactsContract.Contacts.CONTENT_URI, i.data)
+        assertEquals("Banco Ejemplo (tarjetas)", i.getStringExtra(android.provider.ContactsContract.Intents.Insert.NAME)); assertEquals("+34915000001", i.getStringExtra(android.provider.ContactsContract.Intents.Insert.PHONE))
+    }
+
+    /** One sentence, in the order it is read, and one action; a recording that was never made only informs. */
+    @Test fun talkBackHearsARowAsOneSentenceWithOneAction() {
+        var opened: String? = null
+        rule.setContent { Home(listOf(Sample.workshop, Sample.odd[1])) { opened = it.name } }
+        val rows = rule.onAllNodesWithTag("row")
+        rows.assertCountEquals(2)
+        val c = rows[0].fetchSemanticsNode().config
+        assertEquals("Te llamó", c[SemanticsProperties.ContentDescription].single())
+        assertEquals(listOf("Taller Ejemplo", "14:32", "Jueves 10:00 · Recoger el coche"), c[SemanticsProperties.Text].map { it.text })
+        assertEquals("Abrir", c[SemanticsActions.OnClick].label); assertEquals(false, c.contains(SemanticsActions.OnLongClick))
+        rows[0].performClick(); assertEquals(Sample.workshop.name, opened)
+        assertEquals(false, rows[1].fetchSemanticsNode().config.contains(SemanticsActions.OnClick))
+    }
+
+    /** What the background does to a row is only its words: every row keeps the height it had, so nothing under it moves. */
+    @Test fun noStateOfARecordingChangesTheHeightOfItsRow() {
+        val states = listOf(Sample.writing, Sample.writing.copy(tx = TxState.Running), Sample.writing.copy(tx = TxState.Key), Sample.note, Sample.note.copy(words = null), Sample.note.copy(silent = SILENT_ALL), Sample.note.copy(points = Sample.points), Sample.note.copy(up = Up.Failed("x")), Sample.note.copy(up = Up.Conflict, redo = true))
+        var one by mutableStateOf(states[0])
+        var issue by mutableStateOf<Issue?>(null)
+        rule.setContent { Home(listOf(one, Sample.workshop), issue = issue) }
+        val before = rule.onAllNodesWithTag("row").fetchSemanticsNodes().map { it.boundsInRoot }
+        for (s in states) { one = s; rule.waitForIdle(); assertEquals("$s", before, rule.onAllNodesWithTag("row").fetchSemanticsNodes().map { it.boundsInRoot }) }
+        for (i in Issue.entries) { issue = i; rule.waitForIdle(); assertEquals("$i", before, rule.onAllNodesWithTag("row").fetchSemanticsNodes().map { it.boundsInRoot }) } // nor does a notice
+    }
+
+    /** A list keeps its place by its rows, so the first call of a day would land out of sight, over the top. Further down, nothing moves. */
+    @Test fun aNewRecordingShowsAtTheTopAndMovesNothingFurtherDown() {
+        var items by mutableStateOf(Sample.items.drop(3) + (1..20).map { Sample.rec(Sample.today.minusDays(9L + it), 9, 0, "manual", null, 5, words = "Nota $it") })
+        rule.setContent { Home(items) }
+        items = listOf(Sample.workshop) + items; rule.waitForIdle()
+        rule.onNodeWithText("Hoy").assertIsDisplayed(); rule.onNodeWithText("Taller Ejemplo").assertIsDisplayed()
+        rule.onNode(hasScrollToIndexAction()).performScrollToIndex(20)
+        fun rows() = rule.onAllNodesWithTag("row").fetchSemanticsNodes().map { it.boundsInRoot.top to it.config[SemanticsProperties.Text][1].text }
+        val before = rows()
+        items = listOf(Sample.insurer) + items; rule.waitForIdle()
+        assertEquals(before, rows())
+    }
+
+    @Test fun everyNoticeIsOneSentenceWithTheOneButtonThatFixesIt() {
+        var issue by mutableStateOf(Issue.Calls); val fixed = mutableListOf<Issue>()
+        rule.setContent { AppTheme(false) { HomeScreen(Sample.items, "", null, issue, Sample.today, "", {}, {}, {}, { fixed += it }, {}, { _, _ -> }) } }
+        for ((i, button) in listOf(Issue.Calls to "Activar", Issue.LowSpace to "Liberar", Issue.NoKeys to "Añadir", Issue.KeyRefused to "Cambiar", Issue.Password to "Corregir", Issue.ServerSilent to "Revisar", Issue.Languages to "Elegir")) {
+            issue = i; rule.waitForIdle()
+            rule.onNode(hasText(button) and hasClickAction()).performClick()
+        }
+        assertEquals(Issue.entries, fixed)
+    }
+
+    @Test fun aSearchCountsTheMomentsAndEachOnePlaysItsOwn() {
+        val moments = moments(turns(Sample.TEXT), "jueves"); val heard = mutableListOf<Long?>()
+        rule.setContent { Home(Sample.items, "jueves", listOf(Found(Sample.workshop, moments)), listen = { _, m -> heard += m.ms }) }
+        rule.onNodeWithText("4 resultados").assertExists(); rule.onNodeWithText("Taller Ejemplo, hoy 14:32").assertExists()
+        rule.onNode(hasText("Entonces quedamos el jueves a las diez.") and hasClickAction()).performClick()
+        assertEquals(listOf<Long?>(52_000), heard)
+    }
+
+    @Test fun aRecordingFullOfHitsShowsTheFirstOnesAndCountsThemAll() {
+        rule.setContent { Home(Sample.items, "vale", listOf(Found(Sample.workshop, (0 until 50).map { Moment(it * 1000L, null, "Vale $it") }))) }
+        rule.onNodeWithText("50 resultados").assertExists()
+        rule.onNode(hasScrollToIndexAction()).performScrollToIndex(21)
+        rule.onNodeWithText("Vale 19").assertExists(); rule.onNodeWithText("y 30 más").assertIsDisplayed()
     }
 
     /** The same phone in any format has one key; its newest call's name wins; blank names and short junk are ignored. */

@@ -144,20 +144,29 @@ object Library {
                 while (it.moveToNext()) if (idOf(it.getString(1).removeSuffix(".m4a")) !in busy) cr.delete(ContentUris.withAppendedId(AUDIO, it.getLong(0)), null, null)
             }
         }.onFailure { diag("pending rows not reconciled", it) }
-        val recs = Recs(c)
         val marks = Marks(c)
-        pendingDir(c).listFiles { f -> f.extension == "aac" }?.forEach { f ->
+        for ((f, name) in unsaved(c)) {
+            val id = idOf(name)
+            diag("recovery of ${id ?: "old"}: raw file of ${f.length()} bytes")
+            val saved = save(c, f, name, id)
+            if (saved == Saved.Ok) marks.add(Marks.RECOVERED, id ?: name.take(19))
+            if (saved != Saved.Failed) GrabadorService.bump() // its row in the list changes
+        }
+    }
+
+    /** The raw files nothing in this process owns, each with the name its recording will have. */
+    fun unsaved(c: Context): List<Pair<File, String>> {
+        val recs = Recs(c)
+        return pendingDir(c).listFiles { f -> f.extension == "aac" }.orEmpty().mapNotNull { f ->
             val id = idOf("_" + f.nameWithoutExtension)
-            if (id != null && id in busy) return@forEach
+            if (id != null && id in busy) return@mapNotNull null
             val meta = id?.let { recs[it] }
             // 0.6+: <id>.aac named from what was known when it stopped; before: the raw file carried the display name
-            val name = when {
+            f to when {
                 id == null -> f.nameWithoutExtension
                 meta != null -> fileName(meta.start, meta.kind, meta.number, id)
                 else -> fileName(f.lastModified(), "manual", null, id)
             }
-            diag("recovery of ${id ?: "old"}: raw file of ${f.length()} bytes")
-            if (save(c, f, name, id) == Saved.Ok) marks.add(Marks.RECOVERED, id ?: name.take(19))
         }
     }
 
@@ -183,8 +192,8 @@ object Library {
      * Deletes a finished recording from the phone: the MediaStore row first (the app inserted it; when Android refuses, nothing
      * else is touched), then everything kept about it. Never touches the server's copy. False = still there.
      */
-    fun delete(c: Context, uri: Uri, name: String): Boolean {
-        if (!deletable(c, name)) return false
+    fun delete(c: Context, uri: Uri, name: String, noCopy: Boolean = false): Boolean {
+        if (!deletable(c, name, noCopy)) return false
         val gone = runCatching { c.contentResolver.delete(uri, null, null) > 0 }.onFailure { diag("delete refused", it) }.getOrDefault(false)
         diag("delete ${tag(idOf(name) ?: name)} gone=$gone")
         if (gone) forget(c, name)
@@ -193,11 +202,13 @@ object Library {
 
     /**
      * Deletable right now: nothing is writing, saving or transcribing it, and the receiver confirmed what the phone holds at this moment, the audio and the exact bytes of the text if
-     * there is one. Asked again at the moment of deleting (and before the system consent), not trusted from the dialog that was opened earlier.
+     * there is one. Asked again at the moment of deleting (and before the system consent), not trusted from the dialog that was opened earlier. [noCopy]: the person was told that the server
+     * does not have it and deletes it all the same.
      */
-    fun deletable(c: Context, name: String): Boolean {
+    fun deletable(c: Context, name: String, noCopy: Boolean = false): Boolean {
         val key = idOf(name) ?: name
         if (key in busy || Tx.running == key) return false
+        if (noCopy) return true
         val up = Uploads(c)
         val url = Prefs(c).backup?.url ?: return true
         val text = Tx.file(c, name)
@@ -211,19 +222,19 @@ object Library {
      */
     fun deleteRequest(c: Context, uri: Uri) = MediaStore.createDeleteRequest(c.contentResolver, listOf(uri)).intentSender
 
-    /** Text, search row, backup receipts, marks, transcription state and resume position of [name]; the audio is not touched. */
+    /** Text, search row, what was agreed, backup receipts, marks, transcription state and resume position of [name]; the audio is not touched. */
     fun forget(c: Context, name: String) {
         val key = idOf(name) ?: name
-        Tx.file(c, name).delete() // before Search.get: a rebuild must not bring the row back
+        Tx.file(c, name).delete() // before the search and the points: neither may be made from it again
         File(Tx.dir(c), "old").listFiles { f -> f.name.startsWith("$name.") }?.forEach { it.delete() } // earlier versions of the text
         Tx.pieces(c, key).deleteRecursively()
         Search.get(c).remove(name)
+        Agreed.forget(c, name)
         Uploads(c).forget(key)
         Facts(c).forget(key)
         TxInfos(c).forget(key)
         Marks(c).forget(idOf(name) ?: name.take(19))
         TxStates(c)[key] = null
-        TxStates(c)[Tx.BAD + key] = null
         c.getSharedPreferences(POSITIONS, 0).edit().remove(name).apply() // where the player left it
     }
 

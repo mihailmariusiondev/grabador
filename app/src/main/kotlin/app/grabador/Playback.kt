@@ -6,12 +6,11 @@ import android.net.Uri
 import androidx.compose.runtime.*
 import androidx.lifecycle.AndroidViewModel
 import app.grabador.ui.PlayerUi
-import app.grabador.ui.skipTo
 
-/** A recording stopped this close to its start or end is played from the start next time; in between, play resumes where it was left. */
 /** The prefs file holding where each recording was left, by recording name; [Library.forget] clears an entry when its recording goes. */
 internal const val POSITIONS = "positions"
 
+/** A recording stopped this close to its start or end is played from the start next time; in between, play resumes where it was left. */
 internal const val RESUME_MARGIN_MS = 5_000L
 
 /** Where to start [name] again: the position it was left at, unless that was within [RESUME_MARGIN_MS] of either end. */
@@ -34,22 +33,19 @@ class Playback(app: Application) : AndroidViewModel(app) {
         private set
     var version by mutableIntStateOf(0)
         private set
-    /** 1x, 1.5x or 2x, kept for every recording. */
-    var speed by mutableFloatStateOf(1f)
-        private set
 
     /** Where the player is; a player in the Error state throws, and the screen polls this on the main thread. */
     fun ui(): PlayerUi {
-        val p = mp ?: return PlayerUi(speed = speed)
-        if (!ready) return PlayerUi(wantPlay, wantAt, speed = speed)
-        return runCatching { PlayerUi(p.isPlaying, p.currentPosition.toLong(), p.duration.toLong(), speed) }.getOrDefault(PlayerUi(speed = speed))
+        val p = mp ?: return PlayerUi()
+        if (!ready) return PlayerUi(wantPlay, wantAt)
+        return runCatching { PlayerUi(p.isPlaying, p.currentPosition.toLong(), p.duration.toLong()) }.getOrDefault(PlayerUi())
     }
 
     /** Play or pause the loaded recording. */
     fun toggle() {
         val p = mp ?: return
         if (!ready) wantPlay = !wantPlay
-        else if (p.isPlaying) { p.pause(); remember() } else play(p)
+        else if (p.isPlaying) { p.pause(); remember() } else p.start()
         version++
     }
 
@@ -60,7 +56,7 @@ class Playback(app: Application) : AndroidViewModel(app) {
     fun jump(name: String, uri: Uri, ms: Long) {
         if (!load(name, uri, ms)) return
         seek(ms)
-        if (!ready) wantPlay = true else mp?.let { if (!it.isPlaying) play(it) }
+        if (!ready) wantPlay = true else mp?.let { if (!it.isPlaying) it.start() }
         version++
     }
 
@@ -68,26 +64,19 @@ class Playback(app: Application) : AndroidViewModel(app) {
 
     fun skip(deltaMs: Long) {
         val p = mp ?: return
-        if (ready) p.seekTo(skipTo(p.currentPosition.toLong(), deltaMs, p.duration.toLong()).toInt()) else wantAt = maxOf(0, wantAt + deltaMs)
+        if (ready) p.seekTo((p.currentPosition + deltaMs).coerceIn(0, maxOf(0, p.duration.toLong())).toInt()) else wantAt = maxOf(0, wantAt + deltaMs)
         version++
     }
 
     fun pause() { mp?.takeIf { ready && it.isPlaying }?.let { it.pause(); remember() }; wantPlay = false; version++ }
-
-    fun cycleSpeed() {
-        speed = when (speed) { 1f -> 1.5f; 1.5f -> 2f; else -> 1f }
-        mp?.takeIf { ready && it.isPlaying }?.let(::setSpeed) // never on a paused player: setting the rate may start it
-        version++
-    }
 
     /** Closes the player; [save] = keep where it was for next time (not when the recording is about to be deleted). */
     fun release(save: Boolean = true) { if (save) remember(); mp?.release(); mp = null; ready = false; wantPlay = false; current = null; version++ }
 
     override fun onCleared() = release()
 
-    private fun play(p: MediaPlayer) { setSpeed(p); p.start() }
-
-    private fun setSpeed(p: MediaPlayer) { runCatching { p.playbackParams = p.playbackParams.setSpeed(speed) } }
+    /** Where [name] would start if it were played now. */
+    fun left(name: String) = positions.getLong(name, 0)
 
     /** Saves where the loaded recording is, or forgets it near either end. */
     private fun remember() {
@@ -108,7 +97,7 @@ class Playback(app: Application) : AndroidViewModel(app) {
             p.setOnPreparedListener {
                 ready = true
                 if (wantAt > 0) it.seekTo(wantAt.toInt())
-                if (wantPlay) play(it)
+                if (wantPlay) it.start()
                 version++
             }
             p.setOnCompletionListener { positions.edit().remove(name).apply(); version++ }

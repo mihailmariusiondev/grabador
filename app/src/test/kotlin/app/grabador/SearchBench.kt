@@ -22,10 +22,9 @@ class SearchBench {
     )
 
     @Test fun thousandTextsUnder50ms() {
-        val dir = Files.createTempDirectory("bench").toFile()
         val rnd = Random(7)
         val targets = mutableMapOf<String, String>()
-        Index(File(dir, "b.db").path).use { idx ->
+        Index().let { idx ->
             for (i in 0 until 1000) {
                 val name = "2026-%02d-%02d_10-00-00_+346%08d_entrante_%012x".format(1 + i % 12, 1 + i % 28, i, 0xa00000000000L + i)
                 val body = StringBuilder((1..450).joinToString(" ") { words[rnd.nextInt(words.size)] }) // ~3 min of speech
@@ -48,5 +47,27 @@ class SearchBench {
             println(lines.joinToString("\n"))
             assertTrue("p95 $p95 ms", p95 <= 50.0)
         }
+    }
+
+    /** 2,000 texts of 5,000 characters read from their files, as on a phone with years of calls: what the search keeps in memory, the first search and the next ones. */
+    @Test fun twoThousandTextsStayInAFewMegabytes() {
+        val dir = Files.createTempDirectory("bench").toFile()
+        val rnd = Random(3)
+        try {
+            for (i in 0 until 2000) File(dir, "2026-%02d-%02d_10-00-00_+346%08d_entrante_%012x.txt".format(1 + i % 12, 1 + i % 28, i, 0xa00000000000L + i))
+                .writeText(generateSequence { words[rnd.nextInt(words.size)] }.chunked(14).withIndex().map { (n, w) -> "[%02d:%02d] Ana: %s".format(n / 12, n % 12 * 5, w.joinToString(" ")) }.take(62).joinToString("\n"))
+            fun used() = Runtime.getRuntime().let { r -> repeat(3) { System.gc() }; r.totalMemory() - r.freeMemory() }
+            val before = used()
+            val idx = Index(dir)
+            fun ms(q: String) = System.nanoTime().let { t -> idx.search(q); (System.nanoTime() - t) / 1e6 }
+            val first = ms("factura agua")
+            val mb = (used() - before) / 1e6
+            repeat(20) { ms("martes tampoco") }
+            val all = (1..200).map { ms("${words[rnd.nextInt(words.size)]} ${words[rnd.nextInt(words.size)]}") }.sorted()
+            val line = "texts=2000 bytes=${dir.listFiles()!!.sumOf { it.length() }} memory=%.1f MB first=%.0f ms p50=%.2f ms p95=%.2f ms".format(mb, first, all[100], all[190])
+            File("build/search-memory.txt").apply { parentFile?.mkdirs() }.writeText(line + "\n"); println(line)
+            assertEquals(50, idx.search("a").size)
+            assertTrue(line, mb < 40)
+        } finally { dir.deleteRecursively() }
     }
 }

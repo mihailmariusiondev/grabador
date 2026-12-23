@@ -429,13 +429,12 @@ class GeminiTest {
         assertEquals(setOf("gemini:$M"), w.used)
     }
 
-    @Test fun aRecordingWithNoSoundAsksNobodyAndIsKeptAsEmptyAndGeminiLike() {
+    @Test fun aRecordingWithNoSoundAsksNobodyAndIsKeptAsEmpty() {
         val api = fake { reply("[00:00] Las matemáticas son muy difíciles.") }
         val w = whisper(api, gem(api, ledger()))
         assertEquals("", w.transcribeRecording(frames(0, 5), rate, 1, 2, silent = true))
         assertTrue(seen.isEmpty()) // nobody is asked
         assertEquals(setOf("silence:"), w.used)
-        assertTrue(TxInfo(w.used.toList(), null, 0).byGemini()) // never queued for a re-transcription
         assertEquals("[00:00] Las matemáticas son muy difíciles.", recording(w, 0, 5)) // the same audio, not marked silent: asked as before
         assertEquals(1, seen.size)
     }
@@ -724,10 +723,11 @@ class GeminiTest {
         val name = "2026-12-02_10-00-00_manual_0a1b2c3d4e5f"
         Tx.file(c, name).writeText("old")
         org.robolectric.shadows.ShadowLog.clear()
-        assertNull(Tx.redoAll(c, listOf(rec), TxStates(c), ledger(), { false }, { 0 }, kick = false) { "new text" to TxInfo(listOf("gemini:$M"), null, 0) })
+        TxStates(c)[rec.key] = "redo"
+        assertNull(Tx.redoAll(c, listOf(rec), TxStates(c), { false }, kick = false) { "new text" to TxInfo(listOf("gemini:$M"), null, 0) })
         val line = org.robolectric.shadows.ShadowLog.getLogsForTag("Grabador").map { it.msg }.single { it.startsWith("txrun ") }
         val j = JSONObject(line.removePrefix("txrun "))
-        assertEquals("redo", j.getString("kind")); assertEquals("auto", j.getString("trigger")); assertEquals("ok", j.getString("outcome")); assertEquals(8, j.getInt("chars"))
+        assertEquals("redo", j.getString("kind")); assertEquals("manual", j.getString("trigger")); assertEquals("ok", j.getString("outcome")); assertEquals(8, j.getInt("chars"))
         assertFalse("new text" in line)
     }
 }
