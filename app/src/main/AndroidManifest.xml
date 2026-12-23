@@ -33,10 +33,12 @@
         android:enableOnBackInvokedCallback="true"
         android:theme="@style/Theme.Grabador">
 
+        <!-- not in the recent apps: swiping its card away kills the process, and the call service with it, on some phones -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleTop"
+            android:excludeFromRecents="true"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.23.1
+
+- Grabador no longer appears among the recent apps: some phones end the whole app, call service included, when its card is swiped away.
+
 ## 1.23.0
 
 - **Grabar los dos lados de la llamada**: phone calls with both people in them, with headphones, on the earpiece or on speaker, without root, a computer or a second app. Optional and off by default: without it nothing changes. It is set up once in the guide or in Ajustes, one step at a time, and from then on there is nothing to touch: every phone call uses it, and after a reboot it comes back by itself on a Wi-Fi where wireless debugging is always allowed. How it works and what it switches on: README, «Both sides of a phone call».
