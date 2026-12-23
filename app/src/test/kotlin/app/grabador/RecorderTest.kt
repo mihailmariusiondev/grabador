@@ -191,4 +191,33 @@ class RecorderTest {
         }
         assertEquals(listOf(10_000, 257), runs.map { it.first }); assertTrue(r.cut); assertFalse(r.interrupted)
     }
+
+    /** The live bar says both sides once they have been heard, not when the call's audio opens. */
+    @Test fun aCallSourceStillSilentIsNotBothSides() {
+        val p = Process(Int.MAX_VALUE, 0)
+        var seen = false
+        val (r, _) = record(p) { if (it.onCall && it.route.callMs in 200..1_500) { seen = true; assertFalse(it.twoSided) }; it.route.callMs > 1_500 }
+        assertTrue(seen); assertFalse(r.otherHeard)
+        record(Process(Int.MAX_VALUE, 10_000)) { it.twoSided }
+    }
+
+    /** At the emergency rate the copy could not be mixed: it is not asked for, and the recording is not said to have it. */
+    @Test fun atTheOtherRateTheCopyIsNotUsed() {
+        Recorder.newMic = { hz, n -> if (hz == CallWire.RATE) throw UnsupportedOperationException("16 kHz") else mic(hz, n) }
+        val p = Process(Int.MAX_VALUE, 10_000)
+        val (r, runs) = record(p, inCall = false, net = true) { it.route.micMs > 2_000 }
+        assertEquals(listOf(257), runs.map { it.first }); assertEquals(0, p.opened.get()); assertFalse(r.otherHeard); assertEquals(SOURCE_MIC, r.source)
+    }
+
+    /** A process that hangs when the phone rings: the microphone is on within the short check, not after the long one. */
+    @Test fun aHungProcessDelaysTheStartHalfASecond() {
+        ServerSocket(0, 16, InetAddress.getByName(LOOPBACK)).use { s ->
+            c.getSharedPreferences("both", 0).edit().putBoolean("on", true).putString("token", token).putInt("port", s.localPort).commit()
+            val t = System.nanoTime()
+            val r = Recorder(c, File(Library.pendingDir(c), newId() + ".aac"), c.getSystemService(AudioManager::class.java), null, true, Both)
+            val took = (System.nanoTime() - t) / 1_000_000
+            r.stop(); r.join(); assertTrue("$took ms", took < 1_000)
+            c.getSharedPreferences("both", 0).edit().clear().commit()
+        }
+    }
 }

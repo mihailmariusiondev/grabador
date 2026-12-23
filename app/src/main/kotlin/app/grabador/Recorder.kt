@@ -60,11 +60,14 @@ class Recorder internal constructor(
     private val far = both?.let { b -> FarSide { b.far() } }
     /** An internet call is on (Android's audio mode says so). */
     @Volatile var netCall = false
-        set(v) { field = v; far?.want(v) }
+        set(v) { field = v; far?.want(v && rate == RATE) } // at another rate the two could not be mixed
     /** The call is on the loudspeaker. */
     @Volatile var speaker = false
-    /** Both sides are being recorded right now: of an internet call only once its app was heard, some keep their sound to themselves. */
-    val twoSided get() = call != null || far?.run { linked && heard } == true
+    /** Both sides are being recorded right now: only once the other side was heard, a phone or an app may give silence. */
+    val twoSided get() = (call != null && route.heard) || far?.run { linked && heard } == true
+    /** The call's own audio is open instead of the microphone, heard or not. */
+    val onCall get() = call != null
+    val usesProcess get() = call != null || far?.linked == true
     /** The call's own sound, or the other side of an internet call, was heard at least once. */
     val otherHeard get() = route.heard || far?.heard == true
     val source get() = sourceOf(route, far?.heard == true, far?.ms ?: 0)
@@ -108,7 +111,7 @@ class Recorder internal constructor(
         out = FileOutputStream(file)
         var c: MediaCodec? = null
         try {
-            call = if (inCall) both?.open() else null
+            call = if (inCall && both?.alive() == true) both.open() else null // asked first, shortly: the microphone waits for this
             if (call == null) {
                 mic = openMic(RATE)
                 if (mic == null && inCall && both?.alive() == true) mic = patiently() // the process may be giving back a capture it was slow to open

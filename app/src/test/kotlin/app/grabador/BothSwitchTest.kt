@@ -101,6 +101,30 @@ class BothSwitchTest {
         assertTrue(Both.alive())
     }
 
+    /** A phone that refuses the call's audio every time (the server here does) is no more «both sides» than a silent one; a call that has it says so. */
+    @Test fun aRefusedCallIsNotSaidToHaveBothSides() {
+        sp.edit().putBoolean("on", true).putBoolean("paired", true).putBoolean("granted", true).putString("token", token).putInt("port", process {}).commit()
+        assertTrue(Both.alive()); assertFalse(Both.facts().proven)
+        Both.judged(Route().apply { call(20, 900) }); assertTrue(Both.facts().proven)
+        val mic = Route().apply { repeat(100) { mic(128, 300) } }
+        repeat(DEAF_CALLS) { i ->
+            assertEquals(BothState.Ready, bothState(Both.facts()))
+            assertNull(Both.open()); Both.judged(mic); assertFalse("after refusal $i", Both.facts().proven)
+        }
+        assertEquals(BothState.Deaf, bothState(Both.facts()))
+        sp.edit().remove("deaf").commit(); Both.judged(mic); assertEquals(BothState.Ready, bothState(Both.facts())) // a recording that did not ask for it says nothing
+    }
+
+    /** Switched off with the process hanging: it cannot be told to end, so the screen says what does. */
+    @Test fun aProcessThatWillNotEndIsSaid() {
+        ServerSocket(0, 16, InetAddress.getByName(LOOPBACK)).use { hung ->
+            sp.edit().putBoolean("on", true).putString("token", token).putInt("port", hung.localPort).commit()
+            Both.off(); until(10) { Both.stuck }
+        }
+        Both.begin(); assertFalse(Both.stuck)
+        sp.edit().putInt("port", process {}).putString("token", token).commit(); Both.off(); Thread.sleep(500); assertFalse(Both.stuck)
+    }
+
     /** A wrong or unreachable code leaves the setup waiting for the next one, and the code is in no log line. */
     @Test fun aCodeThatFailsIsSaidAndNeverLogged() {
         sp.edit().putBoolean("on", true).commit()

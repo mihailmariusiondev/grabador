@@ -124,8 +124,104 @@ class SessionTest {
         assertEquals(Act.None, b.onCall(IDLE, true)) // a telephony state never ends a VoIP recording
         assertEquals(Act.None, b.onCall(OFFHOOK, true)) // and a cellular call opens no second recorder
         assertEquals(Act.Stop("id0", "voip_end"), b.onVoip(false, true))
-        assertEquals(Act.None, b.closed("id0"))
+        assertEquals(Act.Start("id1", "saliente", null, true), b.closed("id0")) // the cellular call goes on: now it has its own
         assertEquals(Act.None, b.onVoip(false, true)) // nothing to end
+    }
+
+    // One call after another or over another, in both orders of the two things Android tells (the telephony state and the audio mode): each gets its recording.
+
+    /** On WhatsApp, a phone call is answered: the recording changes to it at once, whichever news comes first. */
+    @Test fun aPhoneCallOverAnInternetCallIsRecorded() {
+        for (modeFirst in listOf(true, false)) for (waits in listOf(true, false)) {
+            val b = brain(); b.onCall(IDLE, true); b.onVoip(true, true); b.onNumber(RINGING, "+34611111111"); b.onCall(RINGING, true)
+            val stop = if (modeFirst) { assertEquals(Act.None, b.voipEnding(4_000, phone = true)); b.onCall(OFFHOOK, true) } else { assertEquals(Act.None, b.onCall(OFFHOOK, true)); b.voipEnding(4_000, phone = true) }
+            assertEquals(Act.Stop("id0", "phone_call"), stop)
+            assertEquals(Act.Start("id1", "entrante", "+34611111111", true), b.closed("id0"))
+            if (waits) assertEquals(Act.None, b.onVoip(false, true)) // four seconds later
+            // it ends and WhatsApp comes back
+            if (modeFirst) { assertEquals(Act.None, b.onVoip(true, true)); assertEquals(Act.Stop("id1", "call_end"), b.onCall(IDLE, true)) }
+            else { assertEquals(Act.Stop("id1", "call_end"), b.onCall(IDLE, true)); assertEquals(Act.None, b.onVoip(true, true)) }
+            assertEquals("voip", (b.closed("id1") as Act.Start).kind)
+        }
+    }
+
+    /** The mode goes through «ringtone» first, or the grace ends while the phone call is on: still recorded. */
+    @Test fun theGraceNeverSwallowsAPhoneCall() {
+        val b = brain(); b.onCall(IDLE, true); b.onVoip(true, true)
+        b.voipEnding(4_000); b.onCall(RINGING, true)
+        assertEquals(Act.Stop("id0", "phone_call"), b.onCall(OFFHOOK, true))
+        assertEquals(Act.Start("id1", "entrante", null, true), b.closed("id0"))
+        val c = brain(); c.onCall(IDLE, true); c.onVoip(true, true); c.onCall(OFFHOOK, true); c.voipEnding(4_000)
+        assertEquals(Act.Stop("id0", "voip_end"), c.onVoip(false, true)); assertEquals(Act.Start("id1", "saliente", null, true), c.closed("id0"))
+    }
+
+    @Test fun anInternetCallRightAfterAPhoneCallIsRecorded() {
+        val b = brain(); b.onCall(IDLE, true); b.onCall(OFFHOOK, true); b.onCall(IDLE, true)
+        assertEquals(Act.None, b.onVoip(true, true)) // still closing
+        assertEquals("voip", (b.closed("id0") as Act.Start).kind)
+        val c = brain(); c.onCall(IDLE, true); c.onCall(OFFHOOK, true); c.onVoip(true, true); c.onCall(IDLE, true) // the mode first: Android may be carrying the same phone call as an app's
+        assertEquals(Act.None, c.closed("id0")); assertTrue(c.voipWaits)
+        assertEquals("voip", (c.onVoip(true, true) as Act.Start).kind) // two seconds later it is still there
+        val meet = brain(); meet.onCall(IDLE, true); meet.onCall(OFFHOOK, true); meet.onVoip(true, true); meet.onCall(IDLE, true); meet.closed("id0")
+        assertEquals(Act.None, meet.voipEnding(4_000)); assertFalse(meet.voipWaits); assertEquals(Act.None, meet.onVoip(false, true)) // one call, one recording
+    }
+
+    /** An app's call that is a phone call to Android too: whichever comes first, one recording. */
+    @Test fun aCallThatIsBothIsRecordedOnce() {
+        val b = brain(); b.onCall(IDLE, true); b.onVoip(true, true); assertEquals(Act.None, b.onCall(OFFHOOK, true))
+        assertEquals(Act.None, b.voipEnding(4_000)); assertEquals(Act.None, b.onCall(IDLE, true))
+        assertEquals(Act.Stop("id0", "voip_end"), b.onVoip(false, true)); assertEquals(Act.None, b.closed("id0")); assertNull(b.id)
+    }
+
+    @Test fun twoPhoneCallsInARowAreTwoRecordings() {
+        val b = brain(); b.onCall(IDLE, true); b.onCall(OFFHOOK, true); b.onCall(IDLE, true); b.onCall(RINGING, true)
+        assertEquals(Act.None, b.onCall(OFFHOOK, true)); assertEquals(Act.Start("id1", "entrante", null, true), b.closed("id0"))
+        b.onCall(IDLE, true); assertEquals(Act.None, b.closed("id1"))
+        assertEquals(Act.Start("id2", "saliente", null, true), b.onCall(OFFHOOK, true))
+    }
+
+    /** Parar means this call: nothing starts again by itself while it lasts, and the next one is recorded. */
+    @Test fun aStopByHandIsNotUndone() {
+        val b = brain(); b.onCall(IDLE, true); b.onVoip(true, true)
+        b.userStop("id0"); assertEquals(Act.None, b.closed("id0")); assertFalse(b.voipWaits)
+        b.voipEnding(4_000); assertEquals(Act.None, b.onVoip(true, true)) // the mode flickers
+        b.voipEnding(8_000); b.onCall(RINGING, true); b.onVoip(false, true); b.onCall(IDLE, true); assertEquals(Act.None, b.onVoip(true, true)) // a phone call rang and was not taken
+        b.onCall(OFFHOOK, true).let { assertTrue(it is Act.Start) } // a phone call over it is another call
+        b.voipEnding(9_000, phone = true); b.onVoip(false, true); b.onCall(IDLE, true); b.onVoip(true, true); assertEquals(Act.None, b.closed("id1")) // and WhatsApp back after it is still the stopped one
+        b.voipEnding(12_000); b.onVoip(false, true); assertTrue(b.onVoip(true, true) is Act.Start) // over; a new one
+
+        val p = brain(); p.onCall(IDLE, true); p.onCall(OFFHOOK, true); p.userStop("id0"); assertEquals(Act.None, p.closed("id0"))
+        assertEquals(Act.None, p.onVoip(true, true)); assertFalse(p.voipWaits) // the same phone call, carried as an app's from its answer on
+        p.onCall(IDLE, true); assertFalse(p.voipWaits); assertEquals(Act.None, p.onVoip(true, true)); p.voipEnding(4_000); p.onVoip(false, true); assertTrue(p.onCall(OFFHOOK, true) is Act.Start)
+
+        val w = brain(); w.onCall(IDLE, true); w.onVoip(true, true); w.onCall(OFFHOOK, true); w.voipEnding(4_000, phone = true); w.closed("id0")
+        w.onVoip(false, true); w.userStop("id1"); w.closed("id1"); w.onCall(IDLE, true); assertTrue(w.onVoip(true, true) is Act.Start) // the phone call was stopped, not the WhatsApp waiting behind it
+        val m = brain(); m.onCall(IDLE, true); m.userStart(); m.onVoip(true, true); m.userStop("id0"); assertEquals(Act.None, m.closed("id0")); assertFalse(m.voipWaits) // by hand, over a call
+    }
+
+    /** A microphone that fails is not tried for ever by a call that goes on. */
+    @Test fun aFailureIsNotRepeated() {
+        val b = brain(); b.onCall(IDLE, true); b.onVoip(true, true); assertEquals(Act.None, b.startFailed("id0")); assertFalse(b.voipWaits)
+        val d = brain(); d.onCall(IDLE, true); d.onVoip(true, true); d.died("id0"); assertEquals(Act.None, d.closed("id0")); assertFalse(d.voipWaits)
+    }
+
+    /** Thousands of random orders of phone and internet calls with recordings that take their time to close: once all is quiet, the call that is on is being recorded. */
+    @Test fun noOrderOfCallsLeavesOneOut() {
+        for (seed in 1L..20_000L) {
+            val rng = kotlin.random.Random(seed); val b = brain(); b.onCall(IDLE, true)
+            var phone = 0; var app = false; var before = false; val trace = StringBuilder()
+            fun note(s: String, a: Act) { trace.append(" $s"); if (a is Act.Stop) trace.append("(${a.by})") else if (a is Act.Start) trace.append("->${a.kind}") }
+            repeat(3 + rng.nextInt(12)) {
+                when (rng.nextInt(5)) {
+                    0 -> { app = !app; if (app) note("app", b.onVoip(true, true)) else note("app-", b.voipEnding(1, phone == OFFHOOK)) }
+                    1 -> if (!app) note("grace", b.onVoip(false, true))
+                    2 -> { phone = if (phone == IDLE) listOf(RINGING, OFFHOOK).random(rng) else if (phone == RINGING) listOf(IDLE, OFFHOOK).random(rng) else IDLE; if (phone == OFFHOOK) before = app; note("phone$phone", b.onCall(phone, true)) }
+                    else -> if (b.stopping) note("closed", b.closed(b.id!!))
+                }
+            }
+            repeat(4) { if (!app) note("grace", b.onVoip(false, true)); if (b.stopping) note("closed", b.closed(b.id!!)); if (b.voipWaits && app) note("again", b.onVoip(true, true)) }
+            if (phone == OFFHOOK || app) assertTrue("seed $seed:$trace", b.id != null && !b.stopping) else assertNull("seed $seed:$trace", b.id)
+        }
     }
 
     @Test fun voipOffOrManualIsLeftAlone() {

@@ -219,9 +219,13 @@ class BothSidesTest {
         assertTrue(startNow(f, true, false)); assertFalse(startNow(f.copy(wifi = false), true, false)); assertFalse(startNow(f.copy(old = false), true, false)) // replaced by itself, with a Wi-Fi, with no code
     }
 
-    @Test fun theLineSaysWhichCallsHaveBothSides() {
-        fun line(old: Boolean, net: Boolean) = app.grabador.ui.bothLine(app.grabador.ui.BothView(BothState.Ready, old = old, net = net))
-        assertEquals(listOf(R.string.both_l_ready_net, R.string.both_l_ready, R.string.both_l_old), listOf(line(false, true), line(false, false), line(true, false)))
+    /** Nothing is promised before it has been seen, and of internet calls only «if the app allows it». */
+    @Test fun theLineSaysOnlyWhatHasBeenSeen() {
+        fun line(proven: Boolean, old: Boolean = false, net: Boolean = false, state: BothState = BothState.Ready) = app.grabador.ui.bothLine(app.grabador.ui.BothView(state, old = old, net = net, proven = proven))
+        assertEquals(listOf(R.string.both_l_unproven, R.string.both_n_yes), line(false, net = true))
+        assertEquals(listOf(R.string.both_l_ready, R.string.both_n_yes), line(true, net = true))
+        assertEquals(listOf(R.string.both_l_ready, R.string.both_n_no), line(true)); assertEquals(listOf(R.string.both_l_ready, R.string.both_n_old), line(true, old = true))
+        assertEquals(listOf(R.string.both_l_deaf, R.string.both_n_yes), line(true, net = true, state = BothState.Deaf))
     }
 
     @Test fun whatAnInternetCallWasRecordedFrom() {

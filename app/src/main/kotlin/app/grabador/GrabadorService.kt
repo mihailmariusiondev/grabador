@@ -49,6 +49,7 @@ class GrabadorService : AccessibilityService() {
         private const val LONG_PRESS_MS = 600L
         private const val QUIET_FALLBACK_MS = 8_000L
         private const val VOIP_END_GRACE_MS = 4_000L // a VoIP app may drop the audio mode for a moment inside one call
+        private const val VOIP_AGAIN_MS = 2_000L // a phone call's end and its audio mode's come one after the other
         private const val VOIP_APP_WINDOW_MS = 120_000L // a call notification this long before the recording (ringing) still names its app
         const val EXTRA_ID = "id"
         private val BLUETOOTH = setOf(AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_HEARING_AID)
@@ -86,12 +87,14 @@ class GrabadorService : AccessibilityService() {
         this.mode = mode
         handler.removeCallbacks(voipEnded)
         if (mode == AudioManager.MODE_IN_COMMUNICATION) { netCall = true; act(brain.onVoip(true, prefs.auto)) } else {
-            brain.voipEnding(SystemClock.elapsedRealtime() + VOIP_END_GRACE_MS) // the bubble and the notification count down to the stop
+            act(brain.voipEnding(SystemClock.elapsedRealtime() + VOIP_END_GRACE_MS, phone = mode == AudioManager.MODE_IN_CALL)) // the bubble and the notification count down to the stop
             handler.postDelayed(voipEnded, VOIP_END_GRACE_MS)
             syncBubble(); syncNotification()
         }
         syncSources()
     }
+    /** An internet call that began inside a phone call and outlived it by a moment is a call of its own. */
+    private val voipAgain = Runnable { if (mode == AudioManager.MODE_IN_COMMUNICATION && brain.voipWaits) act(brain.onVoip(true, prefs.auto)) }
     private val voipEnded = Runnable { netCall = false; act(brain.onVoip(false, prefs.auto)); syncSources() }
 
     /** A phone call that the modem carries. One that Android plays like an app's (some internet calls are phone calls to Android, Meet's for one) has nothing in the phone call source: it is an internet call here. */
@@ -106,6 +109,7 @@ class GrabadorService : AccessibilityService() {
             callState = state
             act(brain.onCall(state, prefs.auto))
             syncSources() // after the stop, which takes the last of the call's audio
+            if (state == TelephonyManager.CALL_STATE_IDLE && mode != AudioManager.MODE_IN_COMMUNICATION) { handler.removeCallbacks(voipEnded); handler.postDelayed(voipEnded, VOIP_END_GRACE_MS) } // an internet call that waited behind it and does not come back is over
         }
     }
 
@@ -122,7 +126,9 @@ class GrabadorService : AccessibilityService() {
     @Volatile var onEarpiece = false
         private set
     /** Both sides of the call are being recorded right now; null = no call, or the feature is off: nothing to say. */
-    val twoSided get() = recorder?.takeIf { (it.inCall || it.netCall) && Both.on }?.twoSided
+    val twoSided get() = recorder?.takeIf { (it.inCall || it.netCall) && Both.on && (it.twoSided || !it.onCall) }?.twoSided // nor while the call's own audio is open and still silent: then it is neither
+    /** The recording is reading the call audio process. */
+    val usesProcess get() = recorder?.usesProcess == true
     /** The phone refuses the microphone: nothing is being recorded, though it is being tried. */
     val interrupted get() = recorder?.interrupted == true
 
@@ -223,6 +229,8 @@ class GrabadorService : AccessibilityService() {
         }
         syncBubble()
         syncNotification()
+        handler.removeCallbacks(voipAgain)
+        if (brain.voipWaits) handler.postDelayed(voipAgain, VOIP_AGAIN_MS)
     }
 
     // --- recording ---
@@ -271,8 +279,8 @@ class GrabadorService : AccessibilityService() {
 
     private fun opened(a: Act.Start, fgs: String, r: Recorder) {
         if (cancelled == a.id) { r.stop(); Thread { r.join(); r.file.delete() }.start(); return abandon(a.id) }
-        diag("recording started id=${a.id} kind=${a.kind} fgs=$fgs source=${if (r.twoSided) SOURCE_CALL else SOURCE_MIC}")
-        facts.put(a.id, Fact(if (r.twoSided) SOURCE_CALL else SOURCE_MIC, fgs)) // what it really was is known at the end
+        diag("recording started id=${a.id} kind=${a.kind} fgs=$fgs source=${if (r.onCall) SOURCE_CALL else SOURCE_MIC}")
+        facts.put(a.id, Fact(SOURCE_MIC, fgs)) // the other side is noted once it has been heard
         recorder = r
         syncSources() // they may have changed while it opened
         fellBack = false
@@ -339,6 +347,7 @@ class GrabadorService : AccessibilityService() {
                 wantedInput(am).let { if (it?.id != r.preferred?.id) r.prefer(it) } // a headset connected or removed mid-call
                 routeLabel(r.routedType)?.let { got -> facts.update(id) { f -> if (f.input.substringAfterLast(',') == got) f else f.copy(input = if (f.input.isEmpty()) got else "${f.input},$got") } }
             }
+            if (r?.otherHeard == true) facts.update(id) { if (it.source == r.source) it else it.copy(source = r.source) }
             if (label != null) facts.update(id) { f -> if (f.route.substringAfterLast(',') == label) f else f.copy(route = if (f.route.isEmpty()) label else "${f.route},$label") }
             r?.speaker = routeLabel(comm) == "speaker"
             onEarpiece = r?.twoSided != true && earpieceSample(live?.kind, comm)

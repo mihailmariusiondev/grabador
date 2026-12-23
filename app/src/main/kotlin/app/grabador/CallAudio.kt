@@ -138,6 +138,9 @@ internal class CallLink private constructor(private val socket: Socket, private 
 
         fun say(port: Int, token: String, command: Int, timeoutMs: Int = 2_000): CallWire.Said? = ask(port, token, command, timeoutMs) { s, _, _, said -> s.close(); said }
 
+        /** Whether anything is on [port], answering or not. */
+        fun listens(port: Int) = Socket().use { s -> runCatching { s.connect(InetSocketAddress(LOOPBACK, port), 400) }.isSuccess }
+
         /** Opens a sound ([CallWire.RECORD] or [CallWire.FAR]); the text is the process's answer when it refused, null when it is not there. */
         fun open(port: Int, token: String, what: Int = CallWire.RECORD): Pair<CallLink?, String?> = ask(port, token, what, 1_500) { s, i, o, said -> // short: at the start of a call the microphone waits for this answer
             val line = said?.line

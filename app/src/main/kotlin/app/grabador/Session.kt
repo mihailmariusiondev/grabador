@@ -13,7 +13,7 @@ sealed interface Act {
     data object None : Act
     /** Open the microphone for recording [id]; [kind] (entrante | saliente | llamada | manual) and [number] are frozen here. */
     data class Start(val id: String, val kind: String, val number: String?, val auto: Boolean) : Act
-    /** [by] says who ended it (the log and the saved record name it): button | bubble | notification | call_end | voip_end | died | service_end. */
+    /** [by] says who ended it (the log and the saved record name it): button | bubble | notification | call_end | voip_end | phone_call (one answered over an internet call) | died | service_end. */
     data class Stop(val id: String, val by: String) : Act
 }
 
@@ -46,6 +46,7 @@ fun cleanNumber(n: String?): String? = n?.filter { it in '0'..'9' || it == '+' }
  * conference, the service connecting mid-call) gives kind "llamada" without a number rather than a wrong one. A manual recording
  * survives hang-up and a call never interrupts it; Grabar during a call makes a manual one; stopping a manual during a call does
  * not start an automatic one. Stops carry the id they were meant for, so a late tap or an old notification never hits another.
+ * One call after another, or over another: each gets its own recording once the one before has closed ([phoneDue], [voipOn]), but for a call whose recording the person stopped or that failed.
  */
 class Brain(private val makeId: () -> String = ::newId) {
     private companion object { const val UNKNOWN = -1 }
@@ -53,7 +54,13 @@ class Brain(private val makeId: () -> String = ::newId) {
     private var call = UNKNOWN
     private var ringNumber: String? = null
     private var hadOffhook = false // an OFFHOOK already happened in this call episode: a later one is call waiting or a conference
-    private var pendingCall: Act.Start? = null // a call answered while the previous recording was still closing
+    private var phoneDue: Act.Start? = null // a phone call that began while an automatic recording was still going or closing
+    private var voipOn = false // the internet call's audio mode is on
+    private var voipAuto = false // and it is to be recorded
+    private var voipDone = false // its recording was stopped by the person, or failed: not another one until that call is over
+    private var phoneDone = false // the same for the phone call that is on
+    private var voipHeld = false // it was there before the phone call that is on now, and may come back after it
+    private var voipSure = false // it is a call of its own: one that begins inside a phone call is usually that same call, carried by Android as an app's (Meet, Wi-Fi calling)
 
     /** Recording being started, recording or closing; null = the microphone is free. */
     var id: String? = null
@@ -73,8 +80,18 @@ class Brain(private val makeId: () -> String = ::newId) {
     var graceEnd: Long? = null
         private set
 
-    /** The audio mode left the call mode: the VoIP recording stops by itself at [endsAt] unless the mode comes back ([onVoip] true) or someone stops it first. */
-    fun voipEnding(endsAt: Long) { if (voip && id != null && !stopping) graceEnd = endsAt }
+    /**
+     * The audio mode left the call mode: the VoIP recording stops by itself at [endsAt] unless the mode comes back ([onVoip] true) or someone stops it first. [phone]: it went to a phone
+     * call's: when one is answered, its recording does not wait for the grace.
+     */
+    fun voipEnding(endsAt: Long, phone: Boolean = false): Act {
+        voipOn = false
+        if (voip && id != null && !stopping) { if (phone && phoneDue != null) return stop(id, "phone_call"); graceEnd = endsAt }
+        return Act.None
+    }
+
+    /** With no recording on, an internet call may still be going that began inside the phone call just ended: [onVoip] is to be asked again in a moment, if its mode is still on. */
+    val voipWaits get() = id == null && call != CALL_STATE_OFFHOOK && voipOn && voipAuto && !voipDone && !voipSure
 
     /** Whole seconds left of the grace at [now] (4 .. 1), null = none running. */
     fun graceLeft(now: Long): Int? = graceEnd?.let { ((it - now + 999) / 1000).toInt().coerceAtLeast(1) }
@@ -99,10 +116,14 @@ class Brain(private val makeId: () -> String = ::newId) {
                 val first = !hadOffhook
                 hadOffhook = true
                 if (kind == null) taint()
-                if (first && autoOn) return start(Act.Start(makeId(), kind ?: "llamada", if (kind == "entrante") ringNumber else null, true))
+                if (first && (voipOn || voip)) voipHeld = true
+                if (first && autoOn) {
+                    val a = start(Act.Start(makeId(), kind ?: "llamada", if (kind == "entrante") ringNumber else null, true))
+                    return if (phoneDue != null && voip && graceEnd != null) stop(id, "phone_call") else a // the internet call had already left: the phone call took its place
+                }
             }
             CALL_STATE_IDLE -> {
-                hadOffhook = false; ringNumber = null; pendingCall = null
+                hadOffhook = false; ringNumber = null; phoneDue = null; phoneDone = false
                 if (auto && !voip) return stop(id, "call_end")
             }
         }
@@ -114,32 +135,52 @@ class Brain(private val makeId: () -> String = ::newId) {
      * [active] = that mode is on (already settled: the service ignores a mode that flickers back within a few seconds).
      */
     fun onVoip(active: Boolean, autoOn: Boolean): Act = when {
-        active -> { graceEnd = null; if (autoOn) start(Act.Start(makeId(), "voip", null, true)) else Act.None }
-        voip -> stop(id, "voip_end")
-        else -> Act.None
+        active -> {
+            val inPhone = call == CALL_STATE_OFFHOOK && !voipHeld
+            if (!voipOn) voipSure = !inPhone
+            if (inPhone && phoneDone) voipDone = true // the call that was stopped, now carried as an app's
+            voipOn = true; voipAuto = autoOn; graceEnd = null
+            if (autoOn && !voipDone && !inPhone) start(Act.Start(makeId(), "voip", null, true)) else Act.None
+        }
+        else -> {
+            voipOn = false
+            if (call <= CALL_STATE_IDLE) { voipDone = false; voipHeld = false } // over for good; while a phone call rings or goes on it may only be waiting
+            if (voip) stop(id, "voip_end") else Act.None
+        }
     }
 
     fun userStart(): Act = start(Act.Start(makeId(), "manual", null, false))
 
-    fun userStop(expected: String, by: String = "button"): Act = if (expected == id) stop(id, by) else Act.None
+    fun userStop(expected: String, by: String = "button"): Act {
+        if (expected != id) return Act.None
+        giveUp()
+        return stop(id, by)
+    }
+
+    /** The calls heard now get no recording by themselves any more. One that waits behind a phone call does: it is not the one that was stopped. */
+    private fun giveUp() { phoneDue = null; phoneDone = call == CALL_STATE_OFFHOOK; voipDone = voipDone || voipOn || voip }
 
     /** The capture ended on its own (read error, codec or disk failure). */
     fun died(expected: String): Act = userStop(expected, "died")
 
     /** Android refused or the microphone failed before anything was recorded. */
-    fun startFailed(expected: String) = closed(expected)
+    fun startFailed(expected: String): Act { if (expected == id) giveUp(); return closed(expected) }
 
     /** The writer has closed and the microphone is released: the next recording may start. */
     fun closed(expected: String): Act {
         if (expected != id) return Act.None
         id = null; auto = false; stopping = false; ambiguous = false; voip = false; graceEnd = null
-        val next = pendingCall.also { pendingCall = null }
-        return if (next != null && call == CALL_STATE_OFFHOOK) start(next) else Act.None
+        val next = phoneDue.also { phoneDue = null }
+        return when {
+            next != null && call == CALL_STATE_OFFHOOK -> start(next)
+            voipOn && voipAuto && !voipDone && voipSure -> start(Act.Start(makeId(), "voip", null, true))
+            else -> Act.None
+        }
     }
 
     private fun start(a: Act.Start): Act {
         if (id != null) {
-            if (stopping && a.auto) pendingCall = a
+            if (a.auto && a.kind != "voip" && (stopping || voip)) phoneDue = a // an internet call is remembered by its mode
             return Act.None
         }
         id = a.id; auto = a.auto; voip = a.kind == "voip"; ambiguous = a.kind == "llamada"

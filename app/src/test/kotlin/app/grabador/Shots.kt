@@ -400,7 +400,7 @@ class Shots {
 
     // --- 1.23.0: both sides of a phone call ---
 
-    private fun both(s: BothState, step: BothStep? = null) = app.grabador.ui.BothView(s, step, xiaomi = true, net = true)
+    private fun both(s: BothState, step: BothStep? = null) = app.grabador.ui.BothView(s, step, xiaomi = true, net = true, proven = true)
     private fun line(name: String, v: app.grabador.ui.BothView, dark: Boolean = false, fontScale: Float = 1f) = shot(name, dark, fontScale, content = home(HomeState(null, server = Server(ServerKind.Ok), items = several, both = v)))
 
     @Test fun bothHomeReady() = line("both-home-ready", both(BothState.Ready))
@@ -413,11 +413,11 @@ class Shots {
     /** Every step and every state of the card, one under another. */
     private val cards = @Composable {
         androidx.compose.material3.Surface(color = androidx.compose.material3.MaterialTheme.colorScheme.background) { androidx.compose.foundation.layout.Column(verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(androidx.compose.ui.unit.Dp(28f))) {
-            for (v in BothStep.entries.map { both(if (it < BothStep.UsbMode) BothState.Setup else BothState.Ready, it) } + BothState.entries.filter { it != BothState.Setup }.map { both(it) } + listOf(app.grabador.ui.BothView(BothState.Ready), app.grabador.ui.BothView(BothState.Ready, old = true)) + Stays.entries.map { app.grabador.ui.BothView(BothState.Off, stays = it) } + app.grabador.ui.BothView(BothState.Setup, BothStep.Code, halfway = true)) app.grabador.ui.BothCard(v, app.grabador.ui.BothActions())
+            for (v in BothStep.entries.map { both(if (it < BothStep.UsbMode) BothState.Setup else BothState.Ready, it) } + BothState.entries.filter { it != BothState.Setup }.map { both(it) } + listOf(app.grabador.ui.BothView(BothState.Ready, net = true), app.grabador.ui.BothView(BothState.Ready, proven = true), app.grabador.ui.BothView(BothState.Ready, old = true, proven = true), app.grabador.ui.BothView(BothState.Off, stuck = true)) + Stays.entries.map { app.grabador.ui.BothView(BothState.Off, stays = it) } + app.grabador.ui.BothView(BothState.Setup, BothStep.Code, halfway = true)) app.grabador.ui.BothCard(v, app.grabador.ui.BothActions())
         } }
     }
-    @Test @Config(qualifiers = "w360dp-h8200dp-port-hdpi") fun bothCards() = shot("both-cards", content = cards)
-    @Test @Config(qualifiers = "w360dp-h8200dp-port-hdpi") fun bothCardsDark() = shot("dark-both-cards", dark = true, content = cards)
+    @Test @Config(qualifiers = "w360dp-h9000dp-port-hdpi") fun bothCards() = shot("both-cards", content = cards)
+    @Test @Config(qualifiers = "w360dp-h9000dp-port-hdpi") fun bothCardsDark() = shot("dark-both-cards", dark = true, content = cards)
 
     @Test @Config(qualifiers = "w360dp-h2100dp-port-xxhdpi") fun bothSetup() = shot("both-setup-code", content = setup(SetupState(allPerms, languages, 2, both = both(BothState.Setup, BothStep.Code))))
     @Test @Config(qualifiers = "w360dp-h2900dp-port-xxhdpi") fun bothSetupBig() = shot("font-scale-1.3-both-setup-code", fontScale = 1.3f, content = setup(SetupState(allPerms, languages, 2, both = both(BothState.Setup, BothStep.Code))))
@@ -436,8 +436,10 @@ class Shots {
     @Test fun netRecording() = live("net-recording", app.grabador.ui.Pulse(83_000L, 0.55f, both = true), both(BothState.Ready))
     @Test fun netRecordingMicDark() = live("dark-net-recording-mic", app.grabador.ui.Pulse(83_000L, 0.3f, both = false), app.grabador.ui.BothView(BothState.Ready), dark = true)
     @Test fun netInterrupted() = live("recording-interrupted", app.grabador.ui.Pulse(83_000L, 0f, both = false, interrupted = true), both(BothState.Ready))
-    @Test fun netHomeOld() = line("both-home-old", app.grabador.ui.BothView(BothState.Ready, old = true))
-    @Test fun netHomeNo() = line("both-home-android-13", app.grabador.ui.BothView(BothState.Ready))
+    @Test fun netHomeOld() = line("both-home-old", app.grabador.ui.BothView(BothState.Ready, old = true, proven = true))
+    @Test fun netHomeUnproven() = line("both-home-unproven", app.grabador.ui.BothView(BothState.Ready, net = true))
+    @Test fun netHomeDeafDark() = line("dark-both-home-deaf", app.grabador.ui.BothView(BothState.Deaf, net = true), dark = true)
+    @Test fun netHomeNo() = line("both-home-android-13", app.grabador.ui.BothView(BothState.Ready, proven = true))
     @Test @Config(qualifiers = "w360dp-h1700dp-port-xxhdpi") fun netDetail() = shot("net-detail") {
         val r = app.grabador.ui.Item(call3.uri, call3.at, "voip", "WhatsApp", 192_000, Up.Done, name = "b", sizeBytes = 576_000, fact = Fact(SOURCE_NET, "direct", "bt", 9_100, "bt"))
         app.grabador.ui.DetailScreen(r, talk, null, { app.grabador.ui.PlayerUi() }, app.grabador.ui.DetailActions())

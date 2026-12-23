@@ -20,11 +20,11 @@ import kotlinx.coroutines.flow.update
 
 // «Grabar los dos lados»: the setup, the start and the end of the call audio process ([CallAudioProcess]). Pure decisions first, tested in BothSidesTest.
 
-/** What is true about it right now. [refused]: the phone would not give the app its permission; [askedHere]: this Wi-Fi is not allowed for wireless debugging (Android asks), [resting]: it may only not have been ready, and is tried once more ([Asked]); [usbData]: a USB mode that stops adbd at every screen lock; [old]: the process is from before the app was updated: phone calls go on, the rest waits for a Wi-Fi; [net]: it can copy internet calls. */
+/** What is true about it right now. [refused]: the phone would not give the app its permission; [askedHere]: this Wi-Fi is not allowed for wireless debugging (Android asks), [resting]: it may only not have been ready, and is tried once more ([Asked]); [usbData]: a USB mode that stops adbd at every screen lock; [old]: the process is from before the app was updated: phone calls go on, the rest waits for a Wi-Fi; [net]: it can copy internet calls; [proven]: the last phone call judged did give its sound. */
 data class BothFacts(
     val on: Boolean = false, val perms: Boolean = true, val wifi: Boolean = true, val developer: Boolean = false, val usb: Boolean = false, val wireless: Boolean = false,
     val paired: Boolean = false, val granted: Boolean = false, val refused: Boolean = false, val askedHere: Boolean = false, val resting: Boolean = false, val usbData: Boolean = false,
-    val autostart: Boolean = true, val alive: Boolean = false, val starting: Boolean = false, val deaf: Boolean = false, val old: Boolean = false, val net: Boolean = false,
+    val autostart: Boolean = true, val alive: Boolean = false, val starting: Boolean = false, val deaf: Boolean = false, val old: Boolean = false, val net: Boolean = false, val proven: Boolean = false,
 )
 
 /**
@@ -68,7 +68,7 @@ fun bothStep(f: BothFacts): BothStep? = when {
     else -> null
 }
 
-/** What the screens say. [Ready]: the next call has both sides. [Deaf]: the process runs but this phone gave it only silence in several calls. */
+/** What the screens say. [Ready]: the next call has both sides. [Deaf]: the process runs but this phone gave it only silence, or refused, in several calls. */
 enum class BothState { Off, Setup, Starting, Ready, Deaf, NeedsWifi, Down }
 
 fun bothState(f: BothFacts): BothState = when {
@@ -174,11 +174,15 @@ internal object Both : CallAudio {
             flag("on"), accessibilityOn(app) && (Build.VERSION.SDK_INT < 33 || app.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED),
             w != null, setting(DEVELOPER), setting(ADB), setting(WIRELESS), flag("paired"), canWrite() || flag("granted"), flag("refused"),
             asked.here(w) && !setting(WIRELESS), asked.resting(w) && !setting(WIRELESS), // on = the question was answered with a yes
-            flag("usb_data"), !xiaomi || flag("autostart"), up, starting, deaf, old, net,
+            flag("usb_data"), !xiaomi || flag("autostart"), up, starting, deaf, old, net, flag("proven"),
         )
     }
 
     val on get() = flag("on")
+
+    /** Switched off, but the process did not end: it hangs, and only a restart of the phone ends it. */
+    val stuck get() = !flag("on") && sp.getInt("stuck", -1) == boots()
+    private fun boots() = Settings.Global.getInt(app.contentResolver, Settings.Global.BOOT_COUNT, 0)
 
     val stays get() = stays(flag("on"), flag("used"), setting(ADB), setting(WIRELESS))
 
@@ -210,22 +214,33 @@ internal object Both : CallAudio {
         if (!flag("on") || deaf) return null
         val (link, line) = CallLink.open(sp.getInt("port", 0), sp.getString("token", null).orEmpty())
         diag("both: call audio ${line ?: "process not there"}")
+        if (line != null && line != CallWire.OK && line != "busy") refused = true
         return link
     }
 
-    /** A recording that read the call source ended. */
+    @Volatile private var refused = false // the process was there and the phone did not let it open the call, in this recording
+
+    /** A recording ended: what it says about this phone's calls. A refusal says as much as silence. */
     fun judged(r: Route) {
         val before = sp.getInt("deaf", 0)
-        val n = deafCalls(before, r.heard, r.deaf)
-        if (n != before) { sp.edit().putInt("deaf", n).apply(); diag("both: silent calls in a row=$n"); changed() }
+        val bad = r.deaf || (refused && !r.heard)
+        refused = false
+        val n = deafCalls(before, r.heard, bad)
+        if (n != before || (r.heard || bad) && r.heard != flag("proven")) {
+            sp.edit().putInt("deaf", n).putBoolean("proven", if (bad) false else r.heard || flag("proven")).apply()
+            diag("both: calls without their audio in a row=$n heard=${r.heard} refused_or_silent=$bad"); changed()
+        }
+    }
+
+    /** Opens the call's audio for a moment: null = no process, [CallWire.OK], or what the phone said. */
+    private fun tryOpen(): String? = CallLink.open(sp.getInt("port", 0), sp.getString("token", null).orEmpty()).let { (link, line) ->
+        link?.run { val n = read(ByteArray(4096)); end(1_000); if (n > 0) CallWire.OK else "open but $why" } ?: line
     }
 
     /** Diagnóstico › Comprobar: can the process open the call's audio now, and the copy of an internet call? [done] gets its answers on the main thread; null = no process. Not during a call: two captures at once can cost the recording a side. */
     fun check(done: (String?, String?) -> Unit) = io.execute {
         sp.edit().remove("deaf").apply() // a person asking is a reason to try the calls again
-        val answer = if (GrabadorService.live != null) "busy" else CallLink.open(sp.getInt("port", 0), sp.getString("token", null).orEmpty()).let { (link, line) ->
-            link?.run { val n = read(ByteArray(4096)); stop(); close(); if (n > 0) CallWire.OK else "open but $why" } ?: line
-        }
+        val answer = if (GrabadorService.live != null) "busy" else tryOpen()
         refresh()
         val copy = if (answer == null || answer == "busy") null else if (old && Build.VERSION.SDK_INT >= 34) "old" else if (!net) "not on this Android" else CallLink.open(sp.getInt("port", 0), sp.getString("token", null).orEmpty(), CallWire.FAR).let { (link, line) -> link?.end(1_000); line }
         diag("both: check calls=$answer internet=$copy")
@@ -239,7 +254,7 @@ internal object Both : CallAudio {
     fun begin() {
         diag("both: switched on developer=${setting(DEVELOPER)} usb=${setting(ADB)} wireless=${setting(WIRELESS)}")
         for (k in listOf(DEVELOPER, ADB, WIRELESS)) if (!setting(k)) own(k)
-        sp.edit().putBoolean("on", true).putBoolean("used", true).remove("deaf").apply()
+        sp.edit().putBoolean("on", true).putBoolean("used", true).remove("deaf").remove("stuck").apply()
         asked.clear()
         look("switched on")
     }
@@ -313,7 +328,11 @@ internal object Both : CallAudio {
         stopListening()
         start("paired", byHand = true)
         val f = facts()
-        if (f.alive && bothStep(f) == null) notice(R.string.both_ready, R.string.both_ready_body) else notice(R.string.both_more, R.string.both_more_body)
+        val opens = if (f.alive && GrabadorService.live == null) tryOpen() else null
+        diag("both: setup over step=${bothStep(f)} opens=$opens")
+        if (!f.alive || bothStep(f) != null) notice(R.string.both_more, R.string.both_more_body)
+        else if (opens != null && opens != CallWire.OK) notice(R.string.both_refused, R.string.both_refused_body)
+        else notice(R.string.both_ready, R.string.both_ready_body)
     }
 
     private fun key(): AdbKey = sp.getString("key", null)?.let { AdbKey(Base64.getDecoder().decode(it)) } ?: AdbKey.create().also { sp.edit().putString("key", Base64.getEncoder().encodeToString(it.pkcs8)).commit() }
@@ -335,7 +354,7 @@ internal object Both : CallAudio {
             else if (byHand && f.askedHere) { starting = true; changed(); prove(); starting = false; changed() }
             return
         }
-        if (GrabadorService.live != null && (f.alive || GrabadorService.instance?.twoSided == true)) return // never under a recording that uses it
+        if (GrabadorService.live != null && (f.alive || GrabadorService.instance?.usesProcess == true)) return // never under a recording that uses it
         main.removeCallbacks(again)
         starting = true; changed()
         val began = SystemClock.elapsedRealtime()
@@ -459,7 +478,11 @@ internal object Both : CallAudio {
                 sp.getString("pairing_time", null)?.let { old -> runCatching { if (Settings.Global.getString(app.contentResolver, PAIRING_TIME) == "0") Settings.Global.putString(app.contentResolver, PAIRING_TIME, old.ifEmpty { null }) } }
                 sp.edit().remove("own").remove("pairing_time").apply()
             }
-            diag("both: off process=${quit ?: "not there"} turned_off=$own allowed=${canWrite()} usb=${setting(ADB)}")
+            if (quit == null && sp.getInt("port", 0) > 0) { // not there, or there and not answering: turning USB debugging off may have ended it by now
+                Thread.sleep(2_000)
+                if (CallLink.listens(sp.getInt("port", 0))) sp.edit().putInt("stuck", boots()).apply()
+            }
+            diag("both: off stuck=$stuck process=${quit ?: "not there"} turned_off=$own allowed=${canWrite()} usb=${setting(ADB)}")
             changed()
         }
     }

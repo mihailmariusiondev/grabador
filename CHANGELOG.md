@@ -3,7 +3,8 @@
 ## 1.24.0
 
 - **Both sides of internet calls too** (WhatsApp, Messenger, Telegram, Meet and the others the app already noticed), under the same switch «Grabar los dos lados», with nothing to choose. From Android 14. The microphone records as before, and what the calling app plays is copied and mixed in, once also on the loudspeaker. The call itself is not touched. When there is no copy (Android 12 and 13, an app that keeps its sound from being captured, the process missing), the recording is the microphone's, without losing any of it.
-- The main screen says which kinds of call have both sides, the live bar and the detail what a recording really has.
+- The main screen says which kinds of call have both sides, and only after a phone call has really had them; the live bar and the detail say what a recording really has. A phone that refuses the call's audio three times is treated like one that gives silence.
+- A phone call answered over an internet call is recorded, and so is the internet call when it comes back, or one that begins right after a phone call. Before, those calls were left out. A call stopped by hand is not recorded again.
 - After an update of the app, phone calls keep both sides with the process that was running, and the new one is started by itself on the next known Wi-Fi, without pairing again. The status line says so meanwhile.
 - A microphone the phone keeps refusing shows as **Interrumpida**, on the screen, the bubble, the notification and the recording, instead of as recording.
 - A process that hangs holds the microphone up for half a second at most, not two.

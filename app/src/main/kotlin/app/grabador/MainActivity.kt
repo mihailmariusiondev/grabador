@@ -273,7 +273,7 @@ private fun App(link: Uri?, playback: Playback, clearLink: () -> Unit) {
     var bothChecked by remember { mutableStateOf<Checked?>(null) }
     val both = remember(tick, bothChanges, bothChecking) {
         val f = Both.facts()
-        BothView(bothState(f), if (f.on) bothStep(f) else null, Both.stays, f.on && !f.granted && f.wireless, Build.MANUFACTURER.equals("xiaomi", ignoreCase = true), bothChecking, bothChecked, f.old && Build.VERSION.SDK_INT >= 34, f.net)
+        BothView(bothState(f), if (f.on) bothStep(f) else null, Both.stays, f.on && !f.granted && f.wireless, Build.MANUFACTURER.equals("xiaomi", ignoreCase = true), bothChecking, bothChecked, f.old && Build.VERSION.SDK_INT >= 34, f.net, f.proven, Both.stuck)
     }
     val bothActions = BothActions(
         set = { diag("ui both sides=$it"); bothChecked = null; if (it) Both.begin() else Both.off() },
