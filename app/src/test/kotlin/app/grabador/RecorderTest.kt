@@ -28,6 +28,9 @@ import org.robolectric.shadows.ShadowMediaCodec
 class RecorderTest {
     private val c = ApplicationProvider.getApplicationContext<Context>()
     private val token = "ab12cd34".repeat(8)
+    private val mic = Recorder.newMic
+    /** The phone refuses the microphone while [no], as when another capture holds the audio driver. */
+    private fun refuse(no: () -> Boolean) { Recorder.newMic = { hz, n -> if (no()) throw UnsupportedOperationException("Cannot create AudioRecord") else mic(hz, n) } }
     private val micOpen = AtomicInteger()
 
     @Before fun mic() {
@@ -37,21 +40,25 @@ class RecorderTest {
             override fun readInByteArray(b: ByteArray, off: Int, size: Int, blocking: Boolean): Int { micOpen.incrementAndGet(); Thread.sleep(1); b.fill(1, off, off + size); return size }
         } }
     }
-    @After fun clear() { ShadowAudioRecord.clearSource(); ShadowMediaCodec.clearCodecs() }
+    @After fun clear() { ShadowAudioRecord.clearSource(); ShadowMediaCodec.clearCodecs(); Recorder.newMic = mic }
 
-    private inner class Process(private val blocks: Int, private val sample: Int, private val refuse: Boolean = false) : CallAudio {
+    private inner class Process(private val blocks: Int, private val sample: Int, private val refuse: Boolean = false, private val there: () -> Boolean = { true }) : CallAudio {
         val opened = AtomicInteger()
+        /** The driver is this capture's: a phone needs a moment to take it back. */
+        @Volatile var held = false
         private val port: Int
         init {
             val s = ServerSocket(0, 16, InetAddress.getByName(LOOPBACK)); port = s.localPort
             Thread { runCatching { CallServer(token, { if (refuse) error("refused") else object : Capture {
                 var n = 0; @Volatile var stopped = false
+                init { held = true }
                 override fun read(b: ByteArray): Int { if (stopped) return 0; if (n++ >= blocks) return -6; Thread.sleep(1); for (i in b.indices step 2) { b[i] = sample.toByte(); b[i + 1] = (sample shr 8).toByte() }; return b.size }
                 override fun stop() { stopped = true }
+                override fun close() { Thread.sleep(300); held = false }
             } }, {}).serve(s) } }.apply { isDaemon = true; start() }
         }
-        override fun alive() = CallLink.say(port, token, CallWire.PING) != null
-        override fun open(): CallLink? = CallLink.open(port, token).also { if (it.first != null) opened.incrementAndGet() }.first
+        override fun alive() = there() && CallLink.say(port, token, CallWire.PING) != null
+        override fun open(): CallLink? = if (!there()) null else CallLink.open(port, token).also { if (it.first != null) opened.incrementAndGet() }.first
     }
 
     /** Records until [enough], stops, and gives the file's samples without the ADTS headers, as runs of (value, count). */
@@ -94,8 +101,31 @@ class RecorderTest {
         val p = Process(Int.MAX_VALUE, 0)
         val (r, runs) = record(p) { it.route.micMs > Route.RETRY_MS + 1_000 }
         assertEquals(listOf(0, 257, 0, 257), runs.map { it.first })
-        assertEquals(Route.FIRST_MS * 16, runs[0].second.toLong()); assertEquals(Route.TRY_MS * 16, runs[2].second.toLong())
+        assertEquals(Route.ANSWERED_MS * 16, runs[0].second.toLong()); assertEquals(Route.TRY_MS * 16, runs[2].second.toLong())
         assertEquals(2, p.opened.get()); assertEquals(SOURCE_MIC, r.route.source)
+    }
+
+    /** The microphone is not opened until the phone has the call's capture back, and a refusal is not the end of the recording. */
+    @Test fun theMicrophoneWaitsForTheDriverAndIsTriedAgain() {
+        val p = Process(Int.MAX_VALUE, 0)
+        var early = 0
+        refuse { p.held.also { if (it) early++ } }
+        val (r, runs) = record(p) { it.route.micMs > 500 }
+        assertEquals(listOf(0, 257), runs.map { it.first }); assertFalse(r.broken); assertEquals(0, early)
+
+        var refusals = 0
+        refuse { refusals++ < 4 }
+        val (b, again) = record(Process(50, 10_000)) { it.route.micMs > 500 }
+        assertEquals(listOf(10_000, 257), again.map { it.first }); assertFalse(b.broken)
+    }
+
+    /** Started two minutes into the call (home, the Wi-Fi came back): the rest of the call has both sides. */
+    @Test fun aProcessThatComesLateIsUsed() {
+        var there = false
+        val p = Process(Int.MAX_VALUE, 10_000, there = { there })
+        val (r, runs) = record(p) { if (it.route.micMs > 120_000) there = true; it.route.callMs > 500 }
+        assertEquals(listOf(257, 10_000), runs.map { it.first }); assertEquals(1, p.opened.get())
+        assertTrue(r.route.micMs <= 120_000 + 2 * Route.RETRY_MS)
     }
 
     @Test fun refusedOrAbsentItIsTheMicrophoneFromTheStart() {

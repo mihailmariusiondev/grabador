@@ -286,21 +286,31 @@ const val SOURCE_MIC = "VOICE_RECOGNITION"
  * serve only one, and nothing I could read says this phone serves two). It counts sound, not clock time. The call source leaves for the microphone when it
  * gives only digital silence, and is tried again from there, later each time: before the other phone answers, or on hold, a healthy one is silent too.
  */
-class Route {
+class Route(private var dialling: Boolean = false) {
     companion object {
-        /** Silence from the start: long enough for an outgoing call to begin ringing. Then, once it gave sound: a longer one, both people can be quiet. A try from the microphone gets only a moment, because the microphone is not heard meanwhile. */
-        const val FIRST_MS = 8_000L
+        /**
+         * Silence from the start before leaving for the microphone: a call that comes in is answered already, one that goes out begins with silence on some phones. Android tells an app
+         * only that a call is «dialing, active, or on hold» (https://developer.android.com/reference/android/telephony/TelephonyManager#CALL_STATE_OFFHOOK); the state that says
+         * «active» needs READ_PRECISE_PHONE_STATE, which no installed app can hold (https://developer.android.com/reference/android/telephony/TelephonyCallback.PreciseCallStateListener).
+         */
+        const val DIALLING_MS = 8_000L
+        const val ANSWERED_MS = 2_000L
+        /** Silence after it gave sound: a longer one, both people can be quiet. */
         const val HEARD_MS = 20_000L
-        const val TRY_MS = 1_500L
+        /** What a try from the microphone gets to give a sound: only a moment, the microphone is not heard meanwhile. */
+        const val TRY_MS = 700L
+        /** Between tries until the first sound: how long the other side can be missing after the answer. */
         const val RETRY_MS = 5_000L
-        const val RETRY_MAX_MS = 60_000L
-        /** Tries of a source that never gave a sound: 5, 10, 20 and 40 s apart, longer than a phone rings; then the microphone keeps the recording. */
-        const val TRIES = 4
+        /** After it gave sound, tries go 5, 10 and then 20 s apart: a hold can be long. */
+        const val RETRY_MAX_MS = 20_000L
+        /** Tries of a source that never gave a sound: for a call going out as long as a phone rings (90 s); one that came in should have sounded at once. */
+        const val DIALLING_TRIES = 16
+        const val ANSWERED_TRIES = 4
         /** A recording this long whose call source never gave a sound says the phone does not hand calls over ([deaf]); a shorter one may be a call nobody answered. */
         const val DEAF_MS = 90_000L
     }
 
-    private var limit = FIRST_MS
+    private var limit = if (dialling) DIALLING_MS else ANSWERED_MS
     private var quiet = 0L
     private var wait = RETRY_MS
     private var sinceMic = 0L
@@ -325,19 +335,22 @@ class Route {
         return quiet >= limit
     }
 
-    /** [ms] of the microphone were read: true = try the call source now; whatever that finds, the next try waits twice as long. */
+    /** [ms] of the microphone were read: true = time to see whether the call source is there; [opening] follows if it is. */
     fun mic(ms: Long, peak: Int): Boolean {
         micMs += ms; sinceMic += ms; micPeak = maxOf(micPeak, peak)
-        if (sinceMic < wait || (!heard && tries >= TRIES)) return false
-        tries++; limit = TRY_MS; quiet = 0; sinceMic = 0; wait = (wait * 2).coerceIn(RETRY_MS, RETRY_MAX_MS)
+        if (sinceMic < wait || (!heard && tries >= if (dialling) DIALLING_TRIES else ANSWERED_TRIES)) return false
+        sinceMic = 0; wait = maxOf(wait, RETRY_MS)
         return true
     }
+
+    /** The call source is being opened: only this counts as a try, a process that is not there costs nothing and may still come. */
+    fun opening() { tries++; limit = TRY_MS; quiet = 0; if (heard) wait = minOf(wait * 2, RETRY_MAX_MS) }
 
     /** The microphone took over. */
     fun toMic() { sinceMic = 0 }
 
-    /** A phone call began while the microphone was recording: the call source is tried at the next block. */
-    fun began() { wait = 0; tries = 0 }
+    /** A phone call began while the microphone was recording: the call source is tried at the next block. Who called whom is not known here. */
+    fun began() { wait = 0; tries = 0; dialling = true }
 
     /** The call source has had its chance in a recording worth judging and stayed silent. */
     val deaf get() = !heard && callMs > 0 && callMs + micMs >= DEAF_MS

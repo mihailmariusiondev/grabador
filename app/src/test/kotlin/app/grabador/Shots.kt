@@ -413,11 +413,11 @@ class Shots {
     /** Every step and every state of the card, one under another. */
     private val cards = @Composable {
         androidx.compose.material3.Surface(color = androidx.compose.material3.MaterialTheme.colorScheme.background) { androidx.compose.foundation.layout.Column(verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(androidx.compose.ui.unit.Dp(28f))) {
-            for (v in BothStep.entries.map { both(if (it < BothStep.UsbMode) BothState.Setup else BothState.Ready, it) } + BothState.entries.filter { it != BothState.Setup }.map { both(it) } + app.grabador.ui.BothView(BothState.Off, usbStays = true)) app.grabador.ui.BothCard(v, app.grabador.ui.BothActions())
+            for (v in BothStep.entries.map { both(if (it < BothStep.UsbMode) BothState.Setup else BothState.Ready, it) } + BothState.entries.filter { it != BothState.Setup }.map { both(it) } + Stays.entries.map { app.grabador.ui.BothView(BothState.Off, stays = it) } + app.grabador.ui.BothView(BothState.Setup, BothStep.Code, halfway = true)) app.grabador.ui.BothCard(v, app.grabador.ui.BothActions())
         } }
     }
-    @Test @Config(qualifiers = "w360dp-h6400dp-port-hdpi") fun bothCards() = shot("both-cards", content = cards)
-    @Test @Config(qualifiers = "w360dp-h6400dp-port-hdpi") fun bothCardsDark() = shot("dark-both-cards", dark = true, content = cards)
+    @Test @Config(qualifiers = "w360dp-h7400dp-port-hdpi") fun bothCards() = shot("both-cards", content = cards)
+    @Test @Config(qualifiers = "w360dp-h7400dp-port-hdpi") fun bothCardsDark() = shot("dark-both-cards", dark = true, content = cards)
 
     @Test @Config(qualifiers = "w360dp-h2100dp-port-xxhdpi") fun bothSetup() = shot("both-setup-code", content = setup(SetupState(allPerms, languages, 2, both = both(BothState.Setup, BothStep.Code))))
     @Test @Config(qualifiers = "w360dp-h2900dp-port-xxhdpi") fun bothSetupBig() = shot("font-scale-1.3-both-setup-code", fontScale = 1.3f, content = setup(SetupState(allPerms, languages, 2, both = both(BothState.Setup, BothStep.Code))))

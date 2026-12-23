@@ -248,7 +248,7 @@ class GrabadorService : AccessibilityService() {
     private fun open(a: Act.Start, fgs: String) {
         if (cancelled == a.id) return abandon(a.id)
         Thread({
-            val r = runCatching { getSystemService(AudioManager::class.java).let { am -> Recorder(this, File(Library.pendingDir(this), "${a.id}.aac"), am, wantedInput(am), callState == TelephonyManager.CALL_STATE_OFFHOOK, Both) } }
+            val r = runCatching { getSystemService(AudioManager::class.java).let { am -> Recorder(this, File(Library.pendingDir(this), "${a.id}.aac"), am, wantedInput(am), callState == TelephonyManager.CALL_STATE_OFFHOOK, Both, dialling = a.kind == "saliente") } }
             handler.post {
                 r.onFailure { diag("recorder start failed", it); fail(a, R.string.rec_failed, "rec") }.onSuccess { opened(a, fgs, it) }
             }

@@ -28,7 +28,7 @@ class BothSwitchTest {
     // Robolectric keeps a number and a text under one name apart, Android does not: the switches are numbers here, the pairing's time a text
     private fun put(k: String, v: String) = if (k == TIME) Settings.Global.putString(c.contentResolver, k, v) else Settings.Global.putInt(c.contentResolver, k, v.toInt())
     private fun get(k: String): String? = if (k == TIME) Settings.Global.getString(c.contentResolver, k) else Settings.Global.getInt(c.contentResolver, k, -1).toString()
-    private fun until(what: () -> Boolean) { val end = System.nanoTime() + 5_000_000_000; while (!what()) { assertTrue("too slow", System.nanoTime() < end); Thread.sleep(10) } }
+    private fun until(seconds: Long = 5, what: () -> Boolean) { val end = System.nanoTime() + seconds * 1_000_000_000; while (!what()) { assertTrue("too slow", System.nanoTime() < end); Thread.sleep(10) } }
 
     private fun process(quit: () -> Unit): Int = ServerSocket(0, 8, InetAddress.getByName(LOOPBACK)).let { s -> Thread { runCatching { CallServer(token, { error("no") }, quit).serve(s) } }.apply { isDaemon = true; start() }; s.localPort }
 
@@ -46,7 +46,7 @@ class BothSwitchTest {
         Both.off()
         assertTrue(quit.await(5, TimeUnit.SECONDS))
         until { get("adb_wifi_enabled") == "0" && get(TIME) == null }
-        assertEquals("1", get("adb_enabled")); assertEquals("1", get("development_settings_enabled")); assertTrue(Both.usbStays) // and the screen says so
+        assertEquals("1", get("adb_enabled")); assertEquals("1", get("development_settings_enabled")); assertEquals(Stays.Usb, Both.stays) // and the screen says so
         assertFalse(Both.on); assertFalse(Both.alive()); assertNull(Both.open())
 
         put("development_settings_enabled", "0"); put("adb_enabled", "0"); put(TIME, "3600000")
@@ -55,7 +55,37 @@ class BothSwitchTest {
         sp.edit().putString("pairing_time", "3600000").commit(); put(TIME, "0")
         Both.off()
         until { get("development_settings_enabled") == "0" && get("adb_enabled") == "0" && get(TIME) == "3600000" }
-        assertFalse(Both.usbStays)
+        assertNull(Both.stays)
+    }
+
+    /** Android as it is on a Wi-Fi it does not know: it puts the switch back to 0 and asks; the answer, whenever it comes, turns it on. */
+    private fun asks(): Thread = Thread { try { while (true) { if (get("adb_wifi_enabled") == "1" && !answered) put("adb_wifi_enabled", "0"); Thread.sleep(20) } } catch (_: InterruptedException) {} }.apply { isDaemon = true; start() }
+    @Volatile private var answered = false
+    private fun answer() { answered = true; put("adb_wifi_enabled", "1"); c.contentResolver.notifyChange(Settings.Global.getUriFor("adb_wifi_enabled"), null) }
+
+    @Test fun aLateAnswerToAndroidsQuestionDoesNotLeaveWirelessDebuggingOn() {
+        shadowOf(c as Application).grantPermissions(android.Manifest.permission.WRITE_SECURE_SETTINGS)
+        val cm = c.getSystemService(android.net.ConnectivityManager::class.java)
+        val net = org.robolectric.shadows.ShadowNetwork.newInstance(7)
+        shadowOf(cm).addNetwork(net, org.robolectric.shadows.ShadowNetworkInfo.newInstance(android.net.NetworkInfo.DetailedState.CONNECTED, android.net.ConnectivityManager.TYPE_WIFI, 0, true, true))
+        shadowOf(cm).setNetworkCapabilities(net, org.robolectric.shadows.ShadowNetworkCapabilities.newInstance().also { shadowOf(it).addTransportType(android.net.NetworkCapabilities.TRANSPORT_WIFI) })
+        for (off in listOf(false, true)) { // still switched on, and switched off while the question was on the screen
+            answered = false; put("adb_wifi_enabled", "0")
+            sp.edit().clear().putBoolean("on", true).putBoolean("paired", true).putBoolean("granted", true).commit()
+            val question = asks()
+            Both.kick("boot", byHand = off) // by hand the question is waited for longer; a background start gives up after 3 s
+            until(60) { org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(400)); Both.facts().let { it.resting || it.askedHere } && !Both.facts().starting }
+            if (off) { Both.off(); until { !sp.contains("own") } } else sp.edit().putBoolean("paired", false).commit() // nothing to start: only the answer is on trial
+            answer()
+            until { shadowOf(android.os.Looper.getMainLooper()).idle(); get("adb_wifi_enabled") == "0" }
+            Thread.sleep(200); assertEquals("0", get("adb_wifi_enabled"))
+            question.interrupt()
+        }
+        sp.edit().putBoolean("late", true).commit(); put("adb_wifi_enabled", "1"); Both.init(c) // the app was killed in the middle of a start
+        until { get("adb_wifi_enabled") == "0" && !sp.contains("late") }
+        put("adb_wifi_enabled", "1"); c.contentResolver.notifyChange(Settings.Global.getUriFor("adb_wifi_enabled"), null) // and one the person turns on stays
+        shadowOf(android.os.Looper.getMainLooper()).idle(); Thread.sleep(300)
+        assertEquals("1", get("adb_wifi_enabled"))
     }
 
     @Test fun aPhoneThatStaysSilentIsNotAskedAgainUntilSomeoneChecks() {

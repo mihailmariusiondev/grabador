@@ -23,10 +23,16 @@ internal interface CallAudio { fun alive(): Boolean; fun open(): CallLink? }
  * silent, the microphone goes on in the same file. The gap at a change is the time the other source takes to open.
  * Every failure is caught on its own thread ([broken]); [join] returns once the file is closed and the mic and codec released.
  */
+@android.annotation.SuppressLint("MissingPermission") // checked before the first microphone is opened
 class Recorder internal constructor(
     private val context: Context, val file: File, private val am: AudioManager, input: AudioDeviceInfo? = null, @Volatile var inCall: Boolean = false, private val both: CallAudio? = null,
+    /** The call is being dialled: silence can mean that nobody has answered yet ([Route]). */
+    dialling: Boolean = false,
 ) {
-    private companion object {
+    internal companion object {
+        /** The microphone as Android makes it; the tests put one here that refuses. */
+        var newMic: (hz: Int, bytes: Int) -> AudioRecord = { hz, bytes -> AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, hz, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, bytes) }
+
         // A call carries at most 16 kHz audio and Gemini hears 16 kbps (https://ai.google.dev/gemini-api/docs/audio.md.txt): measured 07/12/2026 on a 32-min call,
         // 16 kHz at 24 kbps changed the transcript less than two models do on the same audio and uploads 3.5x less than 44.1 kHz at 64 kbps.
         const val RATE = CallWire.RATE
@@ -45,7 +51,7 @@ class Recorder internal constructor(
     // exactly one of the two is open while recording; only the constructor and then the recording thread change them
     @Volatile private var mic: AudioRecord? = null
     @Volatile private var call: CallLink? = null
-    val route = Route()
+    val route = Route(dialling)
     /** Both sides are being recorded right now. */
     val twoSided get() = call != null
     private var rate = RATE
@@ -83,7 +89,11 @@ class Recorder internal constructor(
         var c: MediaCodec? = null
         try {
             call = if (inCall) both?.open() else null
-            if (call == null) mic = openMic(RATE) ?: checkNotNull(openMic(SAFE_RATE)) { "AudioRecord not recording" }.also { rate = SAFE_RATE }
+            if (call == null) {
+                mic = openMic(RATE)
+                if (mic == null && inCall && both?.alive() == true) mic = patiently() // the process may be giving back a capture it was slow to open
+                if (mic == null) mic = checkNotNull(openMic(SAFE_RATE)) { "AudioRecord not recording" }.also { rate = SAFE_RATE }
+            }
             c = MediaCodec.createEncoderByType(MIME)
             c.configure(
                 MediaFormat.createAudioFormat(MIME, rate, 1).apply {
@@ -106,12 +116,10 @@ class Recorder internal constructor(
     }
 
     /** The microphone, recording, or null when this rate is refused (it may throw or stay uninitialized). */
-    @android.annotation.SuppressLint("MissingPermission") // checked in the constructor
     private fun openMic(hz: Int): AudioRecord? {
         var r: AudioRecord? = null
         return runCatching {
-            r = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, hz, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
-                maxOf(AudioRecord.getMinBufferSize(hz, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT), 32768)) // a second at 16 kHz: looking for the call audio process must not lose any
+            r = newMic(hz, maxOf(AudioRecord.getMinBufferSize(hz, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT), 32768)) // a second at 16 kHz: looking for the call audio process must not lose any
             check(r!!.state == AudioRecord.STATE_INITIALIZED) { "AudioRecord not initialized" }
             preferred?.let { r!!.setPreferredDevice(it) } // false = the system keeps its own choice; routedType says what really happened
             r!!.startRecording()
@@ -161,7 +169,7 @@ class Recorder internal constructor(
                 if (!running || m == null) return 0
                 val n = m.read(pcm, 0, pcm.size)
                 if (inCall != callSeen) { callSeen = inCall; if (callSeen) route.began() } // a call that comes during a recording by hand is tried at once
-                if (n > 0 && route.mic(ms(n), peak(pcm, n)) && callSeen && rate == RATE && both?.alive() == true) tryCall(m, both) // asked with the microphone still open: with no process nothing changes
+                if (n > 0 && route.mic(ms(n), peak(pcm, n)) && callSeen && rate == RATE && both?.alive() == true) tryCall(both, m) // asked with the microphone still open: with no process nothing changes
                 return n
             }
             if (!running) { // what the process had already captured still comes, for a moment
@@ -178,19 +186,36 @@ class Recorder internal constructor(
     }
 
     private fun toMic(c: CallLink, why: String) {
-        c.close()
+        c.end(1_000) // the driver may serve one capture only: the microphone waits until this one is over
         call = null
         route.toMic()
-        // 16 kHz is a rate every phone with a microphone must capture (Android CDD 5.4.1), and the encoder is already set to it
-        mic = openMic(rate)
+        mic = patiently()
         diag("both sides off, microphone on: $why heard=${route.heard} call=${route.callMs / 1000}s mic=${route.micMs / 1000}s opened=${mic != null}")
     }
 
+    /**
+     * The microphone again after the call source: a refusal is tried again, soon and then every two seconds, because the driver may still be busy. For as long as the call lasts (a recording that
+     * waits is better than one that ends), and for ten seconds outside one. Always at [rate], which the encoder is set to; 16 kHz is one every phone with a microphone must capture (Android CDD 5.4.1).
+     */
+    private fun patiently(): AudioRecord? {
+        val since = SystemClock.elapsedRealtime()
+        var pause = 250L
+        while (running) {
+            openMic(rate)?.let { return it }
+            val most = if (!thread.isAlive) 3_000 else if (inCall) Long.MAX_VALUE else 10_000 // not alive yet: still starting, a failure has to be said soon
+            if (SystemClock.elapsedRealtime() - since > most) break
+            Thread.sleep(pause)
+            pause = minOf(pause * 2, 2_000)
+        }
+        return null
+    }
+
     /** From the microphone back to the call, one closed before the other opens. */
-    private fun tryCall(m: AudioRecord, both: CallAudio) {
+    private fun tryCall(both: CallAudio, m: AudioRecord) {
+        route.opening()
         closeMic(m)
         call = both.open()
-        if (call == null) mic = openMic(rate)
+        if (call == null) mic = patiently()
         diag("both sides tried again: ${if (call != null) "on" else "no"}")
     }
 

@@ -14,8 +14,8 @@ import androidx.compose.ui.unit.dp
 import app.grabador.*
 import app.grabador.R
 
-/** «Grabar los dos lados» as the screens draw it. [step]: what is missing. [usbStays]: switched off, but USB debugging is still on. [checked]: the answer of Diagnóstico › Comprobar, null = not asked. */
-class BothView(val state: BothState, val step: BothStep? = null, val usbStays: Boolean = false, val xiaomi: Boolean = false, val checking: Boolean = false, val checked: Checked? = null)
+/** «Grabar los dos lados» as the screens draw it. [step]: what is missing. [stays]: switched off, but these debugging switches are still on. [halfway]: the setup has not got its permission yet and wireless debugging is on: left like this, it stays on. [checked]: the answer of Diagnóstico › Comprobar, null = not asked. */
+class BothView(val state: BothState, val step: BothStep? = null, val stays: Stays? = null, val halfway: Boolean = false, val xiaomi: Boolean = false, val checking: Boolean = false, val checked: Checked? = null)
 
 /** What the self-check found: the process opened the call's audio, there is no process, a recording is using it, or it answered with an error ([detail], a code). */
 class Checked(val text: Int, val detail: String? = null, val ok: Boolean = false)
@@ -87,7 +87,7 @@ fun BothCard(v: BothView, a: BothActions) {
         }
         if (!on) {
             Text(stringResource(R.string.both_why), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
-            if (v.usbStays) Text(stringResource(R.string.both_usb_stays), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.extended.warning)
+            if (v.stays != null) Text(stringResource(when (v.stays) { Stays.Usb -> R.string.both_stays_usb; Stays.Wireless -> R.string.both_stays_wireless; Stays.Both -> R.string.both_stays_both }), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.extended.warning)
             return
         }
         // the state, unless the step under it says the same
@@ -99,7 +99,7 @@ fun BothCard(v: BothView, a: BothActions) {
         if (v.state == BothState.Starting) LinearProgressIndicator(Modifier.fillMaxWidth())
         else if (v.step != null) StepCard(v.step, v.xiaomi, a)
         else if (v.state == BothState.Down || v.state == BothState.Deaf) OutlinedButton(if (v.state == BothState.Deaf) a.check else a.retry, Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.both_try)) }
-        Text(stringResource(R.string.both_note), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+        Text(stringResource(if (v.halfway) R.string.both_note_halfway else R.string.both_note), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
     }
 }
 

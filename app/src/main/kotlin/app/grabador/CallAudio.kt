@@ -32,7 +32,8 @@ import kotlin.system.exitProcess
  *   app      -> 'G' + nonce                                     (16 bytes)
  *   process  -> version + nonce + HMAC(token, "process", version, nonces)
  *   app      -> command + HMAC(token, "app", command, nonces)
- *   process  -> one line of text, and for RECORD, when it says [OK], the sound in blocks: length (2 bytes) + 16-bit mono PCM; length 0 + one line = why it ended
+ *   process  -> one line of text, and for RECORD, when it says [OK] and the app answers [TAKE], the sound in blocks: length (2 bytes) + 16-bit mono PCM;
+ *               length 0 + one line = why it ended, said once the phone has the capture back
  */
 internal object CallWire {
     /** Raise it whenever the process's code changes: one that says another number is replaced at the next start. */
@@ -40,6 +41,7 @@ internal object CallWire {
     const val RECORD = 'R'.code
     const val PING = 'P'.code
     const val QUIT = 'Q'.code
+    const val TAKE = 'T'.code
     const val STOP = 'S'.code
     const val OK = "ok"
     /** The rate the recordings are encoded at ([Recorder]). Mono on purpose: with the usual phone chips it carries both sides in one channel, where stereo lost one of them on some phones. */
@@ -98,28 +100,40 @@ internal class CallLink private constructor(private val socket: Socket, private 
     fun stop() { runCatching { out.write(CallWire.STOP); out.flush() } }
     override fun close() { runCatching { socket.close() } }
 
+    /** Ends the capture and waits, at most [ms], for the process to say that the phone has it back: until then another source may be refused. */
+    fun end(ms: Long) {
+        val until = System.nanoTime() + ms * 1_000_000
+        runCatching { socket.soTimeout = ms.toInt() }
+        stop()
+        val rest = ByteArray(4096)
+        while (System.nanoTime() < until && read(rest) > 0) {}
+        close()
+    }
+
     companion object {
         /** One command to the process on [port]: its line, or null when nobody there knows the token. */
-        fun <T> ask(port: Int, token: String, command: Int, timeoutMs: Int, use: (Socket, DataInputStream, OutputStream, String?) -> T): T? = runCatching {
+        fun <T> ask(port: Int, token: String, command: Int, timeoutMs: Int, use: (Socket, DataInputStream, OutputStream, String?) -> T): T? {
             val s = Socket()
-            s.connect(InetSocketAddress(LOOPBACK, port), 400)
-            s.soTimeout = timeoutMs
-            s.tcpNoDelay = true
-            val input = DataInputStream(BufferedInputStream(s.getInputStream()))
-            use(s, input, s.getOutputStream(), CallWire.ask(input, s.getOutputStream(), token, command))
-        }.getOrNull()
+            return runCatching {
+                s.connect(InetSocketAddress(LOOPBACK, port), 400)
+                s.soTimeout = timeoutMs
+                s.tcpNoDelay = true
+                val input = DataInputStream(BufferedInputStream(s.getInputStream()))
+                use(s, input, s.getOutputStream(), CallWire.ask(input, s.getOutputStream(), token, command))
+            }.onFailure { runCatching { s.close() } }.getOrNull() // closed, or the process would go on capturing for nobody
+        }
 
         fun say(port: Int, token: String, command: Int): String? = ask(port, token, command, 2_000) { s, _, _, line -> s.close(); line }
 
         /** Opens the call's sound; the text is the process's answer when it refused, null when it is not there. */
         fun open(port: Int, token: String): Pair<CallLink?, String?> = ask(port, token, CallWire.RECORD, 1_500) { s, i, o, line -> // short: at the start of a call the microphone waits for this answer
-            if (line == CallWire.OK) { s.soTimeout = 3_000; CallLink(s, i, o) to line } else { s.close(); null to line }
+            if (line == CallWire.OK) { o.write(CallWire.TAKE); o.flush(); s.soTimeout = 3_000; CallLink(s, i, o) to line } else { s.close(); null to line }
         } ?: (null to null)
     }
 }
 
-/** Where the process gets the sound from. [read] = bytes, or a code <= 0. */
-internal interface Capture { fun read(b: ByteArray): Int; fun stop() }
+/** Where the process gets the sound from. [read] = bytes, or a code <= 0; [stop] makes it come back, [close] gives the capture back to the phone, once no read is inside. */
+internal interface Capture { fun read(b: ByteArray): Int; fun stop(); fun close() }
 
 /** The process's side of the port, without Android so the tests can run it. [open] starts a capture or throws. */
 internal class CallServer(private val token: String, private val open: () -> Capture, private val quit: () -> Unit) {
@@ -135,36 +149,42 @@ internal class CallServer(private val token: String, private val open: () -> Cap
         when (CallWire.answer(input, out, token)) {
             CallWire.PING -> out.writeUTF(if (recording.get()) "recording" else CallWire.OK)
             CallWire.QUIT -> { out.writeUTF(CallWire.OK); out.flush(); quit() }
-            CallWire.RECORD -> if (!recording.compareAndSet(false, true)) out.writeUTF("busy") else try { record(s, input, out) } finally { recording.set(false) } // never two call captures: a second one can cost the first a side
+            CallWire.RECORD -> if (!recording.compareAndSet(false, true)) out.writeUTF("busy") else record(s, input, out) // never two call captures: a second one can cost the first a side
             else -> {}
         }
         out.flush()
     }
 
-    /** One thread reads the capture into a queue, this one sends it: an app Android holds back for a while loses nothing. */
+    /**
+     * One thread reads the capture into a queue, this one sends it: an app Android holds back for a while loses nothing. The capture is free for the next one ([recording]) when the
+     * reading thread has given it back, whatever became of the app meanwhile.
+     */
     private fun record(s: Socket, input: DataInputStream, out: DataOutputStream) {
-        val c = try { open() } catch (t: Throwable) { println("open failed: $t"); return out.writeUTF("open failed: ${t.javaClass.simpleName}: ${t.message}".take(300)) }
-        out.writeUTF(CallWire.OK); out.flush()
+        val c = try { open() } catch (t: Throwable) { recording.set(false); println("open failed: $t"); return out.writeUTF("open failed: ${t.javaClass.simpleName}: ${t.message}".take(300)) }
         val q = LinkedBlockingQueue<Any>(15_000) // 5 minutes, 9.6 MB
         val stopped = AtomicBoolean()
-        val reader = Thread {
+        Thread {
             val b = ByteArray(CallWire.BLOCK)
             var end: String? = null
-            while (end == null) {
-                val n = c.read(b)
-                end = when { n > 0 && q.offer(b.copyOf(n)) -> null; stopped.get() -> "stopped"; n > 0 -> "overflow"; else -> "read $n" }
-            }
+            try {
+                while (end == null) {
+                    val n = c.read(b)
+                    end = when { n > 0 && q.offer(b.copyOf(n)) -> null; stopped.get() -> "stopped"; n > 0 -> "overflow"; else -> "read $n" }
+                }
+            } finally { runCatching { c.close() }; recording.set(false) }
             q.put(end) // waits for room if it must
         }.apply { isDaemon = true; start() }
         fun stop() { if (stopped.compareAndSet(false, true)) c.stop() }
-        s.soTimeout = 0
-        Thread { runCatching { input.read() }; stop() }.apply { isDaemon = true; start() } // STOP, or the app is gone
         try {
+            out.writeUTF(CallWire.OK); out.flush()
+            if (input.read() != CallWire.TAKE) return println("nobody took the sound") // the app gave up waiting; one that says nothing times out like any other
+            s.soTimeout = 0
+            Thread { runCatching { input.read() }; stop() }.apply { isDaemon = true; start() } // STOP, or the app is gone
             while (true) when (val x = q.take()) {
                 is ByteArray -> { out.writeShort(x.size); out.write(x); out.flush() }
                 else -> { println("capture ended: $x"); out.writeShort(0); out.writeUTF(x as String); break }
             }
-        } finally { stop(); q.clear(); reader.join(2_000) }
+        } finally { stop(); q.clear() }
     }
 }
 
@@ -217,7 +237,8 @@ object CallAudioProcess {
         }
 
         override fun read(b: ByteArray) = rec.read(b, 0, b.size)
-        override fun stop() { runCatching { rec.stop() }; Thread { Thread.sleep(500); rec.release() }.start() } // released once a read still inside has come back
+        override fun stop() { runCatching { rec.stop() } }
+        override fun close() = rec.release()
     }
 
     // What follows lets a program that is not an app use AudioRecord. From scrcpy (Copyright Genymobile and Romain Vimont, Apache-2.0: Workarounds.java, FakeContext.java, Server.java), cut to this one use.

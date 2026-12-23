@@ -3,6 +3,7 @@ package app.grabador
 import android.app.*
 import android.content.*
 import android.content.pm.PackageManager
+import android.database.ContentObserver
 import android.net.*
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
@@ -19,12 +20,32 @@ import kotlinx.coroutines.flow.update
 
 // «Grabar los dos lados»: the setup, the start and the end of the call audio process ([CallAudioProcess]). Pure decisions first, tested in BothSidesTest.
 
-/** What is true about it right now. [refused]: the phone would not give the app its permission; [askedHere]: this Wi-Fi is not allowed for wireless debugging (Android asks); [usbData]: a USB mode that stops adbd at every screen lock. */
+/** What is true about it right now. [refused]: the phone would not give the app its permission; [askedHere]: this Wi-Fi is not allowed for wireless debugging (Android asks), [resting]: it may only not have been ready, and is tried once more ([Asked]); [usbData]: a USB mode that stops adbd at every screen lock. */
 data class BothFacts(
     val on: Boolean = false, val perms: Boolean = true, val wifi: Boolean = true, val developer: Boolean = false, val usb: Boolean = false, val wireless: Boolean = false,
-    val paired: Boolean = false, val granted: Boolean = false, val refused: Boolean = false, val askedHere: Boolean = false, val usbData: Boolean = false,
+    val paired: Boolean = false, val granted: Boolean = false, val refused: Boolean = false, val askedHere: Boolean = false, val resting: Boolean = false, val usbData: Boolean = false,
     val autostart: Boolean = true, val alive: Boolean = false, val starting: Boolean = false, val deaf: Boolean = false,
 )
+
+/**
+ * Wireless debugging that would not stay on: Android puts the switch back both when it has to ask about this Wi-Fi and when the Wi-Fi is not ready (a phone just started), and an app cannot
+ * tell which. So one failure rests [REST_MS] and is tried again; the second one on the same connection means the question.
+ */
+class Asked<N : Any>(private val now: () -> Long) {
+    private var net: N? = null
+    private var times = 0
+    private var at = 0L
+    @Synchronized fun failed(n: N?, sure: Boolean = false) { if (n != net) times = 0; net = n; times = if (sure) 2 else times + 1; at = now() }
+    @Synchronized fun here(n: N?) = n != null && n == net && times >= 2
+    @Synchronized fun resting(n: N?) = n != null && n == net && times == 1 && now() - at < REST_MS
+    @Synchronized fun clear() { net = null; times = 0 }
+    companion object { const val REST_MS = 30_000L }
+}
+
+/** The debugging switches still on once it is switched off, for the warning about banking apps: they were on before, or the app was not allowed to turn them off (a setup left half done). */
+enum class Stays { Usb, Wireless, Both }
+
+fun stays(on: Boolean, used: Boolean, usb: Boolean, wireless: Boolean): Stays? = if (on || !used) null else if (usb && wireless) Stays.Both else if (usb) Stays.Usb else if (wireless) Stays.Wireless else null
 
 /** The setup, in order; each one is checked, only [Autostart] is the person's word (no app can read it). */
 enum class BothStep { Perms, Wifi, Developer, Usb, Wireless, Code, Security, Network, UsbMode, Autostart }
@@ -65,7 +86,7 @@ fun bothState(f: BothFacts): BothState = when {
  * wireless debugging on, or it is on. A process that runs is left alone, but for a person asking to look again at what only a
  * shell session can read: the permission the phone refused, the USB mode.
  */
-fun startNow(f: BothFacts, canSwitch: Boolean, byHand: Boolean): Boolean = f.on && f.paired && f.wifi && canSwitch && (!f.alive || (byHand && (!f.granted || f.usbData))) && (byHand || !f.askedHere)
+fun startNow(f: BothFacts, canSwitch: Boolean, byHand: Boolean): Boolean = f.on && f.paired && f.wifi && canSwitch && (!f.alive || (byHand && (!f.granted || f.usbData))) && (byHand || (!f.askedHere && !f.resting))
 
 /** The wait before the next try after [fails] failed ones in a row, null = the 15-minute check, a new Wi-Fi or opening the app do it. */
 fun retryWait(fails: Int): Long? = longArrayOf(30_000, 120_000, 300_000).getOrNull(fails - 1)
@@ -85,6 +106,7 @@ internal object Both : CallAudio {
     private const val DEVELOPER = Settings.Global.DEVELOPMENT_SETTINGS_ENABLED
     private const val WIRELESS = "adb_wifi_enabled" // Settings.Global.ADB_WIFI_ENABLED, hidden: the switch «Depuración inalámbrica»
     private const val PAIRING_TIME = "adb_allowed_connection_time" // hidden too: ms a pairing lasts, 7 days when unset, 0 = no end (AdbDebuggingManager.getAllowedConnectionTime)
+    private const val LATE = "late" // the app asked for wireless debugging and has not turned it off yet: it is on, or Android has the question on the screen
     private const val PAIRING = "_adb-tls-pairing._tcp"
     private const val LOG = "/data/local/tmp/grabador_call.log"
 
@@ -96,12 +118,34 @@ internal object Both : CallAudio {
     val changes = MutableStateFlow(0)
     @Volatile private var up = false
     @Volatile private var starting = false
-    @Volatile private var askedOn: Network? = null // the Wi-Fi connection Android asked about
+    private val asked = Asked<Network>(SystemClock::elapsedRealtime)
     @Volatile private var fails = 0
     private var search: NsdManager.DiscoveryListener? = null
     @Volatile private var asking = false // the notification with the code field is out
 
-    fun init(c: Context) { app = c.applicationContext }
+    fun init(c: Context) {
+        app = c.applicationContext
+        val late = object : ContentObserver(main) { override fun onChange(self: Boolean) = lateYes() }
+        runCatching { app.contentResolver.registerContentObserver(Settings.Global.getUriFor(WIRELESS), false, late) }.onFailure { diag("both: no watch on wireless debugging", it) }
+        lateYes() // answered while the app was not running, or the app ended in the middle of a start
+    }
+
+    /**
+     * Android's question about the Wi-Fi can be answered long after the app stopped waiting, and the answer turns wireless debugging on. It was the app that caused it ([LATE]), so the app
+     * uses it when it still needs it and turns it off again, also when the feature was switched off meanwhile. A question left unanswered
+     * can cost the person one switch-on of their own: rather that than debugging left open.
+     */
+    private fun lateYes() {
+        if (!flag(LATE) || !setting(WIRELESS)) return
+        io.execute {
+            if (!flag(LATE) || !setting(WIRELESS)) return@execute // a start of the app's own, over by now
+            diag("both: wireless debugging is on since the app asked for it")
+            asked.clear()
+            if (flag("on")) start("allowed", byHand = false)
+            if (setting(WIRELESS)) set(WIRELESS, 0)
+            changed()
+        }
+    }
 
     private fun flag(k: String) = sp.getBoolean(k, false)
     private fun put(k: String, v: Boolean) { sp.edit().putBoolean(k, v).apply(); changed() }
@@ -113,6 +157,7 @@ internal object Both : CallAudio {
     /** False when Android refuses; one the app itself turns on is noted, to be turned off with the switch. */
     private fun set(k: String, v: Int): Boolean = runCatching {
         if (v == 1 && !setting(k)) own(k)
+        if (k == WIRELESS && v == 0 && setting(k)) sp.edit().remove(LATE).apply() // off again after having been on: nothing of ours is pending
         Settings.Global.putInt(app.contentResolver, k, v)
     }.onFailure { diag("both: $k=$v refused: ${AppLog.why(it)}") }.getOrDefault(false)
 
@@ -125,15 +170,15 @@ internal object Both : CallAudio {
         val w = wifi()
         return BothFacts(
             flag("on"), accessibilityOn(app) && (Build.VERSION.SDK_INT < 33 || app.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED),
-            w != null, setting(DEVELOPER), setting(ADB), setting(WIRELESS), flag("paired"), canWrite() || flag("granted"), flag("refused"), w != null && w == askedOn && !setting(WIRELESS), // on = the question was answered with a yes
+            w != null, setting(DEVELOPER), setting(ADB), setting(WIRELESS), flag("paired"), canWrite() || flag("granted"), flag("refused"),
+            asked.here(w) && !setting(WIRELESS), asked.resting(w) && !setting(WIRELESS), // on = the question was answered with a yes
             flag("usb_data"), !xiaomi || flag("autostart"), up, starting, deaf,
         )
     }
 
     val on get() = flag("on")
 
-    /** USB debugging is on after switching off: it was before, or the app may not turn it off. */
-    val usbStays get() = !flag("on") && flag("used") && setting(ADB)
+    val stays get() = stays(flag("on"), flag("used"), setting(ADB), setting(WIRELESS))
 
     // --- the recorder's side: any thread but the main one ---
 
@@ -180,7 +225,7 @@ internal object Both : CallAudio {
         diag("both: switched on developer=${setting(DEVELOPER)} usb=${setting(ADB)} wireless=${setting(WIRELESS)}")
         for (k in listOf(DEVELOPER, ADB, WIRELESS)) if (!setting(k)) own(k)
         sp.edit().putBoolean("on", true).putBoolean("used", true).remove("deaf").apply()
-        askedOn = null
+        asked.clear()
         look("switched on")
     }
 
@@ -287,7 +332,7 @@ internal object Both : CallAudio {
             sp.edit().putInt("refusals", n).putBoolean("paired", n < 2).apply()
         } else sp.edit().remove("refusals").apply()
         fails = if (refresh()) 0 else fails + 1
-        if (fails > 0 && facts().let { startNow(it, true, false) }) retryWait(fails)?.let { main.postDelayed(again, it) }
+        if (fails > 0 && facts().let { startNow(it.copy(resting = false), true, false) }) retryWait(fails)?.let { main.postDelayed(again, it) }
         changed()
     }
 
@@ -298,7 +343,7 @@ internal object Both : CallAudio {
         try {
             if (!found) {
                 set(ADB, 1) // first: it is what keeps adbd, and the process with it, when wireless debugging goes off
-                if (!wirelessOn(if (byHand) 25_000 else 3_000)) { askedOn = net; sp.edit().putBoolean("late", true).apply(); return "network_not_allowed" }
+                if (!wirelessOn(if (byHand) 25_000 else 3_000)) { asked.failed(net, sure = byHand); return "wireless_debugging_did_not_stay_on" }
             }
             Adb.shell(adbd() ?: return "no_port", key()).use { sh ->
                 if (!sh.proves(app.getExternalFilesDir(null))) return "not_the_shell"
@@ -332,16 +377,14 @@ internal object Both : CallAudio {
         val net = wifi()
         val ok = wirelessOn(25_000) && run { set(WIRELESS, 0); Thread.sleep(1_000); wirelessOn(4_000) }
         set(WIRELESS, 0)
-        askedOn = if (ok) null else net
-        if (!ok) sp.edit().putBoolean("late", true).apply() // the question may be answered after this: [settle] turns off what that answer turns on
+        if (ok) asked.clear() else asked.failed(net, sure = true)
         diag("both: this Wi-Fi is always allowed=$ok")
         return ok
     }
 
-    /** With the process running and the permission in hand: a pairing without an end, and wireless debugging off if a late answer turned it on. */
+    /** With the process running and the permission in hand: a pairing without an end. */
     private fun settle() {
         if (!canWrite()) return
-        if (flag("late") && setting(WIRELESS)) { set(WIRELESS, 0); askedOn = null; sp.edit().remove("late").apply() }
         runCatching { // the 7 days a pairing lasts are not counted again when it is used over Wi-Fi: without this the app would have to be paired every week
             val old = Settings.Global.getString(app.contentResolver, PAIRING_TIME)
             if (old != "0") { sp.edit().putString("pairing_time", old.orEmpty()).apply(); Settings.Global.putString(app.contentResolver, PAIRING_TIME, "0"); diag("both: the pairing has no end now") }
@@ -350,6 +393,7 @@ internal object Both : CallAudio {
 
     /** Turns wireless debugging on. Where Android does not know the Wi-Fi it puts the setting back to 0 and asks; it reads 1 again once the person allows it. */
     private fun wirelessOn(waitMs: Long): Boolean {
+        sp.edit().putBoolean(LATE, true).commit() // before the switch: the app may be killed with the question on the screen
         if (!set(WIRELESS, 1)) return false
         val end = SystemClock.elapsedRealtime() + waitMs
         do { Thread.sleep(1_500); if (setting(WIRELESS)) return true } while (SystemClock.elapsedRealtime() < end)

@@ -17,36 +17,56 @@ class BothSidesTest {
     private fun Route.callFor(ms: Long, peak: Int): Boolean { repeat((ms / 20).toInt()) { if (call(20, peak)) return true }; return false }
     private fun Route.micFor(ms: Long, peak: Int = 500): Boolean { repeat((ms / 20).toInt()) { if (mic(20, peak)) return true }; return false }
 
+    /** One try from the microphone: nothing, and back. */
+    private fun Route.vainTry() { opening(); assertTrue(callFor(Route.TRY_MS, 0)); toMic() }
+
     @Test fun aHealthyCallStaysOnTheCall() {
-        val r = Route()
-        assertFalse(r.callFor(Route.FIRST_MS - 20, 0)) // ringing
+        val r = Route(dialling = true)
+        assertFalse(r.callFor(Route.DIALLING_MS - 20, 0)) // ringing
         assertFalse(r.callFor(60_000, 900))
         assertFalse(r.callFor(Route.HEARD_MS - 20, 0)) // both quiet
         assertFalse(r.callFor(1_000, 900))
         assertEquals(SOURCE_CALL, r.source); assertFalse(r.deaf)
     }
 
-    @Test fun silenceGoesToTheMicrophoneAndComesBackWhenThereIsSound() {
-        val r = Route()
-        assertTrue(r.callFor(Route.FIRST_MS, QUIET_PEAK)); r.toMic()
-        assertFalse(r.micFor(Route.RETRY_MS - 20)); assertTrue(r.micFor(20))
-        assertTrue(r.callFor(Route.TRY_MS, 0)); r.toMic() // still ringing: only a moment away from the microphone
-        assertFalse(r.micFor(2 * Route.RETRY_MS - 20)); assertTrue(r.micFor(20)) // later each time
-        assertFalse(r.callFor(120_000, 700)) // answered
-        assertEquals("$SOURCE_CALL+$SOURCE_MIC", r.source); assertFalse(r.deaf)
-        assertTrue(r.callFor(Route.HEARD_MS, 0)); r.toMic() // on hold
-        assertTrue(r.micFor(Route.RETRY_MS)) // and the wait starts small again
+    /** A phone whose call source is silent until the other person answers: however long it rings, the other side is there [Route.RETRY_MS] later at most. */
+    @Test fun afterTheAnswerTheOtherSideIsMissingAtMostFiveSeconds() {
+        for (rings in 9_000L..90_000L step 1_000) {
+            val r = Route(dialling = true)
+            var t = 0L; var onCall = true
+            while (true) {
+                t += 20
+                val peak = if (t > rings) 900 else 0
+                if (onCall) { if (r.call(20, peak)) { r.toMic(); onCall = false }; if (r.heard) break } else if (r.mic(20, 500)) { r.opening(); onCall = true }
+            }
+            assertTrue("rang $rings, heard at $t", t - rings <= Route.RETRY_MS + 40)
+        }
     }
 
-    @Test fun aSourceThatNeverSoundsIsLeftAloneAndRemembered() {
+    /** What a call that came in loses of its microphone when the source is silent: 2 s at once and 0.7 s in each of four tries. */
+    @Test fun anAnsweredCallWithASilentSourceLosesLittle() {
         val r = Route()
-        assertTrue(r.callFor(Route.FIRST_MS, 0)); r.toMic()
-        repeat(Route.TRIES) { assertTrue(r.micFor(Route.RETRY_MAX_MS)); assertTrue(r.callFor(Route.TRY_MS, 0)); r.toMic() }
-        assertFalse(r.micFor(3_600_000)) // the microphone keeps the rest of the call
-        assertEquals(SOURCE_MIC, r.source); assertTrue(r.deaf)
-        assertTrue(r.callMs <= Route.FIRST_MS + Route.TRIES * Route.TRY_MS) // all a phone that does not hand calls over costs
-        val unanswered = Route().apply { callFor(Route.FIRST_MS, 0); micFor(60_000) }
-        assertFalse(unanswered.deaf) // nobody answered: says nothing about the phone
+        assertTrue(r.callFor(Route.ANSWERED_MS, QUIET_PEAK)); r.toMic()
+        repeat(Route.ANSWERED_TRIES) { assertFalse(r.micFor(Route.RETRY_MS - 20)); assertTrue(r.mic(20, 500)); r.vainTry() }
+        assertFalse(r.micFor(3_600_000)) // the microphone keeps the rest
+        assertEquals(4_800L, r.callMs); assertEquals(SOURCE_MIC, r.source); assertTrue(r.deaf)
+        val out = Route(dialling = true)
+        assertTrue(out.callFor(Route.DIALLING_MS, 0)); out.toMic()
+        repeat(Route.DIALLING_TRIES) { assertTrue(out.micFor(Route.RETRY_MS)); out.vainTry() }
+        assertFalse(out.micFor(3_600_000)); assertEquals(19_200L, out.callMs)
+    }
+
+    @Test fun aHoldIsWaitedForAndTriedLessOften() {
+        val r = Route()
+        assertFalse(r.callFor(10_000, 700)); assertTrue(r.callFor(Route.HEARD_MS, 0)); r.toMic()
+        for (wait in listOf(5_000L, 10_000, 20_000, 20_000)) { assertFalse(r.micFor(wait - 20)); assertTrue(r.mic(20, 500)); r.vainTry() }
+        assertTrue(r.micFor(Route.RETRY_MAX_MS)); r.opening(); assertFalse(r.callFor(120_000, 700)) // back, however long it was
+        assertEquals("$SOURCE_CALL+$SOURCE_MIC", r.source)
+    }
+
+    @Test fun onlyALongSilentCallSaysThePhoneIsDeaf() {
+        assertFalse(Route(dialling = true).apply { callFor(Route.DIALLING_MS, 0); toMic(); micFor(60_000) }.deaf) // nobody answered
+        assertFalse(Route().apply { micFor(600_000) }.deaf) // no process: the source had no chance
         assertEquals(1, deafCalls(0, false, true)); assertEquals(2, deafCalls(2, false, false)); assertEquals(0, deafCalls(2, true, false))
     }
 
@@ -54,15 +74,16 @@ class BothSidesTest {
         val r = Route()
         r.micFor(300_000)
         r.began()
-        assertTrue(r.mic(20, 500))
-        assertFalse(r.callFor(10_000, 800))
+        assertTrue(r.mic(20, 500)); r.opening()
+        assertFalse(r.callFor(Route.TRY_MS - 20, 0)); assertFalse(r.callFor(10_000, 800))
         assertEquals("$SOURCE_CALL+$SOURCE_MIC", r.source)
     }
 
-    @Test fun withoutTheProcessNothingChanges() {
+    /** A process that is not there costs no try: it is asked for every five seconds for as long as the call lasts. */
+    @Test fun anAbsentProcessIsAskedForUntilTheEnd() {
         val r = Route()
-        r.micFor(600_000)
-        assertEquals(SOURCE_MIC, r.source); assertFalse(r.deaf) // the call source had no chance
+        repeat(200) { assertTrue(r.micFor(Route.RETRY_MS)) }
+        assertEquals(SOURCE_MIC, r.source); assertFalse(r.deaf)
     }
 
     // --- the port: who may ask, and what comes ---
@@ -76,6 +97,7 @@ class BothSidesTest {
         @Volatile var broken = false
         override fun read(b: ByteArray): Int { while (true) { blocks.poll(5, TimeUnit.MILLISECONDS)?.let { it.copyInto(b); return it.size }; if (broken) return -6; if (stopped) return 0 } }
         override fun stop() { stopped = true }
+        override fun close() {}
     }
 
     private fun process(open: () -> Capture = { Fake() }, quit: () -> Unit = {}): Int {
@@ -123,6 +145,18 @@ class BothSidesTest {
         CallLink.open(process({ f }), token).first!!.close()
         val end = System.nanoTime() + 3_000_000_000; while (!f.stopped && System.nanoTime() < end) Thread.sleep(10)
         assertTrue(f.stopped)
+    }
+
+    /** The phone takes longer to open the call's audio than the app waits: the app goes on with the microphone, and the process must not keep a capture nobody listens to. */
+    @Test fun aSlowOpeningDoesNotLeaveTheProcessBusy() {
+        val slow = Fake()
+        var first = true
+        val port = process({ if (first) { first = false; Thread.sleep(1_900); slow } else Fake() })
+        assertEquals(null to null, CallLink.open(port, token))
+        val end = System.nanoTime() + 6_000_000_000; while (!slow.stopped && System.nanoTime() < end) Thread.sleep(10)
+        assertTrue("still capturing for nobody", slow.stopped)
+        while (CallLink.say(port, token, CallWire.PING) != CallWire.OK && System.nanoTime() < end) Thread.sleep(20)
+        assertNotNull(CallLink.open(port, token).first)
     }
 
     @Test fun nobodyWithoutTheTokenGetsAnything() {
@@ -191,6 +225,25 @@ class BothSidesTest {
         assertEquals(BothState.Setup, bothState(home.copy(paired = false))) // the phone forgot the pairing: the code again
         assertEquals(BothState.Deaf, bothState(home.copy(alive = true, deaf = true))); assertEquals(BothState.Off, bothState(home.copy(on = false, alive = true)))
         assertEquals(listOf(null, 30_000L, 120_000L, 300_000L, null), (0..4).map(::retryWait))
+    }
+
+    /** After a boot the Wi-Fi may not be ready: one failure is tried again half a minute later; the second is Android asking, and is not repeated on this connection. */
+    @Test fun oneFailureOfWirelessDebuggingIsNotYetAQuestion() {
+        var t = 1_000L
+        val a = Asked<String> { t }
+        val home = BothFacts(on = true, paired = true, granted = true)
+        fun go(net: String = "home", byHand: Boolean = false) = startNow(home.copy(askedHere = a.here(net), resting = a.resting(net)), true, byHand)
+        assertTrue(go())
+        a.failed("home"); assertFalse(go()); assertTrue(go(byHand = true)); assertTrue(go("work")); assertFalse(a.here("home"))
+        t += Asked.REST_MS; assertTrue(go()); assertTrue(retryWait(1)!! >= Asked.REST_MS)
+        a.failed("home"); t += 3_600_000; assertFalse(go()); assertTrue(a.here("home"))
+        a.failed("work"); assertFalse(a.here("work")); a.clear(); assertTrue(go())
+        a.failed("home", sure = true); assertTrue(a.here("home")) // with the person there it was asked for 25 s
+    }
+
+    @Test fun whatStaysOnIsNamed() {
+        assertNull(stays(true, true, true, true)); assertNull(stays(false, false, true, true)); assertNull(stays(false, true, false, false))
+        assertEquals(listOf(Stays.Usb, Stays.Wireless, Stays.Both), listOf(stays(false, true, true, false), stays(false, true, false, true), stays(false, true, true, true)))
     }
 
     @Test fun readsWhatTheShellSaid() {

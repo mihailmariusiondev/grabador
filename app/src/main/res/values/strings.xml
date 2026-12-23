@@ -416,7 +416,10 @@
     <string name="both_optional">Opcional. Sin esto, Grabador graba igual que siempre, con el micrófono.</string>
     <string name="both_why">Con auriculares o sin altavoz, el micrófono solo oye tu voz. Con esto se graba también a la otra persona. Se prepara una vez, sin ordenador, y luego va solo.</string>
     <string name="both_note">Mientras esté activado, la «depuración USB» del móvil se queda encendida. Alguna app de banco puede quejarse: apaga este interruptor y vuelve a abrirla.</string>
-    <string name="both_usb_stays">La depuración USB sigue encendida, porque ya lo estaba antes o porque el móvil no deja apagarla desde aquí. Alguna app de banco puede quejarse: se apaga en Opciones de desarrollador.</string>
+    <string name="both_note_halfway">Si lo dejas a medias, la «depuración USB» y la «depuración inalámbrica» del móvil se quedan encendidas: apágalas tú en Opciones de desarrollador. Alguna app de banco puede quejarse.</string>
+    <string name="both_stays_usb">La depuración USB sigue encendida, porque ya lo estaba antes o porque el móvil no deja apagarla desde aquí. Alguna app de banco puede quejarse: se apaga en Opciones de desarrollador.</string>
+    <string name="both_stays_wireless">La depuración inalámbrica sigue encendida, porque ya lo estaba antes o porque el móvil no deja apagarla desde aquí. Alguna app de banco puede quejarse: se apaga en Opciones de desarrollador.</string>
+    <string name="both_stays_both">La depuración USB y la depuración inalámbrica siguen encendidas, porque ya lo estaban antes o porque el móvil no deja apagarlas desde aquí. Alguna app de banco puede quejarse: se apagan en Opciones de desarrollador.</string>
     <string name="both_step">Paso %1$d de %2$d</string>
     <string name="both_step_extra">Falta solo esto</string>
     <string name="both_switch">Grabar los dos lados</string>
