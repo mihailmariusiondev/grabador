@@ -106,7 +106,9 @@ class BothSwitchTest {
         sp.edit().putBoolean("on", true).putBoolean("paired", true).putBoolean("granted", true).putString("token", token).putInt("port", process {}).commit()
         assertTrue(Both.alive()); assertFalse(Both.facts().proven)
         Both.judged(Route().apply { call(20, 900) }); assertTrue(Both.facts().proven)
-        val mic = Route().apply { repeat(100) { mic(128, 300) } }
+        val short = Route().apply { repeat(100) { mic(128, 300) } } // 13 s
+        repeat(2 * DEAF_CALLS) { assertNull(Both.open()); Both.judged(short); assertFalse(Both.facts().proven) } // no promise after them, but they switch nothing off
+        val mic = Route().apply { repeat(800) { mic(128, 300) } }
         repeat(DEAF_CALLS) { i ->
             assertEquals(BothState.Ready, bothState(Both.facts()))
             assertNull(Both.open()); Both.judged(mic); assertFalse("after refusal $i", Both.facts().proven)

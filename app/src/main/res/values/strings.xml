@@ -462,6 +462,7 @@
     <string name="both_l_ready">Llamadas: se graban los dos lados.</string>
     <string name="both_l_unproven">Llamadas: preparado para grabar los dos lados; lo confirmará la próxima llamada.</string>
     <string name="both_n_yes">WhatsApp y otras apps: también, si la app lo permite.</string>
+    <string name="both_n_only">WhatsApp y otras apps: los dos lados, si la app lo permite.</string>
     <string name="both_n_no">WhatsApp y otras apps: solo el micrófono, este Android no deja más.</string>
     <string name="both_n_old">WhatsApp y otras apps: solo el micrófono hasta que te conectes a la wifi de casa una vez.</string>
     <string name="both_l_deaf">Llamadas: solo el micrófono. Este móvil no dio el sonido de las últimas llamadas.</string>
@@ -480,7 +481,7 @@
     <string name="both_code_failed">No se pudo conectar</string>
     <string name="both_code_again">Cierra la ventana del código y toca otra vez «Vincular dispositivo con código»: saldrá uno nuevo y podrás escribirlo aquí.</string>
     <string name="both_ready">Listo para grabar los dos lados</string>
-    <string name="both_ready_body">Ya puedes salir de Ajustes. Haz una llamada de prueba: al terminar, Grabador dice si se oye a los dos.</string>
+    <string name="both_ready_body">Ya puedes salir de Ajustes. Haz una llamada de prueba y escúchala para confirmar que se oye a los dos.</string>
     <string name="both_refused">Preparado, pero el móvil no da el sonido de las llamadas</string>
     <string name="both_refused_body">Las llamadas se siguen grabando con el micrófono. En Grabador, Ajustes, Diagnóstico, «Comprobar» dice el motivo.</string>
     <string name="both_stuck">No se ha podido cerrar del todo: reinicia el móvil para terminarlo.</string>

@@ -61,7 +61,7 @@ fun bothLine(v: BothView): List<Int> {
         BothState.Setup -> listOf(R.string.both_l_setup)
         BothState.Starting -> listOf(R.string.both_l_starting)
         BothState.Ready -> listOf(if (v.proven) R.string.both_l_ready else R.string.both_l_unproven, net)
-        BothState.Deaf -> listOf(R.string.both_l_deaf, net)
+        BothState.Deaf -> listOf(R.string.both_l_deaf, if (net == R.string.both_n_yes) R.string.both_n_only else net) // after «solo el micrófono», «también» would say the opposite
         BothState.NeedsWifi -> listOf(R.string.both_l_wifi)
         BothState.Down -> listOf(R.string.both_l_down)
     }

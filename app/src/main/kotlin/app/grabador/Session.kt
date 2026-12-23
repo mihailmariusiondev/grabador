@@ -144,10 +144,13 @@ class Brain(private val makeId: () -> String = ::newId) {
         }
         else -> {
             voipOn = false
-            if (call <= CALL_STATE_IDLE) { voipDone = false; voipHeld = false } // over for good; while a phone call rings or goes on it may only be waiting
+            voipGone()
             if (voip) stop(id, "voip_end") else Act.None
         }
     }
+
+    /** The internet call's mode has been off for longer than it flickers inside one call: the call is over, and the next one is another. While a phone call rings or goes on it may only be waiting. */
+    fun voipGone() { if (!voipOn && call <= CALL_STATE_IDLE) { voipDone = false; voipHeld = false } }
 
     fun userStart(): Act = start(Act.Start(makeId(), "manual", null, false))
 
@@ -399,7 +402,9 @@ class Route(private var dialling: Boolean = false) {
     fun began() { wait = 0; tries = 0; dialling = true }
 
     /** The call source has had its chance in a recording worth judging and stayed silent. */
-    val deaf get() = !heard && callMs > 0 && callMs + micMs >= DEAF_MS
+    val deaf get() = !heard && callMs > 0 && long
+    /** Long enough to judge the phone by it. */
+    val long get() = callMs + micMs >= DEAF_MS
 
     /** What the recording was made from: the call source counts only when it gave sound. */
     val source get() = when { !heard -> SOURCE_MIC; micMs == 0L -> SOURCE_CALL; else -> "$SOURCE_CALL+$SOURCE_MIC" }

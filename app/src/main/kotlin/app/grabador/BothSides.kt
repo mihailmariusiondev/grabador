@@ -220,12 +220,12 @@ internal object Both : CallAudio {
 
     @Volatile private var refused = false // the process was there and the phone did not let it open the call, in this recording
 
-    /** A recording ended: what it says about this phone's calls. A refusal says as much as silence. */
+    /** A recording ended: what it says about this phone's calls. A refusal says as much as silence, and like it counts only in a call of some length. */
     fun judged(r: Route) {
         val before = sp.getInt("deaf", 0)
         val bad = r.deaf || (refused && !r.heard)
         refused = false
-        val n = deafCalls(before, r.heard, bad)
+        val n = deafCalls(before, r.heard, bad && r.long)
         if (n != before || (r.heard || bad) && r.heard != flag("proven")) {
             sp.edit().putInt("deaf", n).putBoolean("proven", if (bad) false else r.heard || flag("proven")).apply()
             diag("both: calls without their audio in a row=$n heard=${r.heard} refused_or_silent=$bad"); changed()

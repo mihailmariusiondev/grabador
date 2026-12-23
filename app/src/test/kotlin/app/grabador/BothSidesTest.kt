@@ -225,7 +225,7 @@ class BothSidesTest {
         assertEquals(listOf(R.string.both_l_unproven, R.string.both_n_yes), line(false, net = true))
         assertEquals(listOf(R.string.both_l_ready, R.string.both_n_yes), line(true, net = true))
         assertEquals(listOf(R.string.both_l_ready, R.string.both_n_no), line(true)); assertEquals(listOf(R.string.both_l_ready, R.string.both_n_old), line(true, old = true))
-        assertEquals(listOf(R.string.both_l_deaf, R.string.both_n_yes), line(true, net = true, state = BothState.Deaf))
+        assertEquals(listOf(R.string.both_l_deaf, R.string.both_n_only), line(true, net = true, state = BothState.Deaf))
     }
 
     @Test fun whatAnInternetCallWasRecordedFrom() {

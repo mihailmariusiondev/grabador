@@ -199,6 +199,16 @@ class SessionTest {
         val m = brain(); m.onCall(IDLE, true); m.userStart(); m.onVoip(true, true); m.userStop("id0"); assertEquals(Act.None, m.closed("id0")); assertFalse(m.voipWaits) // by hand, over a call
     }
 
+    /** Stopped by hand, hung up, and another internet call at once: that one is recorded; a flicker of the mode inside the stopped call starts nothing. */
+    @Test fun aNewInternetCallSoonAfterAStoppedOneIsRecorded() {
+        val b = brain(); b.onCall(IDLE, true); b.onVoip(true, true); b.userStop("id0"); b.closed("id0")
+        b.voipEnding(4_000); assertEquals(Act.None, b.onVoip(true, true)) // back within a moment
+        b.voipGone(); assertEquals(Act.None, b.onVoip(true, true)) // a late timer with the mode on changes nothing
+        b.voipEnding(8_000); b.voipGone(); assertTrue(b.onVoip(true, true) is Act.Start) // gone for a second and a half: another call, before the four seconds
+        val r = brain(); r.onCall(IDLE, true); r.onVoip(true, true); r.userStop("id0"); r.closed("id0"); r.voipEnding(4_000); r.onCall(RINGING, true); r.voipGone(); r.onCall(IDLE, true)
+        assertEquals(Act.None, r.onVoip(true, true)) // a phone call that rang over the stopped one
+    }
+
     /** A microphone that fails is not tried for ever by a call that goes on. */
     @Test fun aFailureIsNotRepeated() {
         val b = brain(); b.onCall(IDLE, true); b.onVoip(true, true); assertEquals(Act.None, b.startFailed("id0")); assertFalse(b.voipWaits)

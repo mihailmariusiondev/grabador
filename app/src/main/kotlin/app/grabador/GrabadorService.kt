@@ -49,6 +49,7 @@ class GrabadorService : AccessibilityService() {
         private const val LONG_PRESS_MS = 600L
         private const val QUIET_FALLBACK_MS = 8_000L
         private const val VOIP_END_GRACE_MS = 4_000L // a VoIP app may drop the audio mode for a moment inside one call
+        private const val VOIP_FLICKER_MS = 1_500L // how long the mode can be off inside one call while its route changes (JemRec waits as long, Voip.java END_CONFIRM_MS)
         private const val VOIP_AGAIN_MS = 2_000L // a phone call's end and its audio mode's come one after the other
         private const val VOIP_APP_WINDOW_MS = 120_000L // a call notification this long before the recording (ringing) still names its app
         const val EXTRA_ID = "id"
@@ -85,9 +86,10 @@ class GrabadorService : AccessibilityService() {
     private val modeListener = AudioManager.OnModeChangedListener { mode ->
         diag("audio mode ${modeName(mode)} auto=${prefs.auto}")
         this.mode = mode
-        handler.removeCallbacks(voipEnded)
+        handler.removeCallbacks(voipEnded); handler.removeCallbacks(voipGone)
         if (mode == AudioManager.MODE_IN_COMMUNICATION) { netCall = true; act(brain.onVoip(true, prefs.auto)) } else {
             act(brain.voipEnding(SystemClock.elapsedRealtime() + VOIP_END_GRACE_MS, phone = mode == AudioManager.MODE_IN_CALL)) // the bubble and the notification count down to the stop
+            handler.postDelayed(voipGone, VOIP_FLICKER_MS)
             handler.postDelayed(voipEnded, VOIP_END_GRACE_MS)
             syncBubble(); syncNotification()
         }
@@ -95,6 +97,7 @@ class GrabadorService : AccessibilityService() {
     }
     /** An internet call that began inside a phone call and outlived it by a moment is a call of its own. */
     private val voipAgain = Runnable { if (mode == AudioManager.MODE_IN_COMMUNICATION && brain.voipWaits) act(brain.onVoip(true, prefs.auto)) }
+    private val voipGone = Runnable { brain.voipGone() }
     private val voipEnded = Runnable { netCall = false; act(brain.onVoip(false, prefs.auto)); syncSources() }
 
     /** A phone call that the modem carries. One that Android plays like an app's (some internet calls are phone calls to Android, Meet's for one) has nothing in the phone call source: it is an internet call here. */
