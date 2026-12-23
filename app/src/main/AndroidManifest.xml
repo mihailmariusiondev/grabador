@@ -16,7 +16,7 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
-    <!-- never granted by Android itself: only by hand over adb (README, "Phones that stop the service"); with it [Repair] restarts a stuck accessibility service -->
+    <!-- never granted by Android itself: by the setup of "Grabar los dos lados" or by hand over adb (README); with it the call audio process starts again after a reboot and [Repair] restarts a stuck accessibility service -->
     <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" tools:ignore="ProtectedPermissions" />
 
     <!-- androidx.core adds this self-signature permission for a receiver API this app never calls. -->
@@ -52,6 +52,8 @@
         </activity>
 
         <receiver android:name=".StopReceiver" android:exported="false" />
+        <!-- the pairing code typed in the notification of "Grabar los dos lados" -->
+        <receiver android:name=".CodeReceiver" android:exported="false" />
 
         <service
             android:name="androidx.work.impl.foreground.SystemForegroundService"

@@ -183,7 +183,7 @@ private fun Info(r: Item, backup: Boolean) {
     SectionTitle(Icons.Rounded.Info, R.string.info_title, Modifier.padding(top = Spacing.xl, bottom = Spacing.xs))
     row(Icons.Rounded.Timer, R.string.info_duration, r.durationMs.takeIf { it > 0 }?.let(::mmss) ?: none)
     row(Icons.Rounded.Storage, R.string.info_size, r.sizeBytes.takeIf { it > 0 }?.let(::sizeText) ?: none)
-    row(Icons.Rounded.Mic, R.string.info_source, r.fact?.let { it.source + if (it.fgs == "bubble") " · " + stringResource(R.string.info_fgs_bubble) else "" } ?: none)
+    row(Icons.Rounded.Mic, R.string.info_source, r.fact?.let { stringResource(sourceName(it.source)) + " (${it.source})" + if (it.fgs == "bubble") " · " + stringResource(R.string.info_fgs_bubble) else "" } ?: none)
     row(Icons.Rounded.VolumeUp, R.string.info_route, route)
     row(Icons.Rounded.SettingsVoice, R.string.info_input, r.fact?.input?.takeIf { it.isNotEmpty() }?.split(',')?.map { stringResource(inputName(it)) }?.joinToString(" → ") ?: none)
     row(Icons.Rounded.GraphicEq, R.string.info_level, listOfNotNull(
@@ -208,6 +208,8 @@ private fun InfoRow(icon: ImageVector, label: Int, value: String) {
         }
     }
 }
+
+private fun sourceName(source: String) = when (source) { SOURCE_CALL -> R.string.source_both; "$SOURCE_CALL+$SOURCE_MIC" -> R.string.source_mixed; else -> R.string.source_mic }
 
 private fun inputName(label: String) = when (label) { "mic" -> R.string.input_mic; "bt" -> R.string.input_bt; "wired" -> R.string.input_wired; else -> R.string.input_other }
 

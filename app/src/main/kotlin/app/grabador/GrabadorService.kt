@@ -66,7 +66,7 @@ class GrabadorService : AccessibilityService() {
     private val brain = Brain()
     private var recorder: Recorder? = null
     private var cancelled: String? = null // a stop that arrived while the start was still waiting for Android's foreground answer
-    private var callState = TelephonyManager.CALL_STATE_IDLE // for the bubble only
+    @Volatile private var callState = TelephonyManager.CALL_STATE_IDLE
     private var numberListening = false
     private var listening = false
     private var bubble: Bubble? = null
@@ -74,6 +74,7 @@ class GrabadorService : AccessibilityService() {
     private var forceBubble = false // set when Android refused the mic foreground start: a visible window may allow it
     private var fellBack = false // the headset microphone gave only silence: this recording stays on the phone's own
     private var earpieceMs = 0L // time the current call recording spent with the call on the earpiece
+    private var onBluetooth = false // the call was on a Bluetooth headset at some point
     private var modeListening = false
     @Volatile private var callApp: Pair<String, Long>? = null // package and wall time of the last call-category notification outside a telephony call
 
@@ -92,7 +93,9 @@ class GrabadorService : AccessibilityService() {
     private val callback = object : TelephonyCallback(), TelephonyCallback.CallStateListener {
         override fun onCallStateChanged(state: Int) {
             diag("call state ${callName(state)} auto=${prefs.auto}")
-            callState = state; act(brain.onCall(state, prefs.auto))
+            callState = state
+            act(brain.onCall(state, prefs.auto))
+            recorder?.inCall = state == TelephonyManager.CALL_STATE_OFFHOOK // after the stop, which takes the last of the call's audio
         }
     }
 
@@ -108,6 +111,8 @@ class GrabadorService : AccessibilityService() {
     /** The call is on the earpiece right now (the other side may not be heard), from the 2-second route check. */
     @Volatile var onEarpiece = false
         private set
+    /** Both sides of the call are being recorded right now; null = no phone call, or the feature is off: nothing to say. */
+    val twoSided get() = recorder?.takeIf { it.inCall && Both.on }?.twoSided
 
     override fun onServiceConnected() {
         diag("accessibility service connected")
@@ -122,6 +127,7 @@ class GrabadorService : AccessibilityService() {
             createNotificationChannel(NotificationChannel(CHANNEL, getString(R.string.app_name), NotificationManager.IMPORTANCE_MIN).apply { setShowBadge(false) })
         }
         listenForVoip()
+        Both.watch(); Both.kick("service") // after a boot this is the first the app hears
         recover()
         handler.postDelayed(::recover, 60_000) // a raw file a dying process left a moment ago, or one a full disk could not save
         refresh()
@@ -168,6 +174,7 @@ class GrabadorService : AccessibilityService() {
         if (numberListening) getSystemService(TelephonyManager::class.java).listen(numberListener, PhoneStateListener.LISTEN_NONE)
         numberListening = false
         removeBubble()
+        Both.unwatch()
         super.onDestroy()
     }
 
@@ -241,7 +248,7 @@ class GrabadorService : AccessibilityService() {
     private fun open(a: Act.Start, fgs: String) {
         if (cancelled == a.id) return abandon(a.id)
         Thread({
-            val r = runCatching { getSystemService(AudioManager::class.java).let { am -> Recorder(this, File(Library.pendingDir(this), "${a.id}.aac"), am, wantedInput(am)) } }
+            val r = runCatching { getSystemService(AudioManager::class.java).let { am -> Recorder(this, File(Library.pendingDir(this), "${a.id}.aac"), am, wantedInput(am), callState == TelephonyManager.CALL_STATE_OFFHOOK, Both) } }
             handler.post {
                 r.onFailure { diag("recorder start failed", it); fail(a, R.string.rec_failed, "rec") }.onSuccess { opened(a, fgs, it) }
             }
@@ -250,12 +257,14 @@ class GrabadorService : AccessibilityService() {
 
     private fun opened(a: Act.Start, fgs: String, r: Recorder) {
         if (cancelled == a.id) { r.stop(); Thread { r.join(); r.file.delete() }.start(); return abandon(a.id) }
-        diag("recording started id=${a.id} kind=${a.kind} fgs=$fgs source=$SOURCE_NAME")
-        facts.put(a.id, Fact(SOURCE_NAME, fgs))
+        diag("recording started id=${a.id} kind=${a.kind} fgs=$fgs source=${if (r.twoSided) SOURCE_CALL else SOURCE_MIC}")
+        facts.put(a.id, Fact(if (r.twoSided) SOURCE_CALL else SOURCE_MIC, fgs)) // what it really was is known at the end
         recorder = r
+        r.inCall = callState == TelephonyManager.CALL_STATE_OFFHOOK // it may have changed while it opened
         fellBack = false
         error = null
         earpieceMs = 0
+        onBluetooth = false
         onEarpiece = false
         shownGrace = null
         live = Live(a.id, a.kind, r.startedAt, if (a.kind == "entrante") a.number else null)
@@ -300,23 +309,24 @@ class GrabadorService : AccessibilityService() {
     }.getOrNull()
 
     /**
-     * Remembers a Bluetooth route and counts the time a call spends on the earpiece: in both the far end cannot be heard.
+     * Remembers a Bluetooth route and counts the time a call spends on the earpiece: in both the microphone cannot hear the far end (with the call's own audio it is not missing).
      * AudioManager.getCommunicationDevice: https://developer.android.com/reference/android/media/AudioManager#getCommunicationDevice()
      */
     private fun noteRoute(id: String) {
         runCatching { // a failed route read must never cost the recording
             val am = getSystemService(AudioManager::class.java)
             val comm = am.communicationDevice?.type
-            if (recorder?.routedType in BLUETOOTH || comm in BLUETOOTH) marks.add(Marks.BT, id)
-            val label = if (recorder?.routedType in BLUETOOTH || comm in BLUETOOTH) "bt" else routeLabel(comm)
             val r = recorder
+            val bt = r?.routedType in BLUETOOTH || comm in BLUETOOTH
+            onBluetooth = onBluetooth || bt
+            val label = if (bt) "bt" else routeLabel(comm)
             if (r != null) {
-                if (!fellBack && r.preferred != null && SystemClock.elapsedRealtime() - r.startedAt > QUIET_FALLBACK_MS && r.peakMax <= QUIET_PEAK) { fellBack = true; r.prefer(null) }
+                if (!fellBack && r.preferred != null && r.route.micMs > QUIET_FALLBACK_MS && r.route.micPeak <= QUIET_PEAK) { fellBack = true; r.prefer(null) }
                 wantedInput(am).let { if (it?.id != r.preferred?.id) r.prefer(it) } // a headset connected or removed mid-call
                 routeLabel(r.routedType)?.let { got -> facts.update(id) { f -> if (f.input.substringAfterLast(',') == got) f else f.copy(input = if (f.input.isEmpty()) got else "${f.input},$got") } }
             }
             if (label != null) facts.update(id) { f -> if (f.route.substringAfterLast(',') == label) f else f.copy(route = if (f.route.isEmpty()) label else "${f.route},$label") }
-            onEarpiece = earpieceSample(live?.kind, comm)
+            onEarpiece = r?.twoSided != true && earpieceSample(live?.kind, comm)
             if (onEarpiece) earpieceMs += 2000
         }
     }
@@ -340,7 +350,10 @@ class GrabadorService : AccessibilityService() {
         if (r == null) { cancelled = id; return } // still waiting for the foreground answer: promote() abandons it
         val ambiguous = brain.ambiguous
         facts.update(id) { it.copy(stopBy = by) } // the saved line and the txrun record name who ended it
-        if (earpieceMs >= EARPIECE_MARK_MS) marks.add(Marks.EARPIECE, id)
+        if (!r.route.heard) { // «solo se oye tu voz» is about the microphone: not for a recording that had the call's own audio
+            if (onBluetooth) marks.add(Marks.BT, id)
+            if (earpieceMs >= EARPIECE_MARK_MS) marks.add(Marks.EARPIECE, id)
+        }
         live = live?.copy(stopping = true)
         r.stop()
         Thread {
@@ -363,7 +376,8 @@ class GrabadorService : AccessibilityService() {
         try {
             val m = recs[id] ?: return
             if (r.broken) marks.add(Marks.INTERRUPTED, id)
-            facts.update(id) { it.copy(peak = r.peakMax) }
+            facts.update(id) { it.copy(peak = r.peakMax, source = r.route.source) }
+            Both.judged(r.route)
             r.silenceMark()?.let { marks.add(it, id) }
             val final = when {
                 m.kind == "manual" -> m
@@ -373,7 +387,7 @@ class GrabadorService : AccessibilityService() {
             }
             recs[id] = final
             val saved = Library.save(this, r.file, fileName(final.start, final.kind, final.number, id), id)
-            diag("recording $id saved=$saved kind=${final.kind} numberKnown=${final.number != null} peak=${r.peakMax} broken=${r.broken} silence=${r.silenceMark()} stop_by=$by")
+            diag("recording $id saved=$saved kind=${final.kind} numberKnown=${final.number != null} source=${r.route.source} call_s=${r.route.callMs / 1000} mic_s=${r.route.micMs / 1000} peak=${r.peakMax} broken=${r.broken} silence=${r.silenceMark()} stop_by=$by")
             Feed.add(Feed.SAVED, final.kind)
             if (saved == Library.Saved.Failed) {
                 handler.post { error = R.string.save_failed }

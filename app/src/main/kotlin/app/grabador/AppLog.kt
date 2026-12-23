@@ -96,7 +96,7 @@ fun diagState(c: Context, why: String, force: Boolean = false) {
     val state = "mic=${granted(android.Manifest.permission.RECORD_AUDIO)} phone=${granted(android.Manifest.permission.READ_PHONE_STATE)} calllog=${granted(android.Manifest.permission.READ_CALL_LOG)} " +
         "audio=${granted(AUDIO_READ)} notif=${granted(android.Manifest.permission.POST_NOTIFICATIONS)} accessibility=${accessibilityOn(c)} service=${GrabadorService.instance != null} " +
         "battery=${c.getSystemService(android.os.PowerManager::class.java).isIgnoringBatteryOptimizations(c.packageName)} auto=${prefs.auto} bubble=${prefs.bubble} " +
-        "geminiKeys=${prefs.geminiKeys.size} server=${prefs.backup?.url?.removePrefix("https://") ?: "none"}"
+        "both=${bothState(Both.facts())} geminiKeys=${prefs.geminiKeys.size} server=${prefs.backup?.url?.removePrefix("https://") ?: "none"}"
     if (force || state != lastState) { lastState = state; diag("state ($why) $state") }
 }
 
@@ -119,6 +119,7 @@ class GrabadorApp : Application() {
     override fun onCreate() {
         super.onCreate()
         AppLog.init(this)
+        Both.init(this)
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { t, e -> diag("uncaught in thread ${t.name}", e); AppLog.flush(); previous?.uncaughtException(t, e) }
         val version = runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull()

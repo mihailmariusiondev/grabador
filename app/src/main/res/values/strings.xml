@@ -410,4 +410,80 @@
     <string name="more_options">Más opciones</string>
     <string name="seek_to">Reproducir desde %1$s</string>
     <string name="rec_actions">Acciones de la grabación</string>
+    <!-- 1.23.0: both sides of a phone call -->
+    <string name="both_title">Grabar los dos lados de la llamada</string>
+    <string name="both_section">Los dos lados de la llamada</string>
+    <string name="both_optional">Opcional. Sin esto, Grabador graba igual que siempre, con el micrófono.</string>
+    <string name="both_why">Con auriculares o sin altavoz, el micrófono solo oye tu voz. Con esto se graba también a la otra persona. Se prepara una vez, sin ordenador, y luego va solo.</string>
+    <string name="both_note">Mientras esté activado, la «depuración USB» del móvil se queda encendida. Alguna app de banco puede quejarse: apaga este interruptor y vuelve a abrirla.</string>
+    <string name="both_usb_stays">La depuración USB sigue encendida, porque ya lo estaba antes o porque el móvil no deja apagarla desde aquí. Alguna app de banco puede quejarse: se apaga en Opciones de desarrollador.</string>
+    <string name="both_step">Paso %1$d de %2$d</string>
+    <string name="both_step_extra">Falta solo esto</string>
+    <string name="both_switch">Grabar los dos lados</string>
+    <string name="both_open_btn">Abrir ajustes</string>
+    <string name="both_perms_btn">Dar permiso</string>
+    <string name="both_done_btn">Ya está activado</string>
+    <string name="both_check_btn">Comprobar</string>
+    <string name="both_ask_btn">Preguntar otra vez</string>
+    <string name="both_try">Probar ahora</string>
+
+    <string name="both_s_perms">Permite Accesibilidad y Avisos</string>
+    <string name="both_h_perms">Accesibilidad sirve para notar las llamadas. Los avisos, para que luego escribas un código en uno de ellos.</string>
+    <string name="both_s_wifi">Conéctate a la wifi de casa</string>
+    <string name="both_h_wifi">Hace falta para preparar esto, y una vez después de cada reinicio del móvil. Luego puedes salir de casa: sigue funcionando sin wifi.</string>
+    <string name="both_s_developer">Activa las opciones de desarrollador</string>
+    <string name="both_h_developer">Pulsa «Abrir ajustes», busca «Número de compilación» y tócalo 7 veces seguidas. El móvil dirá que ya eres desarrollador. Vuelve aquí.</string>
+    <string name="both_h_developer_xiaomi">Pulsa «Abrir ajustes», busca «Versión del SO» (o «Versión de HyperOS») y tócala 7 veces seguidas. El móvil dirá que ya eres desarrollador. Vuelve aquí.</string>
+    <string name="both_s_usb">Enciende «Depuración USB»</string>
+    <string name="both_h_usb">Pulsa «Abrir ajustes», baja hasta «Depuración USB», enciéndela y acepta. No necesitas ningún cable. Vuelve aquí.</string>
+    <string name="both_s_wireless">Enciende «Depuración inalámbrica»</string>
+    <string name="both_h_wireless">Pulsa «Abrir ajustes» y enciende «Depuración inalámbrica». Cuando pregunte por la red, marca «Permitir siempre en esta red» y pulsa Permitir. Vuelve aquí.</string>
+    <string name="both_s_code">Escribe el código en el aviso</string>
+    <string name="both_h_code">1. Pulsa «Abrir ajustes» y entra en «Depuración inalámbrica» (toca el nombre, no el interruptor).\n2. Toca «Vincular dispositivo con código». Salen 6 números.\n3. Sin salir de ahí, baja la barra de avisos: en el aviso de Grabador toca «Escribir código», pon los 6 números y envíalo.</string>
+    <string name="both_h_code_xiaomi">¿No aparece el hueco para escribir? En Ajustes, Notificaciones y barra de estado, Estilo de las notificaciones, elige «Android» y repite el paso.</string>
+    <string name="both_s_security">Tu móvil no deja dar el permiso</string>
+    <string name="both_h_security">En Opciones de desarrollador, activa el ajuste que deja cambiar permisos por depuración (en OPPO, OnePlus y realme: «Desactivar supervisión de permisos»). Vuelve y pulsa «Comprobar».</string>
+    <string name="both_h_security_xiaomi">En Opciones de desarrollador, enciende «Depuración USB (ajustes de seguridad)» y acepta los avisos; puede pedir la cuenta de Xiaomi y la SIM. Deja encendida la depuración inalámbrica, vuelve y pulsa «Comprobar».</string>
+    <string name="both_s_network">Marca «Permitir siempre en esta red»</string>
+    <string name="both_h_network">Sin esa casilla, tras reiniciar el móvil no puede volver a funcionar solo. Estando en la wifi de casa, pulsa el botón: cuando el móvil pregunte, marca la casilla y pulsa Permitir.</string>
+    <string name="both_s_usbmode">Cambia el modo USB</string>
+    <string name="both_h_usbmode">Con el modo de ahora, cada vez que se bloquea la pantalla se deja de grabar a la otra persona. En Opciones de desarrollador, «Configuración de USB predeterminada», elige «Sin transferencia de datos». Vuelve y pulsa «Comprobar».</string>
+    <string name="both_s_autostart">Permite el inicio automático</string>
+    <string name="both_h_autostart">Así vuelve solo tras reiniciar el móvil. Pulsa «Abrir ajustes», busca Grabador y enciéndelo. Android no deja comprobarlo: dímelo tú con «Ya está activado».</string>
+
+    <string name="both_l_off">Llamadas: solo el micrófono. Toca para grabar también a la otra persona</string>
+    <string name="both_l_setup">Llamadas: solo el micrófono. Falta un paso para grabar los dos lados</string>
+    <string name="both_l_starting">Preparando la grabación de los dos lados…</string>
+    <string name="both_l_ready">Llamadas: se graban los dos lados</string>
+    <string name="both_l_deaf">Llamadas: solo el micrófono. Este móvil no dio el sonido de las últimas llamadas</string>
+    <string name="both_l_wifi">Llamadas: solo el micrófono. Conéctate a la wifi de casa una vez</string>
+    <string name="both_l_down">Llamadas: solo el micrófono. Se reintenta solo</string>
+    <string name="both_live_yes">Se graban los dos lados</string>
+    <string name="both_live_no">Ahora mismo, solo el micrófono</string>
+
+    <string name="both_code_title">Escribe aquí el código de 6 números</string>
+    <string name="both_code_body">Es el que ves en la pantalla. No la cierres: toca «Escribir código» y envíalo.</string>
+    <string name="both_code_btn">Escribir código</string>
+    <string name="both_code_hint">6 números</string>
+    <string name="both_working">Conectando…</string>
+    <string name="both_working_body">Tarda unos segundos. Si el móvil pregunta por la red, marca «Permitir siempre» y pulsa Permitir.</string>
+    <string name="both_code_wrong">Ese código no ha valido</string>
+    <string name="both_code_failed">No se pudo conectar</string>
+    <string name="both_code_again">Cierra la ventana del código y toca otra vez «Vincular dispositivo con código»: saldrá uno nuevo y podrás escribirlo aquí.</string>
+    <string name="both_ready">Listo: se graban los dos lados</string>
+    <string name="both_ready_body">No tienes que hacer nada más. Ya puedes salir de Ajustes.</string>
+    <string name="both_more">Código aceptado, falta algo más</string>
+    <string name="both_more_body">Toca aquí para volver a Grabador: te dice el paso que falta.</string>
+
+    <string name="both_check_title">Audio de las llamadas</string>
+    <string name="both_check_help">Comprueba si Grabador puede abrir el sonido de los dos lados.</string>
+    <string name="both_checking">Comprobando…</string>
+    <string name="both_check_ok">Puede abrir el sonido de las llamadas. Haz una llamada de prueba para confirmar que se oye a los dos.</string>
+    <string name="both_check_none">No está en marcha: ahora las llamadas se graban con el micrófono.</string>
+    <string name="both_check_busy">Hay una grabación en curso: pruébalo cuando termine.</string>
+    <string name="both_check_error">Está en marcha, pero el móvil no le deja abrir el sonido de las llamadas:</string>
+
+    <string name="source_both">los dos lados de la llamada</string>
+    <string name="source_mixed">los dos lados; un rato, solo el micrófono</string>
+    <string name="source_mic">solo el micrófono</string>
 </resources>

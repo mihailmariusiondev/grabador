@@ -22,8 +22,8 @@ android {
         applicationId = "app.grabador"
         minSdk = 31
         targetSdk = 36
-        versionCode = 41
-        versionName = "1.22.0"
+        versionCode = 42
+        versionName = "1.23.0"
         ndk { abiFilters += "arm64-v8a" } // the only native lib is Compose's path helper; the phone is arm64
     }
 
@@ -82,6 +82,7 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("androidx.sqlite:sqlite-bundled-jvm:2.7.1") // host natives for the FTS5 tests
     testImplementation("org.robolectric:robolectric:4.14.1")
+    testImplementation("org.conscrypt:conscrypt-openjdk-uber:2.5.2") // already there through Robolectric: a TLS exporter for the pairing tests, which the JDK has not
     testImplementation("androidx.test:core:1.6.1")
     testImplementation(platform("androidx.compose:compose-bom:2024.10.01"))
     testImplementation("androidx.compose.ui:ui-test-junit4")

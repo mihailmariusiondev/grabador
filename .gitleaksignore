@@ -1,0 +1,3 @@
+# SPAKE2 test vector: a made-up pairing session (code 123456) with a throwaway key, see AdbTest.realAdbPairs
+app/src/test/resources/spake2.txt:generic-api-key:2
+app/src/test/resources/spake2.txt:generic-api-key:6

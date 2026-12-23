@@ -276,3 +276,72 @@ fun adtsEnd(f: File): Long = RandomAccessFile(f, "r").use { raf ->
     }
     pos
 }
+
+/** The two places a recording's sound can come from, as [Fact.source] keeps them and the detail names them. */
+const val SOURCE_CALL = "VOICE_CALL"
+const val SOURCE_MIC = "VOICE_RECOGNITION"
+
+/**
+ * Which source a phone call's recording reads: the call itself (both sides, through [CallAudioProcess]) or the microphone, never both open at once (a vendor's audio driver may
+ * serve only one, and nothing I could read says this phone serves two). It counts sound, not clock time. The call source leaves for the microphone when it
+ * gives only digital silence, and is tried again from there, later each time: before the other phone answers, or on hold, a healthy one is silent too.
+ */
+class Route {
+    companion object {
+        /** Silence from the start: long enough for an outgoing call to begin ringing. Then, once it gave sound: a longer one, both people can be quiet. A try from the microphone gets only a moment, because the microphone is not heard meanwhile. */
+        const val FIRST_MS = 8_000L
+        const val HEARD_MS = 20_000L
+        const val TRY_MS = 1_500L
+        const val RETRY_MS = 5_000L
+        const val RETRY_MAX_MS = 60_000L
+        /** Tries of a source that never gave a sound: 5, 10, 20 and 40 s apart, longer than a phone rings; then the microphone keeps the recording. */
+        const val TRIES = 4
+        /** A recording this long whose call source never gave a sound says the phone does not hand calls over ([deaf]); a shorter one may be a call nobody answered. */
+        const val DEAF_MS = 90_000L
+    }
+
+    private var limit = FIRST_MS
+    private var quiet = 0L
+    private var wait = RETRY_MS
+    private var sinceMic = 0L
+    private var tries = 0
+    /** Sound read from each source, in ms. */
+    var callMs = 0L
+        private set
+    var micMs = 0L
+        private set
+    /** The call source gave something louder than digital silence at least once. */
+    var heard = false
+        private set
+    /** Loudest sample the microphone gave: the headset fallback judges the microphone alone. */
+    var micPeak = 0
+        private set
+
+    /** [ms] of the call source were read, [peak] at the loudest: true = go to the microphone. */
+    fun call(ms: Long, peak: Int): Boolean {
+        callMs += ms
+        if (peak > QUIET_PEAK) { heard = true; quiet = 0; limit = HEARD_MS; wait = RETRY_MS; return false }
+        quiet += ms
+        return quiet >= limit
+    }
+
+    /** [ms] of the microphone were read: true = try the call source now; whatever that finds, the next try waits twice as long. */
+    fun mic(ms: Long, peak: Int): Boolean {
+        micMs += ms; sinceMic += ms; micPeak = maxOf(micPeak, peak)
+        if (sinceMic < wait || (!heard && tries >= TRIES)) return false
+        tries++; limit = TRY_MS; quiet = 0; sinceMic = 0; wait = (wait * 2).coerceIn(RETRY_MS, RETRY_MAX_MS)
+        return true
+    }
+
+    /** The microphone took over. */
+    fun toMic() { sinceMic = 0 }
+
+    /** A phone call began while the microphone was recording: the call source is tried at the next block. */
+    fun began() { wait = 0; tries = 0 }
+
+    /** The call source has had its chance in a recording worth judging and stayed silent. */
+    val deaf get() = !heard && callMs > 0 && callMs + micMs >= DEAF_MS
+
+    /** What the recording was made from: the call source counts only when it gave sound. */
+    val source get() = when { !heard -> SOURCE_MIC; micMs == 0L -> SOURCE_CALL; else -> "$SOURCE_CALL+$SOURCE_MIC" }
+}

@@ -397,4 +397,35 @@ class Shots {
     @Test @Config(qualifiers = "w360dp-h1300dp-port-xxhdpi") fun detailTxFailed() = detailTx(txRows[1].copy(tx = app.grabador.ui.TxState.Failed, wait = app.grabador.ui.TxWait("rejected", now - 300_000)), txView(), name = "detail-tx-failed")
     @Test @Config(qualifiers = "w360dp-h1300dp-port-xxhdpi") fun detailTxRunningDark() = detailTx(txRows[0], txView(progress("t1", piece = 1, pieces = 3)), dark = true, name = "dark-detail-tx-running")
     @Test @Config(qualifiers = "w900dp-h600dp-land-xhdpi") fun homeTablet() = shot("tablet-home", content = home(HomeState(null, server = Server(ServerKind.Ok), items = mixed)))
+
+    // --- 1.23.0: both sides of a phone call ---
+
+    private fun both(s: BothState, step: BothStep? = null) = app.grabador.ui.BothView(s, step, xiaomi = true)
+    private fun line(name: String, v: app.grabador.ui.BothView, dark: Boolean = false, fontScale: Float = 1f) = shot(name, dark, fontScale, content = home(HomeState(null, server = Server(ServerKind.Ok), items = several, both = v)))
+
+    @Test fun bothHomeReady() = line("both-home-ready", both(BothState.Ready))
+    @Test fun bothHomeReadyDark() = line("dark-both-home-ready", both(BothState.Ready), dark = true)
+    @Test fun bothHomeOff() = line("both-home-off", both(BothState.Off))
+    @Test fun bothHomeWifi() = line("both-home-wifi", both(BothState.NeedsWifi, BothStep.Wifi), fontScale = 1.3f)
+    @Test fun bothRecording() = shot("both-recording", content = home(HomeState(call, androidx.compose.runtime.mutableStateOf(app.grabador.ui.Pulse(83_000L, 0.55f, both = true)), items = several, both = both(BothState.Ready))))
+    @Test fun bothRecordingMic() = shot("both-recording-mic", content = home(HomeState(call, androidx.compose.runtime.mutableStateOf(app.grabador.ui.Pulse(83_000L, 0.55f, earpiece = true, both = false)), items = several, both = both(BothState.Down))))
+
+    /** Every step and every state of the card, one under another. */
+    private val cards = @Composable {
+        androidx.compose.material3.Surface(color = androidx.compose.material3.MaterialTheme.colorScheme.background) { androidx.compose.foundation.layout.Column(verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(androidx.compose.ui.unit.Dp(28f))) {
+            for (v in BothStep.entries.map { both(if (it < BothStep.UsbMode) BothState.Setup else BothState.Ready, it) } + BothState.entries.filter { it != BothState.Setup }.map { both(it) } + app.grabador.ui.BothView(BothState.Off, usbStays = true)) app.grabador.ui.BothCard(v, app.grabador.ui.BothActions())
+        } }
+    }
+    @Test @Config(qualifiers = "w360dp-h6400dp-port-hdpi") fun bothCards() = shot("both-cards", content = cards)
+    @Test @Config(qualifiers = "w360dp-h6400dp-port-hdpi") fun bothCardsDark() = shot("dark-both-cards", dark = true, content = cards)
+
+    @Test @Config(qualifiers = "w360dp-h2100dp-port-xxhdpi") fun bothSetup() = shot("both-setup-code", content = setup(SetupState(allPerms, languages, 2, both = both(BothState.Setup, BothStep.Code))))
+    @Test @Config(qualifiers = "w360dp-h2900dp-port-xxhdpi") fun bothSetupBig() = shot("font-scale-1.3-both-setup-code", fontScale = 1.3f, content = setup(SetupState(allPerms, languages, 2, both = both(BothState.Setup, BothStep.Code))))
+    private fun withBoth(v: app.grabador.ui.BothView) = settings().let { b -> SettingsState(b.perms, b.auto, b.bubble, b.languages, b.server, b.keys, b.pending, both = v) }
+    @Test @Config(qualifiers = "w360dp-h2700dp-port-xxhdpi") fun bothSettings() = shot("both-settings", content = { SettingsScreen(withBoth(app.grabador.ui.BothView(BothState.Ready, checked = app.grabador.ui.checked(CallWire.OK))), SettingsActions()) })
+    @Test @Config(qualifiers = "w360dp-h2700dp-port-xxhdpi") fun bothSettingsError() = shot("dark-both-settings-error", dark = true, content = { SettingsScreen(withBoth(app.grabador.ui.BothView(BothState.Down, checked = app.grabador.ui.checked("open failed: UnsupportedOperationException: Cannot create AudioRecord"))), SettingsActions()) })
+    @Test @Config(qualifiers = "w360dp-h1700dp-port-xxhdpi") fun bothDetail() = shot("both-detail") {
+        val r = app.grabador.ui.Item(call3.uri, call3.at, "saliente", "+34915123456", 192_000, Up.Done, name = "b", sizeBytes = 576_000, fact = Fact("$SOURCE_CALL+$SOURCE_MIC", "direct", "bt", 9_100, "mic"))
+        app.grabador.ui.DetailScreen(r, talk, place(r.number), { app.grabador.ui.PlayerUi() }, app.grabador.ui.DetailActions())
+    }
 }

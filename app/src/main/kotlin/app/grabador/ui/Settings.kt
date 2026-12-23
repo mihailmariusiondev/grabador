@@ -54,6 +54,7 @@ class SettingsState(
     val feed: List<Feed.Event> = emptyList(),
     /** «Tu nombre», empty = not set. */
     val ownName: String = "",
+    val both: BothView = BothView(BothState.Off),
 )
 
 class SettingsActions(
@@ -78,6 +79,7 @@ class SettingsActions(
     val shareConfig: () -> Unit = {},
     /** Opens the share sheet with the app's log. */
     val shareLog: () -> Unit = {},
+    val both: BothActions = BothActions(),
 )
 
 @Composable
@@ -117,6 +119,9 @@ fun SettingsScreen(s: SettingsState, a: SettingsActions) {
         for ((key, label) in listOf("hidden" to R.string.b_hidden, "calls" to R.string.b_calls, "always" to R.string.b_always)) Choice(label, s.bubble == key) { a.setBubble(key) }
         ValueRow(Icons.Rounded.Language, R.string.lang_row, languagesText(s.languages)) { picking = true }
         ValueRow(Icons.Rounded.Badge, R.string.own_name_row, s.ownName.ifEmpty { stringResource(R.string.own_name_none) }) { naming = true }
+
+        Section(Icons.Rounded.RecordVoiceOver, R.string.both_section)
+        BothCard(s.both, a.both)
 
         Section(Icons.Rounded.Key, R.string.keys_title)
         for ((i, r) in s.keys.withIndex()) KeyLine(r) { removing = i }
@@ -179,6 +184,7 @@ fun SettingsScreen(s: SettingsState, a: SettingsActions) {
             Text(stringResource(R.string.feed_title), Modifier.padding(top = Spacing.md, bottom = Spacing.xs), style = MaterialTheme.typography.titleSmall)
             if (s.feed.isEmpty()) Text(stringResource(R.string.feed_none), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             for (e in s.feed) Text(hhmm(e.at) + "  " + feedText(e), Modifier.padding(bottom = 2.dp), style = MaterialTheme.typography.bodySmall)
+            if (s.both.state != BothState.Off) BothCheck(s.both, a.both)
             OutlinedButton(a.shareLog, Modifier.padding(top = Spacing.sm).heightIn(min = 48.dp)) { BtnIcon(Icons.Rounded.Share); Text(stringResource(R.string.log_share)) }
             Text(stringResource(R.string.log_help), Modifier.padding(top = Spacing.sm), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }

@@ -75,6 +75,23 @@ private fun Context.autostart() = try {
     startActivity(Intent().setComponent(ComponentName("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity")))
 } catch (_: Exception) { appSettings() }
 
+/** The system screen of a step of «Grabar los dos lados»; the plain Settings when the phone has no such screen. */
+private fun Context.openBoth(s: BothStep) {
+    fun go(i: Intent) = runCatching { startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess
+    // the extra scrolls Android's own list to a switch and does nothing on a list that does not know it (as Shizuku does)
+    fun developer(key: String) = Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS).putExtra(":settings:fragment_args_key", key)
+    val opened = when (s) {
+        BothStep.Wifi -> go(Intent(Settings.ACTION_WIFI_SETTINGS))
+        BothStep.Developer -> go(Intent(Settings.ACTION_DEVICE_INFO_SETTINGS))
+        BothStep.Usb, BothStep.Security -> go(developer("enable_adb"))
+        BothStep.Wireless, BothStep.Code, BothStep.Network -> go(developer("toggle_adb_wireless"))
+        BothStep.UsbMode -> go(developer("default_usb_configuration"))
+        BothStep.Autostart -> { autostart(); true }
+        BothStep.Perms -> true // asked by the screen
+    }
+    if (!opened) go(Intent(Settings.ACTION_SETTINGS))
+}
+
 /** The share sheet for a [stream] (a content URI, read access granted to the app chosen) or a [text]. */
 private fun Context.share(mime: String, stream: Uri? = null, text: String? = null) = try {
     startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType(mime).apply { stream?.let { putExtra(Intent.EXTRA_STREAM, it) }; text?.let { putExtra(Intent.EXTRA_TEXT, it) } }, null).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
@@ -149,6 +166,7 @@ private fun App(link: Uri?, playback: Playback, clearLink: () -> Unit) {
         tick++
         check = null // what was true before leaving is not known to still be
         GrabadorService.instance?.refresh()
+        Both.look("screen")
         diagState(ctx, "screen resumed")
         onPauseOrDispose { if ((ctx as? Activity)?.isChangingConfigurations != true) playback.pause() } // leaving the app or turning the screen off stops the sound; a rotation does not
     }
@@ -162,7 +180,7 @@ private fun App(link: Uri?, playback: Playback, clearLink: () -> Unit) {
         if (live != null) lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
             while (true) {
                 val sv = GrabadorService.instance
-                value = Pulse(SystemClock.elapsedRealtime() - live.startedAt, sv?.level ?: 0f, sv?.silenced == true, sv?.onEarpiece == true)
+                value = Pulse(SystemClock.elapsedRealtime() - live.startedAt, sv?.level ?: 0f, sv?.silenced == true, sv?.onEarpiece == true, sv?.twoSided)
                 delay(100)
             }
         }
@@ -250,6 +268,23 @@ private fun App(link: Uri?, playback: Playback, clearLink: () -> Unit) {
             Perm.Battery -> ctx.batteryExemption()
         }
     }
+    val bothChanges by Both.changes.collectAsStateWithLifecycle()
+    var bothChecking by remember { mutableStateOf(false) }
+    var bothChecked by remember { mutableStateOf<Checked?>(null) }
+    val both = remember(tick, bothChanges, bothChecking) {
+        val f = Both.facts()
+        BothView(bothState(f), if (f.on) bothStep(f) else null, Both.usbStays, Build.MANUFACTURER.equals("xiaomi", ignoreCase = true), bothChecking, bothChecked)
+    }
+    val bothActions = BothActions(
+        set = { diag("ui both sides=$it"); bothChecked = null; if (it) Both.begin() else Both.off() },
+        open = {
+            diag("ui both sides step $it")
+            if (it == BothStep.Perms) askPerm(if (perms.accessibility) Perm.Notifications else Perm.Accessibility) else { Both.look("step"); ctx.openBoth(it) }
+        },
+        retry = { diag("ui both sides retry"); Both.look("button", byHand = true) },
+        autostartDone = { diag("ui both sides autostart done"); Both.autostartDone() },
+        check = { diag("ui both sides check"); bothChecking = true; Both.check { a -> bothChecked = checked(a); bothChecking = false } },
+    )
     val ledger = remember { Ledger(ctx.getSharedPreferences("ledger", Context.MODE_PRIVATE)) }
     val keyTick by remember { derivedStateOf { clock.value / 10_000 } } // the ledger changes from workers without a prefs listener: re-read with the clock
     val pauses = remember(tick, keyTick) { modelPauses(ledger, prefs.geminiKeys) }
@@ -314,7 +349,7 @@ private fun App(link: Uri?, playback: Playback, clearLink: () -> Unit) {
                 tx = txView,
             )
         } else if (showSetup) SetupScreen(
-            SetupState(perms, languages, keys.size, languagesChosen),
+            SetupState(perms, languages, keys.size, languagesChosen, both),
             SetupActions(
                 close = { diag("ui guide closed"); setupOpen = false; skipped = true },
                 perm = askPerm,
@@ -322,6 +357,7 @@ private fun App(link: Uri?, playback: Playback, clearLink: () -> Unit) {
                 setLanguages = { diag("ui languages $it"); prefs.languages = it; tick++ },
                 addKey = { addKey(prefs, it); tick++; Tx.kick(ctx) },
                 paste = paste,
+                both = bothActions,
             ),
         ) else if (settings) SettingsScreen(
             SettingsState(
@@ -333,8 +369,10 @@ private fun App(link: Uri?, playback: Playback, clearLink: () -> Unit) {
                 sync = syncState(syncWork),
                 feed = Feed.events.collectAsStateWithLifecycle().value,
                 ownName = ownName,
+                both = both,
             ),
             SettingsActions(
+                both = bothActions,
                 back = { settings = false },
                 openSetup = { diag("ui open guide"); setupOpen = true },
                 perm = askPerm,
@@ -371,7 +409,7 @@ private fun App(link: Uri?, playback: Playback, clearLink: () -> Unit) {
                 callsFix(accessibility, GrabadorService.connected, mic, phone, auto),
                 server, engines, online, items, query, results, free, languages, languagesChosen,
                 playback.current?.let { Playing(it, playing) { player.value } },
-                tx = txView, saving = GrabadorService.saving, lastCopy = serverView?.lastCopy,
+                tx = txView, saving = GrabadorService.saving, lastCopy = serverView?.lastCopy, both = both,
             ),
             HomeActions(
                 start = {
@@ -399,6 +437,7 @@ private fun App(link: Uri?, playback: Playback, clearLink: () -> Unit) {
                 retryTx = retryTx,
                 open = { diag("ui open ${tag(it.name)}"); detail = it.name },
                 search = { query = it },
+                both = { diag("ui open settings from both sides"); settings = true },
             ),
         )
         incoming?.let { c ->

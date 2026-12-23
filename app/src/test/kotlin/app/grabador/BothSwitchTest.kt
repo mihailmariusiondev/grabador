@@ -1,0 +1,88 @@
+package app.grabador
+
+import android.app.Application
+import android.app.NotificationManager
+import android.content.Context
+import android.content.Intent
+import android.provider.Settings
+import androidx.test.core.app.ApplicationProvider
+import java.io.DataInputStream
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+
+/** The switch of «Grabar los dos lados» against Android's settings: what it remembers and what it turns off, and the notification that takes the code. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], qualifiers = "w360dp-h3200dp-port-xxhdpi")
+class BothSwitchTest {
+    private val c = ApplicationProvider.getApplicationContext<Context>()
+    private val sp = c.getSharedPreferences("both", 0)
+    private val token = "ab12cd34".repeat(8)
+    // Robolectric keeps a number and a text under one name apart, Android does not: the switches are numbers here, the pairing's time a text
+    private fun put(k: String, v: String) = if (k == TIME) Settings.Global.putString(c.contentResolver, k, v) else Settings.Global.putInt(c.contentResolver, k, v.toInt())
+    private fun get(k: String): String? = if (k == TIME) Settings.Global.getString(c.contentResolver, k) else Settings.Global.getInt(c.contentResolver, k, -1).toString()
+    private fun until(what: () -> Boolean) { val end = System.nanoTime() + 5_000_000_000; while (!what()) { assertTrue("too slow", System.nanoTime() < end); Thread.sleep(10) } }
+
+    private fun process(quit: () -> Unit): Int = ServerSocket(0, 8, InetAddress.getByName(LOOPBACK)).let { s -> Thread { runCatching { CallServer(token, { error("no") }, quit).serve(s) } }.apply { isDaemon = true; start() }; s.localPort }
+
+    @Test fun offTurnsOffOnlyWhatTheSetupTurnedOnAndEndsTheProcess() {
+        shadowOf(c as Application).grantPermissions(android.Manifest.permission.WRITE_SECURE_SETTINGS)
+        put("development_settings_enabled", "1"); put("adb_enabled", "1"); put("adb_wifi_enabled", "0") // a phone that already had USB debugging
+        Both.begin()
+        assertTrue(Both.on)
+        put("adb_wifi_enabled", "1") // the person, in the setup
+        val quit = CountDownLatch(1)
+        sp.edit().putBoolean("paired", true).putString("token", token).putInt("port", process(quit::countDown)).commit()
+        assertTrue(Both.alive())
+        Both.look("test") // with the process running: the pairing loses its end
+        until { get(TIME) == "0" }
+        Both.off()
+        assertTrue(quit.await(5, TimeUnit.SECONDS))
+        until { get("adb_wifi_enabled") == "0" && get(TIME) == null }
+        assertEquals("1", get("adb_enabled")); assertEquals("1", get("development_settings_enabled")); assertTrue(Both.usbStays) // and the screen says so
+        assertFalse(Both.on); assertFalse(Both.alive()); assertNull(Both.open())
+
+        put("development_settings_enabled", "0"); put("adb_enabled", "0"); put(TIME, "3600000")
+        Both.begin()
+        for (k in listOf("development_settings_enabled", "adb_enabled")) put(k, "1")
+        sp.edit().putString("pairing_time", "3600000").commit(); put(TIME, "0")
+        Both.off()
+        until { get("development_settings_enabled") == "0" && get("adb_enabled") == "0" && get(TIME) == "3600000" }
+        assertFalse(Both.usbStays)
+    }
+
+    @Test fun aPhoneThatStaysSilentIsNotAskedAgainUntilSomeoneChecks() {
+        sp.edit().putBoolean("on", true).putString("token", token).putInt("port", process {}).commit()
+        assertTrue(Both.alive())
+        val r = Route().apply { repeat(5_000) { call(20, 0) } }
+        repeat(DEAF_CALLS) { assertTrue(Both.alive()); Both.judged(r) }
+        assertFalse(Both.alive()); assertNull(Both.open()); assertEquals(BothState.Deaf, bothState(Both.facts()))
+        var said: String? = null
+        Both.check { said = it }
+        until { shadowOf(android.os.Looper.getMainLooper()).idle(); said != null }
+        assertEquals("open failed: IllegalStateException: no", said)
+        assertTrue(Both.alive())
+    }
+
+    /** A wrong or unreachable code leaves the setup waiting for the next one, and the code is in no log line. */
+    @Test fun aCodeThatFailsIsSaidAndNeverLogged() {
+        sp.edit().putBoolean("on", true).commit()
+        val closed = ServerSocket(0).use { it.localPort }
+        val i = Intent(c, CodeReceiver::class.java).putExtra(CodeReceiver.PORT, closed)
+        android.app.RemoteInput.addResultsToIntent(arrayOf(android.app.RemoteInput.Builder(CodeReceiver.CODE).build()), i, android.os.Bundle().apply { putCharSequence(CodeReceiver.CODE, "482 913") })
+        CodeReceiver().onReceive(c, i)
+        val nm = shadowOf(c.getSystemService(NotificationManager::class.java))
+        until { nm.allNotifications.any { it.extras.getString("android.title") == c.getString(R.string.both_code_failed) } }
+        assertFalse(Both.facts().paired); assertEquals(BothStep.Perms, bothStep(Both.facts()))
+        assertTrue(org.robolectric.shadows.ShadowLog.getLogsForTag("Grabador").none { "482" in it.msg || "913" in it.msg })
+    }
+
+    private companion object { const val TIME = "adb_allowed_connection_time" }
+}

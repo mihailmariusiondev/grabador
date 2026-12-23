@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.23.0
+
+- **Grabar los dos lados de la llamada**: phone calls with both people in them, with headphones, on the earpiece or on speaker, without root, a computer or a second app. Optional and off by default: without it nothing changes. It is set up once in the guide or in Ajustes, one step at a time, and from then on there is nothing to touch: every phone call uses it, and after a reboot it comes back by itself on a Wi-Fi where wireless debugging is always allowed. How it works and what it switches on: README, «Both sides of a phone call».
+- Never worse than the microphone: when the call's audio is missing, refused, cut or only digital silence, the microphone goes on in the same recording.
+- The main screen says in one quiet line whether both sides or only the microphone are recorded, and what fixes it; the live bar says it during a call and the detail of a recording says what it was made from. «Solo se oye tu voz» no longer marks a call that had both sides.
+- Diagnóstico › Comprobar opens the call's audio for a moment and says whether the phone allows it. New log lines: `both: …` and, on every saved recording, `source= call_s= mic_s=`.
+- The permission that lets the app restart its own stuck accessibility service (1.22.0) now comes with this setup, no computer needed.
+- No new libraries: the pairing uses Android's own TLS and a Kotlin version of BoringSSL's SPAKE2. Third-party notices added.
+
 ## 1.22.0
 
 - Some phones kill the app in the background and never start its accessibility service again, although Settings shows it switched on. With one permission granted by hand over adb (README, «Phones that stop the service»), the 15-minute check now switches the service off and on by itself. Without the permission nothing changes: the notification asks to do it by hand.

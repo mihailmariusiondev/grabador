@@ -127,6 +127,7 @@ class WatchWorker(private val c: Context, p: WorkerParameters) : Worker(c, p) {
         runCatching { Library.recoverOrphans(c) }.onFailure { diag("recovery in the watch failed", it) } // a raw file a full disk could not save is retried here, not only when the service restarts
         Sync.kick(c)
         Tx.kick(c)
+        Both.kick("watch")
         var running = GrabadorService.instance != null
         if (!running && (accessibilityOn(c) || Prefs(c).repairing)) { // a cold process: Android binds it a moment later
             running = serviceWithin(10_000) || (Repair.run(c) && serviceWithin(10_000))
@@ -150,7 +151,7 @@ private fun serviceWithin(ms: Long): Boolean {
  * Switches the accessibility service off and on, what a person does by hand when Settings says it is not working: after its process died Android skips it
  * until it leaves the enabled list (AccessibilityManagerService.updateServicesLocked; AccessibilityUserState.removeDisabledServicesFromTemporaryStatesLocked on
  * Android 14+, updateCrashedServicesIfNeededLocked on 12 and 13, which frees a crashed service but not one stuck while binding).
- * Needs WRITE_SECURE_SETTINGS, granted once over adb; without it nothing happens. A service the person switched off is never switched on.
+ * Needs WRITE_SECURE_SETTINGS, which the setup of «Grabar los dos lados» gives the app (or adb from a computer, by hand); without it nothing happens. A service the person switched off is never switched on.
  */
 object Repair {
     private const val LIST = Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES

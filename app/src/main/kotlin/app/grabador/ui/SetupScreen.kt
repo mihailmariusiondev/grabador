@@ -17,11 +17,12 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import app.grabador.BothState
 import app.grabador.R
 import app.grabador.languagesText
 
 /** What the guide draws: [keys] is the keys the phone holds, which it transcribes with. */
-class SetupState(val perms: Perms, val languages: List<String> = listOf("es"), val keys: Int = 0, val languagesChosen: Boolean = true)
+class SetupState(val perms: Perms, val languages: List<String> = listOf("es"), val keys: Int = 0, val languagesChosen: Boolean = true, val both: BothView = BothView(BothState.Off))
 
 class SetupActions(
     /** Leaves the guide: back to where it was opened from. */
@@ -33,13 +34,14 @@ class SetupActions(
     val addKey: (String) -> Unit = {},
     /** Reads the clipboard and asks the person to confirm what it holds. */
     val paste: () -> Unit = {},
+    val both: BothActions = BothActions(),
 )
 
 private enum class Step { Todo, Done }
 
 /**
  * The guide: permissions, the languages of the calls, a key to transcribe them with (typed or from a configuration link), then done. Everything that is already fine
- * collapses to a line. A server is optional and lives in Ajustes.
+ * collapses to a line. Both sides of the calls is an optional step ([BothCard]); a server is optional too and lives in Ajustes.
  */
 @Composable
 fun SetupScreen(s: SetupState, a: SetupActions) {
@@ -96,7 +98,11 @@ fun SetupScreen(s: SetupState, a: SetupActions) {
             Text(stringResource(R.string.keys_howto), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
 
-        StepHead(4, R.string.setup_done, if (ready) Step.Done else Step.Todo)
+        StepHead(4, R.string.both_section, if (s.both.state == BothState.Ready && s.both.step == null) Step.Done else Step.Todo)
+        Text(stringResource(R.string.both_optional), Modifier.padding(horizontal = Spacing.gutter), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        BothCard(s.both, a.both)
+
+        StepHead(5, R.string.setup_done, if (ready) Step.Done else Step.Todo)
         Column(Modifier.padding(horizontal = Spacing.gutter), verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
             Text(stringResource(if (ready) R.string.setup_ready else R.string.setup_not_ready), style = MaterialTheme.typography.bodyMedium)
             if (ready) Button(a.close, Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(stringResource(R.string.setup_start)) }

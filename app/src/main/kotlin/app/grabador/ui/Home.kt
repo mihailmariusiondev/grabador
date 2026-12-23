@@ -43,7 +43,9 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 /** What the live panel shows ten times a second: elapsed ms, mic level 0..1, and the two live warnings (Android handing silence, the call on the earpiece). */
-data class Pulse(val elapsedMs: Long = 0, val level: Float = 0f, val silenced: Boolean = false, val earpiece: Boolean = false)
+data class Pulse(val elapsedMs: Long = 0, val level: Float = 0f, val silenced: Boolean = false, val earpiece: Boolean = false,
+    /** This phone call: both sides are being recorded (true) or only the microphone; null = nothing to say. */
+    val both: Boolean? = null)
 
 /** Everything the main screen draws. [live] null = idle. [pulse] changes ten times a second, so only the live panel's leaves read it. */
 class HomeState(
@@ -72,6 +74,8 @@ class HomeState(
     val saving: Live? = null,
     /** Epoch ms of the latest copy the server confirmed, null = none or no server. */
     val lastCopy: Long? = null,
+    /** Which sides of the calls are recorded; null = no line. */
+    val both: BothView? = null,
 )
 
 /**
@@ -102,6 +106,7 @@ class HomeActions(
     val open: (Item) -> Unit = {},
     val search: (String) -> Unit = {},
     val setLanguages: (List<String>) -> Unit = {},
+    val both: () -> Unit = {},
 )
 
 
@@ -159,7 +164,7 @@ fun HomeScreen(s: HomeState, a: HomeActions, today: LocalDate = LocalDate.now())
         // a phone column on any width: on a tablet or a wide window the rows keep a readable length instead of stretching
         Box(Modifier.fillMaxSize().consumeWindowInsets(pad), contentAlignment = Alignment.TopCenter) { LazyColumn(Modifier.fillMaxHeight().widthIn(max = MAX_WIDTH), contentPadding = padding) {
             // keyed: the items above the field come and go while searching, and an index-keyed field would be rebuilt (closing the keyboard) on the first key
-            if (!searching) item(key = "status", contentType = "status") { StatusStrip(s, a) }
+            if (!searching) item(key = "status", contentType = "status") { Column { StatusStrip(s, a); if (s.both != null && s.fix == null) BothLine(s.both, a.both) } } // with the calls not recorded at all, which sides is not the question
             if (s.error != null && s.live == null && !searching) item(key = "error", contentType = "status") { RecordError(s.error, a.start) }
             item(key = "search", contentType = "search") { SearchField(s.query, a.search) }
             if (s.results != null) {
@@ -227,6 +232,7 @@ private fun LiveBar(live: Live, pulse: State<Pulse>, last: Boolean, onStop: (Str
     val seconds = remember(pulse) { derivedStateOf { pulse.value.elapsedMs / 1000 } }
     val silenced = remember(pulse) { derivedStateOf { pulse.value.silenced } }
     val earpiece = remember(pulse) { derivedStateOf { pulse.value.earpiece } }
+    val both = remember(pulse) { derivedStateOf { pulse.value.both } }
     val level = remember { Animatable(0f) }
     LaunchedEffect(pulse) { snapshotFlow { pulse.value.level.coerceIn(0f, 1f) }.collectLatest { level.animateTo(it, tween(100)) } }
     Surface(Modifier.fillMaxWidth(), color = x.rec, contentColor = x.onRec, shape = MaterialTheme.shapes.extraLarge.copy(bottomStart = CornerSize(0), bottomEnd = CornerSize(0))) {
@@ -245,6 +251,7 @@ private fun LiveBar(live: Live, pulse: State<Pulse>, last: Boolean, onStop: (Str
                 LiveTimer(seconds, Modifier.padding(horizontal = Spacing.md))
             }
             LevelBar({ level.value }, Modifier.padding(top = Spacing.md))
+            both.value?.let { Text(stringResource(if (it) R.string.both_live_yes else R.string.both_live_no), Modifier.padding(top = Spacing.sm), style = MaterialTheme.typography.bodyMedium) }
             LiveWarnings(silenced, earpiece)
             Button(
                 { onStop(live.id) }, Modifier.fillMaxWidth().padding(top = Spacing.md).heightIn(min = 48.dp), enabled = !live.stopping,

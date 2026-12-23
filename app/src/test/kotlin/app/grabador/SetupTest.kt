@@ -173,7 +173,7 @@ class SetupTest {
 
     @Test fun factsAndTranscriptionInfoRoundTrip() {
         val f = Facts(c)
-        f.put("0a1b2c3d4e5f", Fact(SOURCE_NAME, "direct"))
+        f.put("0a1b2c3d4e5f", Fact(SOURCE_MIC, "direct"))
         f.update("0a1b2c3d4e5f") { it.copy(route = "earpiece,speaker", peak = 1234, input = "bt,mic", stopBy = "voip_end") }
         f.update("nope") { it.copy(route = "x") } // nothing to update: no entry appears
         assertEquals(Fact("VOICE_RECOGNITION", "direct", "earpiece,speaker", 1234, "bt,mic", "voip_end"), f["0a1b2c3d4e5f"]); assertNull(f["nope"])

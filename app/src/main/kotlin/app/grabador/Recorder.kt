@@ -10,22 +10,26 @@ import java.io.FileOutputStream
 import kotlin.math.abs
 import kotlin.math.sqrt
 
-/** The AudioSource every recording uses (the name the detail screen shows). */
-const val SOURCE_NAME = "VOICE_RECOGNITION"
+/** The call audio process as the recorder needs it: is it there, and its sound (null = not there, or it refused). Not for the main thread. */
+internal interface CallAudio { fun alive(): Boolean; fun open(): CallLink? }
 
 /**
- * Mic -> AAC-LC -> raw ADTS file, written frame by frame. ADTS survives a crash or a process kill
+ * Mic, or the call itself ([both], see [Route]) -> AAC-LC -> raw ADTS file, written frame by frame. ADTS survives a crash or a process kill
  * (an MP4 would lose its index); [Library.save] remuxes it into .m4a afterwards.
- * Source is VOICE_RECOGNITION on purpose: VOICE_COMMUNICATION applies echo cancellation, which
+ * The microphone is opened as VOICE_RECOGNITION on purpose: VOICE_COMMUNICATION applies echo cancellation, which
  * would erase the far end coming out of the speaker. No length cap.
  * AudioRecord rather than MediaRecorder: it is the path proven to capture during calls on this phone.
+ * [both] finds the call audio process (null = not there), asked only during a phone call ([inCall]): with it the file holds both sides, without it, or when it fails or goes
+ * silent, the microphone goes on in the same file. The gap at a change is the time the other source takes to open.
  * Every failure is caught on its own thread ([broken]); [join] returns once the file is closed and the mic and codec released.
  */
-class Recorder(context: Context, val file: File, private val am: AudioManager, input: AudioDeviceInfo? = null) {
+class Recorder internal constructor(
+    private val context: Context, val file: File, private val am: AudioManager, input: AudioDeviceInfo? = null, @Volatile var inCall: Boolean = false, private val both: CallAudio? = null,
+) {
     private companion object {
         // A call carries at most 16 kHz audio and Gemini hears 16 kbps (https://ai.google.dev/gemini-api/docs/audio.md.txt): measured 07/12/2026 on a 32-min call,
         // 16 kHz at 24 kbps changed the transcript less than two models do on the same audio and uploads 3.5x less than 44.1 kHz at 64 kbps.
-        const val RATE = 16000
+        const val RATE = CallWire.RATE
         /** The one rate Android guarantees on every device: used when [RATE] is refused. */
         const val SAFE_RATE = 44100
         const val BIT_RATE = 24000
@@ -38,7 +42,12 @@ class Recorder(context: Context, val file: File, private val am: AudioManager, i
     @Volatile var broken = false
         private set
     private val out: FileOutputStream
-    private val rec: AudioRecord
+    // exactly one of the two is open while recording; only the constructor and then the recording thread change them
+    @Volatile private var mic: AudioRecord? = null
+    @Volatile private var call: CallLink? = null
+    val route = Route()
+    /** Both sides are being recorded right now. */
+    val twoSided get() = call != null
     private var rate = RATE
     private val codec: MediaCodec
     private val thread = Thread(::loop, "grabador-rec")
@@ -53,7 +62,7 @@ class Recorder(context: Context, val file: File, private val am: AudioManager, i
     @Volatile var preferred: AudioDeviceInfo? = input
         private set
     /** AudioDeviceInfo type the microphone is routed through right now, null while unknown. */
-    val routedType get() = runCatching { rec.routedDevice?.type }.getOrNull()
+    val routedType get() = runCatching { mic?.routedDevice?.type }.getOrNull()
 
     // Android may hand a running AudioRecord zeros (call audio policy, mic privacy toggle): those spans are counted here.
     @Volatile private var silencedSince = 0L
@@ -71,15 +80,10 @@ class Recorder(context: Context, val file: File, private val am: AudioManager, i
         }
         check(file.createNewFile()) { "raw file exists" } // exclusive: nothing else can be writing or truncating it
         out = FileOutputStream(file)
-        var r: AudioRecord? = null
         var c: MediaCodec? = null
         try {
-            fun open(hz: Int) = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, hz, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
-                maxOf(AudioRecord.getMinBufferSize(hz, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT), 16384))
-            r = runCatching { open(rate) }.getOrNull()?.takeIf { it.state == AudioRecord.STATE_INITIALIZED || run { it.release(); false } } // a refused rate may throw or stay uninitialized
-                ?: open(SAFE_RATE).also { rate = SAFE_RATE }
-            check(r.state == AudioRecord.STATE_INITIALIZED) { "AudioRecord not initialized" }
-            input?.let { r.setPreferredDevice(it) } // false = the system keeps its own choice; routedType says what really happened
+            call = if (inCall) both?.open() else null
+            if (call == null) mic = openMic(RATE) ?: checkNotNull(openMic(SAFE_RATE)) { "AudioRecord not recording" }.also { rate = SAFE_RATE }
             c = MediaCodec.createEncoderByType(MIME)
             c.configure(
                 MediaFormat.createAudioFormat(MIME, rate, 1).apply {
@@ -90,27 +94,39 @@ class Recorder(context: Context, val file: File, private val am: AudioManager, i
                 null, null, MediaCodec.CONFIGURE_FLAG_ENCODE,
             )
             c.start()
-            r.startRecording()
-            check(r.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "AudioRecord not recording" }
         } catch (t: Throwable) {
-            runCatching { r?.release() }; runCatching { c?.release() }; runCatching { out.close() }
+            runCatching { mic?.release() }; runCatching { call?.close() }; runCatching { c?.release() }; runCatching { out.close() }
             file.delete()
             throw t
         }
-        rec = r
         codec = c
         am.registerAudioRecordingCallback(silenceCallback, Handler(Looper.getMainLooper()))
         checkSilenced(am.activeRecordingConfigurations)
         thread.start()
     }
 
+    /** The microphone, recording, or null when this rate is refused (it may throw or stay uninitialized). */
+    @android.annotation.SuppressLint("MissingPermission") // checked in the constructor
+    private fun openMic(hz: Int): AudioRecord? {
+        var r: AudioRecord? = null
+        return runCatching {
+            r = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, hz, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
+                maxOf(AudioRecord.getMinBufferSize(hz, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT), 32768)) // a second at 16 kHz: looking for the call audio process must not lose any
+            check(r!!.state == AudioRecord.STATE_INITIALIZED) { "AudioRecord not initialized" }
+            preferred?.let { r!!.setPreferredDevice(it) } // false = the system keeps its own choice; routedType says what really happened
+            r!!.startRecording()
+            check(r!!.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "AudioRecord not recording" }
+            r
+        }.onFailure { diag("microphone at $hz Hz refused: ${AppLog.why(it)}"); runCatching { r?.release() } }.getOrNull()
+    }
+
     /** Asks the system to capture from [d] (null = back to the default); takes effect while recording. */
-    fun prefer(d: AudioDeviceInfo?) { preferred = d; runCatching { rec.setPreferredDevice(d) } }
+    fun prefer(d: AudioDeviceInfo?) { preferred = d; runCatching { mic?.setPreferredDevice(d) } }
 
     /** Asks the writer to finish; never blocks (stopping the AudioRecord also releases a read stuck in the driver). */
     fun stop() {
         running = false
-        runCatching { rec.stop() }
+        runCatching { mic?.stop() } // the call source is asked by the recording thread: a socket is not for the main one
     }
 
     /** Waits, off the main thread, until the file is closed and the microphone and codec are released. */
@@ -124,10 +140,64 @@ class Recorder(context: Context, val file: File, private val am: AudioManager, i
     }
 
     @Synchronized private fun checkSilenced(configs: List<AudioRecordingConfiguration>) {
-        val mine = configs.firstOrNull { it.clientAudioSessionId == rec.audioSessionId } ?: return
+        val mine = configs.firstOrNull { it.clientAudioSessionId == mic?.audioSessionId } ?: return
         val now = SystemClock.elapsedRealtime()
         if (mine.isClientSilenced && silencedSince == 0L) silencedSince = now
         if (!mine.isClientSilenced && silencedSince != 0L) { silencedMs += now - silencedSince; silencedSince = 0 }
+    }
+
+    /** Milliseconds in [n] bytes of sound. */
+    private fun ms(n: Int) = n / 2 * 1000L / rate
+
+    private var stopAt = 0L
+    private var callSeen = inCall
+
+    /** The next block from whichever source is on, changing source when [route] or a failure says so. 0 or less = the end: a stop, or no source left. */
+    private fun next(pcm: ByteArray): Int {
+        while (true) {
+            val c = call
+            if (c == null) {
+                val m = mic
+                if (!running || m == null) return 0
+                val n = m.read(pcm, 0, pcm.size)
+                if (inCall != callSeen) { callSeen = inCall; if (callSeen) route.began() } // a call that comes during a recording by hand is tried at once
+                if (n > 0 && route.mic(ms(n), peak(pcm, n)) && callSeen && rate == RATE && both?.alive() == true) tryCall(m, both) // asked with the microphone still open: with no process nothing changes
+                return n
+            }
+            if (!running) { // what the process had already captured still comes, for a moment
+                val now = SystemClock.elapsedRealtime()
+                if (stopAt == 0L) { stopAt = now; c.stop() } else if (now - stopAt > 2_000) return 0
+            }
+            val over = running && !inCall // the call ended and a recording by hand goes on
+            val n = if (over) 0 else c.read(pcm)
+            if (n > 0 && !(running && route.call(ms(n), peak(pcm, n)))) return n
+            if (!running) return 0
+            toMic(c, if (over) "call over" else if (n > 0) "silence" else c.why)
+            if (n > 0) return n
+        }
+    }
+
+    private fun toMic(c: CallLink, why: String) {
+        c.close()
+        call = null
+        route.toMic()
+        // 16 kHz is a rate every phone with a microphone must capture (Android CDD 5.4.1), and the encoder is already set to it
+        mic = openMic(rate)
+        diag("both sides off, microphone on: $why heard=${route.heard} call=${route.callMs / 1000}s mic=${route.micMs / 1000}s opened=${mic != null}")
+    }
+
+    /** From the microphone back to the call, one closed before the other opens. */
+    private fun tryCall(m: AudioRecord, both: CallAudio) {
+        closeMic(m)
+        call = both.open()
+        if (call == null) mic = openMic(rate)
+        diag("both sides tried again: ${if (call != null) "on" else "no"}")
+    }
+
+    @Synchronized private fun closeMic(m: AudioRecord) {
+        mic = null
+        runCatching { m.stop() }; runCatching { m.release() }
+        if (silencedSince != 0L) { silencedMs += SystemClock.elapsedRealtime() - silencedSince; silencedSince = 0 }
     }
 
     private fun loop() {
@@ -142,7 +212,7 @@ class Recorder(context: Context, val file: File, private val am: AudioManager, i
                     if (!eosSent) {
                         val i = codec.dequeueInputBuffer(10_000)
                         if (i >= 0) {
-                            val n = if (running) rec.read(pcm, 0, pcm.size) else 0
+                            val n = next(pcm)
                             if (n > 0) {
                                 val p = peak(pcm, n)
                                 peakMax = maxOf(peakMax, p)
@@ -151,7 +221,7 @@ class Recorder(context: Context, val file: File, private val am: AudioManager, i
                                 codec.queueInputBuffer(i, 0, n, samples * 1_000_000 / rate, 0)
                                 samples += n / 2
                             } else {
-                                if (running) { broken = true; diag("recorder read ended with $n") } // not a stop: route change, mic lost
+                                if (running) { broken = true; diag("recorder read ended with $n") } // not a stop: mic lost
                                 codec.queueInputBuffer(i, 0, 0, samples * 1_000_000 / rate, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                                 eosSent = true
                             }
@@ -177,7 +247,7 @@ class Recorder(context: Context, val file: File, private val am: AudioManager, i
             level = 0f
             synchronized(this) { endedAt = SystemClock.elapsedRealtime() }
             runCatching { am.unregisterAudioRecordingCallback(silenceCallback) }
-            runCatching { rec.stop() }; runCatching { rec.release() }
+            runCatching { call?.close() }; runCatching { mic?.stop() }; runCatching { mic?.release() }
             runCatching { codec.stop() }; runCatching { codec.release() }
         }
     }

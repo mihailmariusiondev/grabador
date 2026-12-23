@@ -146,7 +146,7 @@ class Recs(c: Context) {
 }
 
 /**
- * What was true while recording [id], for its detail screen (recordings made before 1.5.0 have none). [source] = the AudioSource name,
+ * What was true while recording [id], for its detail screen (recordings made before 1.5.0 have none). [source] = [SOURCE_CALL] (both sides), [SOURCE_MIC] or the two joined by +,
  * [fgs] = how the microphone service started ("direct", or "bubble" when Android refused it until the bubble was visible),
  * [route] = output routes heard, in order, comma-separated (speaker | earpiece | bt | wired | other), [peak] = loudest 16-bit sample (-1 = unknown),
  * [input] = the microphone AudioRecord was really routed to, in order (mic | bt | wired | other): "bt,mic" = it fell back to the phone's own.
