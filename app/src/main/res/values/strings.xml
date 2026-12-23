@@ -35,6 +35,8 @@
     <string name="rec_start">Grabar</string>
     <string name="rec_stop">Parar</string>
     <string name="rec_call">Grabando llamada</string>
+    <string name="rec_interrupted">Interrumpida</string>
+    <string name="live_interrupted">El móvil no deja usar el micrófono: ahora no se graba nada. Se sigue intentando.</string>
     <string name="rec_stopping">Guardando…</string>
     <string name="rec_stopping_hint">Cerrando el archivo</string>
     <string name="rec_number_later">El número se añade al colgar</string>
@@ -414,7 +416,7 @@
     <string name="both_title">Grabar los dos lados de la llamada</string>
     <string name="both_section">Los dos lados de la llamada</string>
     <string name="both_optional">Opcional. Sin esto, Grabador graba igual que siempre, con el micrófono.</string>
-    <string name="both_why">Con auriculares o sin altavoz, el micrófono solo oye tu voz. Con esto se graba también a la otra persona. Se prepara una vez, sin ordenador, y luego va solo.</string>
+    <string name="both_why">Con auriculares o sin altavoz, el micrófono solo oye tu voz. Con esto se graba también a la otra persona, en las llamadas normales y, desde Android 14, en las de WhatsApp, Messenger y otras apps. Se prepara una vez, sin ordenador, y luego va solo.</string>
     <string name="both_note">Mientras esté activado, la «depuración USB» del móvil se queda encendida. Alguna app de banco puede quejarse: apaga este interruptor y vuelve a abrirla.</string>
     <string name="both_note_halfway">Si lo dejas a medias, la «depuración USB» y la «depuración inalámbrica» del móvil se quedan encendidas: apágalas tú en Opciones de desarrollador. Alguna app de banco puede quejarse.</string>
     <string name="both_stays_usb">La depuración USB sigue encendida, porque ya lo estaba antes o porque el móvil no deja apagarla desde aquí. Alguna app de banco puede quejarse: se apaga en Opciones de desarrollador.</string>
@@ -446,7 +448,7 @@
     <string name="both_h_code_xiaomi">¿No aparece el hueco para escribir? En Ajustes, Notificaciones y barra de estado, Estilo de las notificaciones, elige «Android» y repite el paso.</string>
     <string name="both_s_security">Tu móvil no deja dar el permiso</string>
     <string name="both_h_security">En Opciones de desarrollador, activa el ajuste que deja cambiar permisos por depuración (en OPPO, OnePlus y realme: «Desactivar supervisión de permisos»). Vuelve y pulsa «Comprobar».</string>
-    <string name="both_h_security_xiaomi">En Opciones de desarrollador, enciende «Depuración USB (ajustes de seguridad)» y acepta los avisos; puede pedir la cuenta de Xiaomi y la SIM. Deja encendida la depuración inalámbrica, vuelve y pulsa «Comprobar».</string>
+    <string name="both_h_security_xiaomi">En Opciones de desarrollador, enciende «Depuración USB (ajustes de seguridad)» y acepta los avisos; puede pedir la cuenta de Xiaomi y la SIM. Deja encendida la depuración inalámbrica, vuelve y pulsa «Comprobar». ¿Ya estaba encendida y sigue saliendo esto? Reinicia el móvil, vuelve a encender la depuración inalámbrica y pulsa «Comprobar».</string>
     <string name="both_s_network">Marca «Permitir siempre en esta red»</string>
     <string name="both_h_network">Sin esa casilla, tras reiniciar el móvil no puede volver a funcionar solo. Estando en la wifi de casa, pulsa el botón: cuando el móvil pregunte, marca la casilla y pulsa Permitir.</string>
     <string name="both_s_usbmode">Cambia el modo USB</string>
@@ -457,7 +459,9 @@
     <string name="both_l_off">Llamadas: solo el micrófono. Toca para grabar también a la otra persona</string>
     <string name="both_l_setup">Llamadas: solo el micrófono. Falta un paso para grabar los dos lados</string>
     <string name="both_l_starting">Preparando la grabación de los dos lados…</string>
-    <string name="both_l_ready">Llamadas: se graban los dos lados</string>
+    <string name="both_l_ready">Llamadas normales: los dos lados. WhatsApp y otras apps: solo el micrófono, este Android no deja más</string>
+    <string name="both_l_ready_net">Llamadas: se graban los dos lados, también en WhatsApp y otras apps</string>
+    <string name="both_l_old">Llamadas normales: los dos lados. WhatsApp y otras apps: solo el micrófono hasta que te conectes a la wifi de casa una vez</string>
     <string name="both_l_deaf">Llamadas: solo el micrófono. Este móvil no dio el sonido de las últimas llamadas</string>
     <string name="both_l_wifi">Llamadas: solo el micrófono. Conéctate a la wifi de casa una vez</string>
     <string name="both_l_down">Llamadas: solo el micrófono. Se reintenta solo</string>
@@ -482,11 +486,14 @@
     <string name="both_check_help">Comprueba si Grabador puede abrir el sonido de los dos lados.</string>
     <string name="both_checking">Comprobando…</string>
     <string name="both_check_ok">Puede abrir el sonido de las llamadas. Haz una llamada de prueba para confirmar que se oye a los dos.</string>
+    <string name="both_check_net">También puede copiar el sonido de las llamadas de WhatsApp y otras apps, si la app lo permite.</string>
+    <string name="both_check_net_no">En las llamadas de WhatsApp y otras apps, este móvil solo deja grabar el micrófono.</string>
     <string name="both_check_none">No está en marcha: ahora las llamadas se graban con el micrófono.</string>
     <string name="both_check_busy">Hay una grabación en curso: pruébalo cuando termine.</string>
     <string name="both_check_error">Está en marcha, pero el móvil no le deja abrir el sonido de las llamadas:</string>
 
     <string name="source_both">los dos lados de la llamada</string>
+    <string name="source_net">los dos lados: tu micrófono y el sonido de la llamada</string>
     <string name="source_mixed">los dos lados; un rato, solo el micrófono</string>
     <string name="source_mic">solo el micrófono</string>
 </resources>

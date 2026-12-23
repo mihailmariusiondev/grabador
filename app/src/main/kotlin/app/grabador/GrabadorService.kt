@@ -76,26 +76,36 @@ class GrabadorService : AccessibilityService() {
     private var earpieceMs = 0L // time the current call recording spent with the call on the earpiece
     private var onBluetooth = false // the call was on a Bluetooth headset at some point
     private var modeListening = false
+    @Volatile private var mode = AudioManager.MODE_NORMAL // as Android last told
+    private var netCall = false // an internet call is on, or ended less than the grace ago
     @Volatile private var callApp: Pair<String, Long>? = null // package and wall time of the last call-category notification outside a telephony call
 
     // API 31+ (the app's minimum): no permission, no polling.
     private val modeListener = AudioManager.OnModeChangedListener { mode ->
         diag("audio mode ${modeName(mode)} auto=${prefs.auto}")
+        this.mode = mode
         handler.removeCallbacks(voipEnded)
-        if (mode == AudioManager.MODE_IN_COMMUNICATION) act(brain.onVoip(true, prefs.auto)) else {
+        if (mode == AudioManager.MODE_IN_COMMUNICATION) { netCall = true; act(brain.onVoip(true, prefs.auto)) } else {
             brain.voipEnding(SystemClock.elapsedRealtime() + VOIP_END_GRACE_MS) // the bubble and the notification count down to the stop
             handler.postDelayed(voipEnded, VOIP_END_GRACE_MS)
             syncBubble(); syncNotification()
         }
+        syncSources()
     }
-    private val voipEnded = Runnable { act(brain.onVoip(false, prefs.auto)) }
+    private val voipEnded = Runnable { netCall = false; act(brain.onVoip(false, prefs.auto)); syncSources() }
+
+    /** A phone call that the modem carries. One that Android plays like an app's (some internet calls are phone calls to Android, Meet's for one) has nothing in the phone call source: it is an internet call here. */
+    private val phoneCall get() = callState == TelephonyManager.CALL_STATE_OFFHOOK && mode != AudioManager.MODE_IN_COMMUNICATION
+
+    /** Tells the recording which calls are on: where the other side's sound is to be found. */
+    private fun syncSources() { recorder?.let { it.inCall = phoneCall; it.netCall = netCall } }
 
     private val callback = object : TelephonyCallback(), TelephonyCallback.CallStateListener {
         override fun onCallStateChanged(state: Int) {
             diag("call state ${callName(state)} auto=${prefs.auto}")
             callState = state
             act(brain.onCall(state, prefs.auto))
-            recorder?.inCall = state == TelephonyManager.CALL_STATE_OFFHOOK // after the stop, which takes the last of the call's audio
+            syncSources() // after the stop, which takes the last of the call's audio
         }
     }
 
@@ -111,8 +121,10 @@ class GrabadorService : AccessibilityService() {
     /** The call is on the earpiece right now (the other side may not be heard), from the 2-second route check. */
     @Volatile var onEarpiece = false
         private set
-    /** Both sides of the call are being recorded right now; null = no phone call, or the feature is off: nothing to say. */
-    val twoSided get() = recorder?.takeIf { it.inCall && Both.on }?.twoSided
+    /** Both sides of the call are being recorded right now; null = no call, or the feature is off: nothing to say. */
+    val twoSided get() = recorder?.takeIf { (it.inCall || it.netCall) && Both.on }?.twoSided
+    /** The phone refuses the microphone: nothing is being recorded, though it is being tried. */
+    val interrupted get() = recorder?.interrupted == true
 
     override fun onServiceConnected() {
         diag("accessibility service connected")
@@ -147,7 +159,9 @@ class GrabadorService : AccessibilityService() {
         am.addOnModeChangedListener(mainExecutor, modeListener)
         modeListening = true
         diag("audio-mode listener registered, mode ${modeName(am.mode)}")
-        if (am.mode == AudioManager.MODE_IN_COMMUNICATION) act(brain.onVoip(true, prefs.auto)) // the service connected inside a VoIP call
+        mode = am.mode
+        if (mode == AudioManager.MODE_IN_COMMUNICATION) netCall = true
+        if (netCall) act(brain.onVoip(true, prefs.auto)) // the service connected inside a VoIP call
     }
 
     /** Which app a VoIP call belongs to: Android's audio mode does not say, but the app's own call notification (category call) does. */
@@ -248,7 +262,7 @@ class GrabadorService : AccessibilityService() {
     private fun open(a: Act.Start, fgs: String) {
         if (cancelled == a.id) return abandon(a.id)
         Thread({
-            val r = runCatching { getSystemService(AudioManager::class.java).let { am -> Recorder(this, File(Library.pendingDir(this), "${a.id}.aac"), am, wantedInput(am), callState == TelephonyManager.CALL_STATE_OFFHOOK, Both, dialling = a.kind == "saliente") } }
+            val r = runCatching { getSystemService(AudioManager::class.java).let { am -> Recorder(this, File(Library.pendingDir(this), "${a.id}.aac"), am, wantedInput(am), phoneCall, Both, dialling = a.kind == "saliente") } }
             handler.post {
                 r.onFailure { diag("recorder start failed", it); fail(a, R.string.rec_failed, "rec") }.onSuccess { opened(a, fgs, it) }
             }
@@ -260,13 +274,13 @@ class GrabadorService : AccessibilityService() {
         diag("recording started id=${a.id} kind=${a.kind} fgs=$fgs source=${if (r.twoSided) SOURCE_CALL else SOURCE_MIC}")
         facts.put(a.id, Fact(if (r.twoSided) SOURCE_CALL else SOURCE_MIC, fgs)) // what it really was is known at the end
         recorder = r
-        r.inCall = callState == TelephonyManager.CALL_STATE_OFFHOOK // it may have changed while it opened
+        syncSources() // they may have changed while it opened
         fellBack = false
         error = null
         earpieceMs = 0
         onBluetooth = false
         onEarpiece = false
-        shownGrace = null
+        shownGrace = null; shownInterrupted = false
         live = Live(a.id, a.kind, r.startedAt, if (a.kind == "entrante") a.number else null)
         noteRoute(a.id)
         watchdog(a.id)
@@ -326,6 +340,7 @@ class GrabadorService : AccessibilityService() {
                 routeLabel(r.routedType)?.let { got -> facts.update(id) { f -> if (f.input.substringAfterLast(',') == got) f else f.copy(input = if (f.input.isEmpty()) got else "${f.input},$got") } }
             }
             if (label != null) facts.update(id) { f -> if (f.route.substringAfterLast(',') == label) f else f.copy(route = if (f.route.isEmpty()) label else "${f.route},$label") }
+            r?.speaker = routeLabel(comm) == "speaker"
             onEarpiece = r?.twoSided != true && earpieceSample(live?.kind, comm)
             if (onEarpiece) earpieceMs += 2000
         }
@@ -336,7 +351,7 @@ class GrabadorService : AccessibilityService() {
         handler.postDelayed({
             val r = recorder
             if (brain.id != id || r == null) return@postDelayed
-            if (!r.alive) act(brain.died(id)) else { noteRoute(id); watchdog(id) }
+            if (!r.alive) act(brain.died(id)) else { noteRoute(id); syncNotification(); syncBubble(); watchdog(id) }
         }, 2000)
     }
 
@@ -350,7 +365,7 @@ class GrabadorService : AccessibilityService() {
         if (r == null) { cancelled = id; return } // still waiting for the foreground answer: promote() abandons it
         val ambiguous = brain.ambiguous
         facts.update(id) { it.copy(stopBy = by) } // the saved line and the txrun record name who ended it
-        if (!r.route.heard) { // «solo se oye tu voz» is about the microphone: not for a recording that had the call's own audio
+        if (!r.otherHeard) { // «solo se oye tu voz» is about the microphone alone: not for a recording that had the other side's own sound
             if (onBluetooth) marks.add(Marks.BT, id)
             if (earpieceMs >= EARPIECE_MARK_MS) marks.add(Marks.EARPIECE, id)
         }
@@ -375,8 +390,8 @@ class GrabadorService : AccessibilityService() {
     private fun finish(id: String, r: Recorder, ambiguous: Boolean, by: String) {
         try {
             val m = recs[id] ?: return
-            if (r.broken) marks.add(Marks.INTERRUPTED, id)
-            facts.update(id) { it.copy(peak = r.peakMax, source = r.route.source) }
+            if (r.broken || r.cut) marks.add(Marks.INTERRUPTED, id)
+            facts.update(id) { it.copy(peak = r.peakMax, source = r.source) }
             Both.judged(r.route)
             r.silenceMark()?.let { marks.add(it, id) }
             val final = when {
@@ -387,7 +402,7 @@ class GrabadorService : AccessibilityService() {
             }
             recs[id] = final
             val saved = Library.save(this, r.file, fileName(final.start, final.kind, final.number, id), id)
-            diag("recording $id saved=$saved kind=${final.kind} numberKnown=${final.number != null} source=${r.route.source} call_s=${r.route.callMs / 1000} mic_s=${r.route.micMs / 1000} peak=${r.peakMax} broken=${r.broken} silence=${r.silenceMark()} stop_by=$by")
+            diag("recording $id saved=$saved kind=${final.kind} numberKnown=${final.number != null} source=${r.source} call_s=${r.route.callMs / 1000} mic_s=${r.route.micMs / 1000} peak=${r.peakMax} broken=${r.broken} cut=${r.cut} silence=${r.silenceMark()} stop_by=$by")
             Feed.add(Feed.SAVED, final.kind)
             if (saved == Library.Saved.Failed) {
                 handler.post { error = R.string.save_failed }
@@ -398,6 +413,7 @@ class GrabadorService : AccessibilityService() {
         } finally {
             Library.busy -= id
             handler.post { saved++; if (saving?.id == id) saving = null }
+            Both.kick("recording over") // a process of an older version is not replaced under a recording
             Sync.kick(this)
             Tx.now(this) // hang-up to searchable: no scheduler in between
         }
@@ -420,7 +436,7 @@ class GrabadorService : AccessibilityService() {
         val stop = stopAction(this, id)
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         return Notification.Builder(this, CHANNEL)
-            .setSmallIcon(R.drawable.ic_rec).setContentTitle(getString(if (graceEnd == null) R.string.recording else R.string.ending)).setOngoing(true)
+            .setSmallIcon(R.drawable.ic_rec).setContentTitle(getString(if (graceEnd != null) R.string.ending else if (interrupted) R.string.rec_interrupted else R.string.recording)).setOngoing(true)
             .apply { if (graceEnd != null) setWhen(System.currentTimeMillis() + graceEnd - SystemClock.elapsedRealtime()).setShowWhen(true).setUsesChronometer(true).setChronometerCountDown(true) }
             .setContentIntent(open)
             .addAction(Notification.Action.Builder(Icon.createWithResource(this@GrabadorService, R.drawable.ic_rec), getString(R.string.stop), stop).build())
@@ -429,13 +445,14 @@ class GrabadorService : AccessibilityService() {
     }
 
     private var shownGrace: Long? = null // the grace the posted notification shows
+    private var shownInterrupted = false // and whether it says the microphone is gone
 
-    /** Re-posts the recording notification only when the grace started or ended since it was posted. */
+    /** Re-posts the recording notification only when the grace started or ended, or the microphone went or came back, since it was posted. */
     private fun syncNotification() {
         val l = live?.takeIf { !it.stopping } ?: return
         val g = brain.graceEnd
-        if (g == shownGrace) return
-        shownGrace = g
+        if (g == shownGrace && interrupted == shownInterrupted) return
+        shownGrace = g; shownInterrupted = interrupted
         runCatching { getSystemService(NotificationManager::class.java).notify(NOTIF_ID, notification(l.id, g)) }
     }
 
@@ -475,7 +492,7 @@ class GrabadorService : AccessibilityService() {
             x = if (prefs.bubbleX >= 0) prefs.bubbleX.coerceIn(0, screen().width() - size) else screen().width() - size
             y = if (prefs.bubbleY >= 0) prefs.bubbleY.coerceIn(0, screen().height() - size) else screen().height() / 3
         }
-        val b = Bubble(this) { brain.graceLeft(SystemClock.elapsedRealtime()) }
+        val b = Bubble(this) { brain.graceLeft(SystemClock.elapsedRealtime())?.let { "${getString(R.string.ending)} $it…" } ?: if (interrupted) getString(R.string.rec_interrupted) else null }
         bubbleParams = p
         val slop = ViewConfiguration.get(this).scaledTouchSlop
         var sx = 0; var sy = 0; var tx = 0f; var ty = 0f
@@ -529,7 +546,7 @@ class GrabadorService : AccessibilityService() {
     private fun openApp() = startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
 
     /** Idle: small dark dot with the red record mark. Recording: dark pill with pulsing dot + mm:ss and a ■ stop button. */
-    private class Bubble(c: Context, private val graceLeft: () -> Int?) : View(c) {
+    private class Bubble(c: Context, private val notice: () -> String?) : View(c) {
         var session: Live? = null
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
 
@@ -550,9 +567,8 @@ class GrabadorService : AccessibilityService() {
             val cx = width - r; val g = r * 0.26f
             paint.color = 0xFFE07A5F.toInt(); canvas.drawCircle(cx, r, r - 3 * dp, paint)
             paint.color = 0xFFFFFFFF.toInt(); canvas.drawRoundRect(cx - g, r - g, cx + g, r + g, 2 * dp, 2 * dp, paint)
-            // the VoIP call ended: the recording stops by itself, say so instead of the time
-            graceLeft()?.let { n ->
-                val text = "${context.getString(R.string.ending)} $n…"
+            // the VoIP call ended and the recording stops by itself, or the microphone is gone: say so instead of the time
+            notice()?.let { text ->
                 paint.color = 0xFFFFFFFF.toInt(); paint.textAlign = Paint.Align.CENTER; paint.textSize = 14 * dp
                 paint.textSize *= minOf(1f, (width - h - 8 * dp) / paint.measureText(text)) // the pill is only 120 dp wide
                 canvas.drawText(text, (width - h) / 2f, r + paint.textSize * 0.35f, paint)

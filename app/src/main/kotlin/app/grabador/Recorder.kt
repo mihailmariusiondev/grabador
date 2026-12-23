@@ -11,7 +11,12 @@ import kotlin.math.abs
 import kotlin.math.sqrt
 
 /** The call audio process as the recorder needs it: is it there, and its sound (null = not there, or it refused). Not for the main thread. */
-internal interface CallAudio { fun alive(): Boolean; fun open(): CallLink? }
+internal interface CallAudio {
+    fun alive(): Boolean
+    fun open(): CallLink?
+    /** The other side of an internet call, to be mixed into the microphone. */
+    fun far(): CallLink?
+}
 
 /**
  * Mic, or the call itself ([both], see [Route]) -> AAC-LC -> raw ADTS file, written frame by frame. ADTS survives a crash or a process kill
@@ -52,8 +57,23 @@ class Recorder internal constructor(
     @Volatile private var mic: AudioRecord? = null
     @Volatile private var call: CallLink? = null
     val route = Route(dialling)
-    /** Both sides are being recorded right now. */
-    val twoSided get() = call != null
+    private val far = both?.let { b -> FarSide { b.far() } }
+    /** An internet call is on (Android's audio mode says so). */
+    @Volatile var netCall = false
+        set(v) { field = v; far?.want(v) }
+    /** The call is on the loudspeaker. */
+    @Volatile var speaker = false
+    /** Both sides are being recorded right now: of an internet call only once its app was heard, some keep their sound to themselves. */
+    val twoSided get() = call != null || far?.run { linked && heard } == true
+    /** The call's own sound, or the other side of an internet call, was heard at least once. */
+    val otherHeard get() = route.heard || far?.heard == true
+    val source get() = sourceOf(route, far?.heard == true, far?.ms ?: 0)
+    /** The phone has refused the microphone for over three seconds: nothing is being recorded, and it is still being tried. */
+    @Volatile var interrupted = false
+        private set
+    /** It happened at some point: a piece is missing. */
+    @Volatile var cut = false
+        private set
     private var rate = RATE
     private val codec: MediaCodec
     private val thread = Thread(::loop, "grabador-rec")
@@ -168,8 +188,10 @@ class Recorder internal constructor(
                 val m = mic
                 if (!running || m == null) return 0
                 val n = m.read(pcm, 0, pcm.size)
+                val mine = if (n > 0) peak(pcm, n) else 0
+                if (n > 0 && rate == RATE) far?.mix(pcm, n, speaker)
                 if (inCall != callSeen) { callSeen = inCall; if (callSeen) route.began() } // a call that comes during a recording by hand is tried at once
-                if (n > 0 && route.mic(ms(n), peak(pcm, n)) && callSeen && rate == RATE && both?.alive() == true) tryCall(both, m) // asked with the microphone still open: with no process nothing changes
+                if (n > 0 && route.mic(ms(n), mine) && callSeen && rate == RATE && both?.alive() == true) tryCall(both, m) // asked with the microphone still open: with no process nothing changes
                 return n
             }
             if (!running) { // what the process had already captured still comes, for a moment
@@ -201,7 +223,8 @@ class Recorder internal constructor(
         val since = SystemClock.elapsedRealtime()
         var pause = 250L
         while (running) {
-            openMic(rate)?.let { return it }
+            openMic(rate)?.let { interrupted = false; return it }
+            if (SystemClock.elapsedRealtime() - since > 3_000) { interrupted = true; cut = true }
             val most = if (!thread.isAlive) 3_000 else if (inCall) Long.MAX_VALUE else 10_000 // not alive yet: still starting, a failure has to be said soon
             if (SystemClock.elapsedRealtime() - since > most) break
             Thread.sleep(pause)
@@ -272,6 +295,7 @@ class Recorder internal constructor(
             level = 0f
             synchronized(this) { endedAt = SystemClock.elapsedRealtime() }
             runCatching { am.unregisterAudioRecordingCallback(silenceCallback) }
+            far?.close(); interrupted = false
             runCatching { call?.close() }; runCatching { mic?.stop() }; runCatching { mic?.release() }
             runCatching { codec.stop() }; runCatching { codec.release() }
         }

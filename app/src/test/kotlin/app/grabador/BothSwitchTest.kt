@@ -30,7 +30,7 @@ class BothSwitchTest {
     private fun get(k: String): String? = if (k == TIME) Settings.Global.getString(c.contentResolver, k) else Settings.Global.getInt(c.contentResolver, k, -1).toString()
     private fun until(seconds: Long = 5, what: () -> Boolean) { val end = System.nanoTime() + seconds * 1_000_000_000; while (!what()) { assertTrue("too slow", System.nanoTime() < end); Thread.sleep(10) } }
 
-    private fun process(quit: () -> Unit): Int = ServerSocket(0, 8, InetAddress.getByName(LOOPBACK)).let { s -> Thread { runCatching { CallServer(token, { error("no") }, quit).serve(s) } }.apply { isDaemon = true; start() }; s.localPort }
+    private fun process(quit: () -> Unit): Int = ServerSocket(0, 8, InetAddress.getByName(LOOPBACK)).let { s -> Thread { runCatching { CallServer(token, { error("no") }, { false }, quit).serve(s) } }.apply { isDaemon = true; start() }; s.localPort }
 
     @Test fun offTurnsOffOnlyWhatTheSetupTurnedOnAndEndsTheProcess() {
         shadowOf(c as Application).grantPermissions(android.Manifest.permission.WRITE_SECURE_SETTINGS)
@@ -95,7 +95,7 @@ class BothSwitchTest {
         repeat(DEAF_CALLS) { assertTrue(Both.alive()); Both.judged(r) }
         assertFalse(Both.alive()); assertNull(Both.open()); assertEquals(BothState.Deaf, bothState(Both.facts()))
         var said: String? = null
-        Both.check { said = it }
+        Both.check { a, _ -> said = a }
         until { shadowOf(android.os.Looper.getMainLooper()).idle(); said != null }
         assertEquals("open failed: IllegalStateException: no", said)
         assertTrue(Both.alive())

@@ -6,7 +6,7 @@ Grabador is under the MIT license. These parts of it were adapted from other pro
 |---|---|---|
 | `Spake2.kt` | BoringSSL, `crypto/curve25519/spake25519.c` (https://boringssl.googlesource.com/boringssl). Copyright (c) 2016, Google Inc. Rewritten in Kotlin. | ISC |
 | `Adb.kt` | Shizuku (https://github.com/RikkaApps/Shizuku) and its fork (https://github.com/thedjchi/Shizuku), Copyright their authors: the adb key's encoding, the adb messages and the pairing. Rewritten without its native code. | Apache-2.0 |
-| `Adb.kt`, `CallAudio.kt`, `BothSides.kt` | JemRec (https://github.com/jemcik/JemRec). Copyright 2026 Yevhen Yemchynskyi: finding adbd's port, running commands over one shell and proving it is the phone's, the handshake between the app and the shell process, the order of the debugging switches. Rewritten. | Apache-2.0 |
+| `Adb.kt`, `CallAudio.kt`, `BothSides.kt` | JemRec (https://github.com/jemcik/JemRec). Copyright 2026 Yevhen Yemchynskyi: finding adbd's port, running commands over one shell and proving it is the phone's, the handshake between the app and the shell process, the order of the debugging switches, the audio policy that copies an internet call. Rewritten. | Apache-2.0 |
 | `CallAudio.kt` (`ShellContext`, `systemContext`, `prepareLooper`) | scrcpy (https://github.com/Genymobile/scrcpy). Copyright (C) 2018 Genymobile, Copyright (C) 2018-2026 Romain Vimont. Rewritten in Kotlin. | Apache-2.0 |
 
 ## ISC license

@@ -209,7 +209,7 @@ private fun InfoRow(icon: ImageVector, label: Int, value: String) {
     }
 }
 
-private fun sourceName(source: String) = when (source) { SOURCE_CALL -> R.string.source_both; "$SOURCE_CALL+$SOURCE_MIC" -> R.string.source_mixed; else -> R.string.source_mic }
+private fun sourceName(source: String) = when (source) { SOURCE_CALL -> R.string.source_both; SOURCE_NET -> R.string.source_net; "$SOURCE_CALL+$SOURCE_MIC", "$SOURCE_NET+$SOURCE_MIC" -> R.string.source_mixed; else -> R.string.source_mic }
 
 private fun inputName(label: String) = when (label) { "mic" -> R.string.input_mic; "bt" -> R.string.input_bt; "wired" -> R.string.input_wired; else -> R.string.input_other }
 

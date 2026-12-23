@@ -100,19 +100,21 @@ class BothSidesTest {
         override fun close() {}
     }
 
-    private fun process(open: () -> Capture = { Fake() }, quit: () -> Unit = {}): Int {
+    private fun process(open: () -> Capture = { Fake() }, net: Boolean = true, quit: () -> Unit = {}): Int {
         val s = ServerSocket(0, 16, InetAddress.getByName(LOOPBACK))
-        Thread { runCatching { CallServer(token, open, quit).serve(s) } }.apply { isDaemon = true; start() }
+        Thread { runCatching { CallServer(token, { open() }, { net }, quit).serve(s) } }.apply { isDaemon = true; start() }
         return s.localPort
     }
+
+    private fun ping(port: Int) = CallLink.say(port, token, CallWire.PING)?.line
 
     @Test fun theSoundComesInOrderAndNothingIsLostAtTheStop() {
         val f = Fake()
         val port = process({ f })
-        assertEquals(CallWire.OK, CallLink.say(port, token, CallWire.PING))
+        assertEquals(CallWire.OK + CallWire.NET, ping(port))
         val (link, line) = CallLink.open(port, token)
         assertEquals(CallWire.OK, line)
-        assertEquals("recording", CallLink.say(port, token, CallWire.PING))
+        assertEquals("recording" + CallWire.NET, ping(port))
         assertEquals(null to "busy", CallLink.open(port, token)) // never two captures
         repeat(100) { i -> f.blocks.add(ByteArray(640) { i.toByte() }) }
         val b = ByteArray(4096)
@@ -122,7 +124,7 @@ class BothSidesTest {
         while (link.read(b) > 0) { assertEquals(n.toByte(), b[0]); n++ }
         assertEquals(100, n); assertEquals("stopped", link.why)
         link.close()
-        val end = System.nanoTime() + 3_000_000_000; while (CallLink.say(port, token, CallWire.PING) != CallWire.OK && System.nanoTime() < end) Thread.sleep(20)
+        val end = System.nanoTime() + 3_000_000_000; while (ping(port) != CallWire.OK + CallWire.NET && System.nanoTime() < end) Thread.sleep(20)
         assertNotNull(CallLink.open(port, token).first) // and it can record the next call
     }
 
@@ -155,7 +157,7 @@ class BothSidesTest {
         assertEquals(null to null, CallLink.open(port, token))
         val end = System.nanoTime() + 6_000_000_000; while (!slow.stopped && System.nanoTime() < end) Thread.sleep(10)
         assertTrue("still capturing for nobody", slow.stopped)
-        while (CallLink.say(port, token, CallWire.PING) != CallWire.OK && System.nanoTime() < end) Thread.sleep(20)
+        while (ping(port) != CallWire.OK + CallWire.NET && System.nanoTime() < end) Thread.sleep(20)
         assertNotNull(CallLink.open(port, token).first)
     }
 
@@ -174,7 +176,7 @@ class BothSidesTest {
         assertFalse(CallWire.mac(token, "app", CallWire.PING, a, p).contentEquals(CallWire.mac(token, "process", CallWire.PING, a, p)))
         assertFalse(CallWire.mac(token, "app", CallWire.PING, a, p).contentEquals(CallWire.mac(token, "app", CallWire.PING, a, a)))
         assertEquals(0, opened); assertEquals(1, quit.count)
-        assertEquals(CallWire.OK, CallLink.say(port, token, CallWire.QUIT)); assertTrue(quit.await(3, TimeUnit.SECONDS))
+        assertEquals(CallWire.OK, CallLink.say(port, token, CallWire.QUIT)?.line); assertTrue(quit.await(3, TimeUnit.SECONDS))
         assertNull(CallWire.answer(DataInputStream(("G" + "x".repeat(49)).byteInputStream()), java.io.ByteArrayOutputStream(), "")) // a process started without a token serves nobody
     }
 
@@ -187,6 +189,46 @@ class BothSidesTest {
             t.join(5_000)
             assertEquals(0, got.size)
         }
+    }
+
+    /** A process that answers and then says nothing must not keep the microphone waiting. */
+    @Test fun aHungProcessCostsHalfASecond() {
+        ServerSocket(0, 4, InetAddress.getByName(LOOPBACK)).use { s ->
+            val t = System.nanoTime()
+            assertNull(CallLink.say(s.localPort, token, CallWire.PING, 500))
+            assertTrue((System.nanoTime() - t) / 1_000_000 in 400..900)
+        }
+    }
+
+    /** The process version 1 of the protocol left running: the updated app records phone calls with it until it can start its own. */
+    @Test fun anOlderProcessGoesOnServingPhoneCalls() {
+        ServerSocket(0, 4, InetAddress.getByName(LOOPBACK)).use { s ->
+            fun one(rest: (DataInputStream, java.io.DataOutputStream, Int) -> Unit) = Thread { s.accept().use { c ->
+                val i = DataInputStream(c.getInputStream()); val o = java.io.DataOutputStream(c.getOutputStream())
+                i.readUnsignedByte(); val app = ByteArray(16).also(i::readFully); val own = CallWire.nonce()
+                o.write(byteArrayOf(1) + own + CallWire.mac(token, "process", 1, app, own)); o.flush()
+                val command = i.readUnsignedByte(); assertArrayEquals(CallWire.mac(token, "app", command, app, own), ByteArray(32).also(i::readFully)); rest(i, o, command)
+            } }.start()
+            one { _, o, _ -> o.writeUTF("ok"); o.flush() }
+            CallLink.say(s.localPort, token, CallWire.PING)!!.let { assertEquals(1, it.version); assertFalse(CallWire.NET in it.line) }
+            one { i, o, command -> assertEquals('R'.code, command); o.writeUTF("ok"); o.flush(); assertEquals('T'.code, i.read()); o.writeShort(2); o.write(byteArrayOf(5, 6)); o.flush(); i.read() }
+            CallLink.open(s.localPort, token).first!!.let { l -> assertEquals(2, l.read(ByteArray(4096))); l.close() }
+        }
+        val f = BothFacts(on = true, paired = true, granted = true, alive = true, old = true)
+        assertEquals(BothState.Ready, bothState(f)); assertNull(bothStep(f.copy(wifi = false)))
+        assertTrue(startNow(f, true, false)); assertFalse(startNow(f.copy(wifi = false), true, false)); assertFalse(startNow(f.copy(old = false), true, false)) // replaced by itself, with a Wi-Fi, with no code
+    }
+
+    @Test fun theLineSaysWhichCallsHaveBothSides() {
+        fun line(old: Boolean, net: Boolean) = app.grabador.ui.bothLine(app.grabador.ui.BothView(BothState.Ready, old = old, net = net))
+        assertEquals(listOf(R.string.both_l_ready_net, R.string.both_l_ready, R.string.both_l_old), listOf(line(false, true), line(false, false), line(true, false)))
+    }
+
+    @Test fun whatAnInternetCallWasRecordedFrom() {
+        val r = Route().apply { repeat(3_000) { mic(20, 500) } } // a minute
+        assertEquals(SOURCE_NET, sourceOf(r, true, 55_000)); assertEquals("$SOURCE_NET+$SOURCE_MIC", sourceOf(r, true, 40_000))
+        assertEquals(SOURCE_MIC, sourceOf(r, false, 60_000)) // the app kept its sound to itself
+        r.call(20, 900); assertEquals("$SOURCE_CALL+$SOURCE_MIC", sourceOf(r, true, 0))
     }
 
     // --- setup, reboot, retries ---

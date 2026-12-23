@@ -20,11 +20,11 @@ import kotlinx.coroutines.flow.update
 
 // «Grabar los dos lados»: the setup, the start and the end of the call audio process ([CallAudioProcess]). Pure decisions first, tested in BothSidesTest.
 
-/** What is true about it right now. [refused]: the phone would not give the app its permission; [askedHere]: this Wi-Fi is not allowed for wireless debugging (Android asks), [resting]: it may only not have been ready, and is tried once more ([Asked]); [usbData]: a USB mode that stops adbd at every screen lock. */
+/** What is true about it right now. [refused]: the phone would not give the app its permission; [askedHere]: this Wi-Fi is not allowed for wireless debugging (Android asks), [resting]: it may only not have been ready, and is tried once more ([Asked]); [usbData]: a USB mode that stops adbd at every screen lock; [old]: the process is from before the app was updated: phone calls go on, the rest waits for a Wi-Fi; [net]: it can copy internet calls. */
 data class BothFacts(
     val on: Boolean = false, val perms: Boolean = true, val wifi: Boolean = true, val developer: Boolean = false, val usb: Boolean = false, val wireless: Boolean = false,
     val paired: Boolean = false, val granted: Boolean = false, val refused: Boolean = false, val askedHere: Boolean = false, val resting: Boolean = false, val usbData: Boolean = false,
-    val autostart: Boolean = true, val alive: Boolean = false, val starting: Boolean = false, val deaf: Boolean = false,
+    val autostart: Boolean = true, val alive: Boolean = false, val starting: Boolean = false, val deaf: Boolean = false, val old: Boolean = false, val net: Boolean = false,
 )
 
 /**
@@ -83,10 +83,10 @@ fun bothState(f: BothFacts): BothState = when {
 
 /**
  * Whether to start the process now. A Wi-Fi Android asked about is not tried again by itself: each try would put the question on the screen. [canSwitch]: the app may turn
- * wireless debugging on, or it is on. A process that runs is left alone, but for a person asking to look again at what only a
+ * wireless debugging on, or it is on. A process that runs is left alone, but for one of an older version of the app, and for a person asking to look again at what only a
  * shell session can read: the permission the phone refused, the USB mode.
  */
-fun startNow(f: BothFacts, canSwitch: Boolean, byHand: Boolean): Boolean = f.on && f.paired && f.wifi && canSwitch && (!f.alive || (byHand && (!f.granted || f.usbData))) && (byHand || (!f.askedHere && !f.resting))
+fun startNow(f: BothFacts, canSwitch: Boolean, byHand: Boolean): Boolean = f.on && f.paired && f.wifi && canSwitch && (!f.alive || f.old || (byHand && (!f.granted || f.usbData))) && (byHand || (!f.askedHere && !f.resting))
 
 /** The wait before the next try after [fails] failed ones in a row, null = the 15-minute check, a new Wi-Fi or opening the app do it. */
 fun retryWait(fails: Int): Long? = longArrayOf(30_000, 120_000, 300_000).getOrNull(fails - 1)
@@ -117,6 +117,8 @@ internal object Both : CallAudio {
     /** Bumped at every change the screens show. */
     val changes = MutableStateFlow(0)
     @Volatile private var up = false
+    @Volatile private var old = false
+    @Volatile private var net = false
     @Volatile private var starting = false
     private val asked = Asked<Network>(SystemClock::elapsedRealtime)
     @Volatile private var fails = 0
@@ -172,7 +174,7 @@ internal object Both : CallAudio {
             flag("on"), accessibilityOn(app) && (Build.VERSION.SDK_INT < 33 || app.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED),
             w != null, setting(DEVELOPER), setting(ADB), setting(WIRELESS), flag("paired"), canWrite() || flag("granted"), flag("refused"),
             asked.here(w) && !setting(WIRELESS), asked.resting(w) && !setting(WIRELESS), // on = the question was answered with a yes
-            flag("usb_data"), !xiaomi || flag("autostart"), up, starting, deaf,
+            flag("usb_data"), !xiaomi || flag("autostart"), up, starting, deaf, old, net,
         )
     }
 
@@ -182,15 +184,26 @@ internal object Both : CallAudio {
 
     // --- the recorder's side: any thread but the main one ---
 
-    private fun ping() = CallLink.say(sp.getInt("port", 0), sp.getString("token", null).orEmpty(), CallWire.PING)
+    private fun ping(timeoutMs: Int = 2_000) = CallLink.say(sp.getInt("port", 0), sp.getString("token", null).orEmpty(), CallWire.PING, timeoutMs)
 
     private val deaf get() = sp.getInt("deaf", 0) >= DEAF_CALLS
-    override fun alive() = !deaf && refresh()
+    override fun alive() = !deaf && refresh(500) // asked while the microphone records: a process that hangs must not hold it up
 
-    private fun refresh(): Boolean {
-        val now = flag("on") && sp.getInt("port", 0) > 0 && ping() != null
-        if (now != up) { up = now; diag("both: call audio process ${if (now) "answers" else "does not answer"}"); changed() }
-        return now
+    private fun refresh(timeoutMs: Int = 2_000): Boolean {
+        val said = if (flag("on") && sp.getInt("port", 0) > 0) ping(timeoutMs) else null
+        val now = Triple(said != null, said != null && said.version < CallWire.VERSION, said != null && CallWire.NET in said.line)
+        if (now != Triple(up, old, net)) {
+            up = now.first; old = now.second; net = now.third
+            diag("both: call audio process ${if (up) "answers version=${said?.version} internet=$net" else "does not answer"}"); changed()
+        }
+        return up
+    }
+
+    override fun far(): CallLink? {
+        if (!flag("on") || !refresh(500) || !net) return null
+        val (link, line) = CallLink.open(sp.getInt("port", 0), sp.getString("token", null).orEmpty(), CallWire.FAR)
+        diag("both: internet call ${line ?: "process not there"}")
+        return link
     }
 
     override fun open(): CallLink? {
@@ -207,15 +220,17 @@ internal object Both : CallAudio {
         if (n != before) { sp.edit().putInt("deaf", n).apply(); diag("both: silent calls in a row=$n"); changed() }
     }
 
-    /** Diagnóstico › Comprobar: can the process open the call's audio now? [done] gets its answer on the main thread; null = no process. Not during a call: two captures at once can cost the recording a side. */
-    fun check(done: (String?) -> Unit) = io.execute {
+    /** Diagnóstico › Comprobar: can the process open the call's audio now, and the copy of an internet call? [done] gets its answers on the main thread; null = no process. Not during a call: two captures at once can cost the recording a side. */
+    fun check(done: (String?, String?) -> Unit) = io.execute {
         sp.edit().remove("deaf").apply() // a person asking is a reason to try the calls again
         val answer = if (GrabadorService.live != null) "busy" else CallLink.open(sp.getInt("port", 0), sp.getString("token", null).orEmpty()).let { (link, line) ->
             link?.run { val n = read(ByteArray(4096)); stop(); close(); if (n > 0) CallWire.OK else "open but $why" } ?: line
         }
-        diag("both: check $answer")
-        refresh(); changed()
-        main.post { done(answer) }
+        refresh()
+        val copy = if (answer == null || answer == "busy") null else if (old && Build.VERSION.SDK_INT >= 34) "old" else if (!net) "not on this Android" else CallLink.open(sp.getInt("port", 0), sp.getString("token", null).orEmpty(), CallWire.FAR).let { (link, line) -> link?.end(1_000); line }
+        diag("both: check calls=$answer internet=$copy")
+        changed()
+        main.post { done(answer, copy) }
     }
 
     // --- setup ---
@@ -331,7 +346,7 @@ internal object Both : CallAudio {
             val n = sp.getInt("refusals", 0) + 1
             sp.edit().putInt("refusals", n).putBoolean("paired", n < 2).apply()
         } else sp.edit().remove("refusals").apply()
-        fails = if (refresh()) 0 else fails + 1
+        fails = if (refresh() && !old) 0 else fails + 1
         if (fails > 0 && facts().let { startNow(it.copy(resting = false), true, false) }) retryWait(fails)?.let { main.postDelayed(again, it) }
         changed()
     }
@@ -350,9 +365,10 @@ internal object Both : CallAudio {
                 prepare(sh)
                 val port = ServerSocket(0, 1, InetAddress.getByName(LOOPBACK)).use { it.localPort }
                 val token = ByteArray(32).also(SecureRandom()::nextBytes).joinToString("") { "%02x".format(it) }
-                sp.edit().putInt("port", port).putString("token", token).commit()
+                                if (GrabadorService.live != null && refresh()) return "a recording began" // it may be using the process this would end
                 // the brackets keep pkill from matching the shell that runs it; the token goes in the environment, which only the shell user can read; setsid: adbd ends the session's own processes with it
                 sh.run("pkill -f 'app.grabador.[C]allAudioProcess'; ${CallAudioProcess.TOKEN}=$token CLASSPATH='${app.applicationInfo.sourceDir}' setsid nohup app_process / app.grabador.CallAudioProcess $port < /dev/null > $LOG 2>&1 &")
+                sp.edit().putInt("port", port).putString("token", token).commit() // only now: until here the process of before was still the one to use
                 val end = SystemClock.elapsedRealtime() + 8_000
                 while (ping() == null) {
                     if (SystemClock.elapsedRealtime() > end) return "no_answer log=" + sh.run("tail -c 1500 $LOG")
@@ -469,3 +485,6 @@ class CodeReceiver : BroadcastReceiver() {
 
     companion object { const val CODE = "code"; const val PORT = "port" }
 }
+
+/** The app was updated: Android ended it, and the process it left is of the older version. The service comes back by itself too, but not on every phone at once. */
+class UpdatedReceiver : BroadcastReceiver() { override fun onReceive(c: Context, i: Intent) { if (i.action == Intent.ACTION_MY_PACKAGE_REPLACED) Both.kick("updated") } }

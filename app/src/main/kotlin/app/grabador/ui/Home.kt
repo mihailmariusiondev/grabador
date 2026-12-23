@@ -44,8 +44,10 @@ import java.util.Locale
 
 /** What the live panel shows ten times a second: elapsed ms, mic level 0..1, and the two live warnings (Android handing silence, the call on the earpiece). */
 data class Pulse(val elapsedMs: Long = 0, val level: Float = 0f, val silenced: Boolean = false, val earpiece: Boolean = false,
-    /** This phone call: both sides are being recorded (true) or only the microphone; null = nothing to say. */
-    val both: Boolean? = null)
+    /** This call: both sides are being recorded (true) or only the microphone; null = nothing to say. */
+    val both: Boolean? = null,
+    /** The phone refuses the microphone now: nothing is being recorded. */
+    val interrupted: Boolean = false)
 
 /** Everything the main screen draws. [live] null = idle. [pulse] changes ten times a second, so only the live panel's leaves read it. */
 class HomeState(
@@ -233,13 +235,14 @@ private fun LiveBar(live: Live, pulse: State<Pulse>, last: Boolean, onStop: (Str
     val silenced = remember(pulse) { derivedStateOf { pulse.value.silenced } }
     val earpiece = remember(pulse) { derivedStateOf { pulse.value.earpiece } }
     val both = remember(pulse) { derivedStateOf { pulse.value.both } }
+    val interrupted = remember(pulse) { derivedStateOf { pulse.value.interrupted } }
     val level = remember { Animatable(0f) }
     LaunchedEffect(pulse) { snapshotFlow { pulse.value.level.coerceIn(0f, 1f) }.collectLatest { level.animateTo(it, tween(100)) } }
     Surface(Modifier.fillMaxWidth(), color = x.rec, contentColor = x.onRec, shape = MaterialTheme.shapes.extraLarge.copy(bottomStart = CornerSize(0), bottomEnd = CornerSize(0))) {
         Column((if (last) Modifier.navigationBarsPadding() else Modifier).padding(start = Spacing.xl, end = Spacing.lg, top = Spacing.lg, bottom = Spacing.md)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f).semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }) {
-                    Text(stringResource(when { live.stopping -> R.string.rec_stopping; call -> R.string.rec_call; else -> R.string.recording }), style = MaterialTheme.typography.titleMedium)
+                    Text(stringResource(when { live.stopping -> R.string.rec_stopping; interrupted.value -> R.string.rec_interrupted; call -> R.string.rec_call; else -> R.string.recording }), style = MaterialTheme.typography.titleMedium)
                     if (call) {
                         val kind = stringResource(when (live.kind) { "entrante" -> R.string.kind_in; "saliente" -> R.string.kind_out; "voip" -> R.string.kind_voip; else -> R.string.kind_call })
                         Text(
@@ -251,7 +254,8 @@ private fun LiveBar(live: Live, pulse: State<Pulse>, last: Boolean, onStop: (Str
                 LiveTimer(seconds, Modifier.padding(horizontal = Spacing.md))
             }
             LevelBar({ level.value }, Modifier.padding(top = Spacing.md))
-            both.value?.let { Text(stringResource(if (it) R.string.both_live_yes else R.string.both_live_no), Modifier.padding(top = Spacing.sm), style = MaterialTheme.typography.bodyMedium) }
+            if (interrupted.value) Column(Modifier.padding(top = Spacing.md)) { Warning(Icons.Rounded.MicOff, R.string.live_interrupted) }
+            else both.value?.let { Text(stringResource(if (it) R.string.both_live_yes else R.string.both_live_no), Modifier.padding(top = Spacing.sm), style = MaterialTheme.typography.bodyMedium) }
             LiveWarnings(silenced, earpiece)
             Button(
                 { onStop(live.id) }, Modifier.fillMaxWidth().padding(top = Spacing.md).heightIn(min = 48.dp), enabled = !live.stopping,

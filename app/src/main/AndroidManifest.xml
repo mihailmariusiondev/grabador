@@ -56,6 +56,9 @@
         <receiver android:name=".StopReceiver" android:exported="false" />
         <!-- the pairing code typed in the notification of "Grabar los dos lados" -->
         <receiver android:name=".CodeReceiver" android:exported="false" />
+        <receiver android:name=".UpdatedReceiver" android:exported="false">
+            <intent-filter><action android:name="android.intent.action.MY_PACKAGE_REPLACED" /></intent-filter>
+        </receiver>
 
         <service
             android:name="androidx.work.impl.foreground.SystemForegroundService"

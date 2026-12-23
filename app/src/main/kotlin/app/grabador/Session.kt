@@ -280,6 +280,11 @@ fun adtsEnd(f: File): Long = RandomAccessFile(f, "r").use { raf ->
 /** The two places a recording's sound can come from, as [Fact.source] keeps them and the detail names them. */
 const val SOURCE_CALL = "VOICE_CALL"
 const val SOURCE_MIC = "VOICE_RECOGNITION"
+/** The microphone and, mixed into it, a copy of what the calling app plays ([FarSide]): both sides of an internet call. */
+const val SOURCE_NET = "PLAYBACK"
+
+/** What a recording was made from: the call's own sound when it gave any, else the microphone with or without the other side of an internet call; «+» and the microphone when it was alone for over ten seconds. */
+fun sourceOf(r: Route, farHeard: Boolean, farMs: Long) = if (r.heard || !farHeard) r.source else if (r.micMs - farMs > 10_000) "$SOURCE_NET+$SOURCE_MIC" else SOURCE_NET
 
 /**
  * Which source a phone call's recording reads: the call itself (both sides, through [CallAudioProcess]) or the microphone, never both open at once (a vendor's audio driver may

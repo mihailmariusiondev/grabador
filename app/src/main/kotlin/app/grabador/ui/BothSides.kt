@@ -14,14 +14,15 @@ import androidx.compose.ui.unit.dp
 import app.grabador.*
 import app.grabador.R
 
-/** «Grabar los dos lados» as the screens draw it. [step]: what is missing. [stays]: switched off, but these debugging switches are still on. [halfway]: the setup has not got its permission yet and wireless debugging is on: left like this, it stays on. [checked]: the answer of Diagnóstico › Comprobar, null = not asked. */
-class BothView(val state: BothState, val step: BothStep? = null, val stays: Stays? = null, val halfway: Boolean = false, val xiaomi: Boolean = false, val checking: Boolean = false, val checked: Checked? = null)
+/** «Grabar los dos lados» as the screens draw it. [old], [net]: see [BothFacts]. [step]: what is missing. [stays]: switched off, but these debugging switches are still on. [halfway]: the setup has not got its permission yet and wireless debugging is on: left like this, it stays on. [checked]: the answer of Diagnóstico › Comprobar, null = not asked. */
+class BothView(val state: BothState, val step: BothStep? = null, val stays: Stays? = null, val halfway: Boolean = false, val xiaomi: Boolean = false, val checking: Boolean = false, val checked: Checked? = null, val old: Boolean = false, val net: Boolean = false)
 
 /** What the self-check found: the process opened the call's audio, there is no process, a recording is using it, or it answered with an error ([detail], a code). */
-class Checked(val text: Int, val detail: String? = null, val ok: Boolean = false)
+class Checked(val text: Int, val detail: String? = null, val ok: Boolean = false, val net: Int? = null)
 
-fun checked(answer: String?): Checked = when (answer) {
-    CallWire.OK -> Checked(R.string.both_check_ok, ok = true)
+/** [copy]: what it said about internet calls. */
+fun checked(answer: String?, copy: String? = null): Checked = when (answer) {
+    CallWire.OK -> Checked(R.string.both_check_ok, copy?.takeIf { it.startsWith("open failed") }, true, when (copy) { CallWire.OK -> R.string.both_check_net; "old" -> R.string.both_l_old; else -> R.string.both_check_net_no })
     null -> Checked(R.string.both_check_none)
     "busy" -> Checked(R.string.both_check_busy)
     else -> Checked(R.string.both_check_error, answer)
@@ -54,7 +55,7 @@ fun bothLine(v: BothView): Int = when (v.state) {
     BothState.Off -> R.string.both_l_off
     BothState.Setup -> R.string.both_l_setup
     BothState.Starting -> R.string.both_l_starting
-    BothState.Ready -> R.string.both_l_ready
+    BothState.Ready -> if (v.old) R.string.both_l_old else if (v.net) R.string.both_l_ready_net else R.string.both_l_ready
     BothState.Deaf -> R.string.both_l_deaf
     BothState.NeedsWifi -> R.string.both_l_wifi
     BothState.Down -> R.string.both_l_down
@@ -137,6 +138,7 @@ fun BothCheck(v: BothView, a: BothActions) {
     if (c == null) Text(stringResource(R.string.both_check_help), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
     else {
         Text(stringResource(c.text), Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.bodySmall, color = if (c.ok) MaterialTheme.extended.success else MaterialTheme.extended.warning)
+        if (c.net != null) Text(stringResource(c.net), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
         if (c.detail != null) Text(c.detail, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
     }
     OutlinedButton(a.check, Modifier.padding(top = Spacing.sm).heightIn(min = 48.dp), enabled = !v.checking) { Text(stringResource(if (v.checking) R.string.both_checking else R.string.both_check_btn)) }

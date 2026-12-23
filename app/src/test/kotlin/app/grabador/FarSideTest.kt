@@ -1,0 +1,108 @@
+package app.grabador
+
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.sin
+import kotlin.math.sqrt
+import org.junit.Assert.*
+import org.junit.Test
+
+/** The other person of an internet call: mixed in without touching what the microphone gave, once and not twice on the loudspeaker, and whatever the process does. */
+class FarSideTest {
+    private val token = "ab12cd34".repeat(8)
+    private val sound = LinkedBlockingQueue<ByteArray>()
+    @Volatile private var die = false
+
+    private fun pcm(v: Int, ms: Int) = ByteArray(ms * 32).also { for (i in it.indices step 2) { it[i] = v.toByte(); it[i + 1] = (v shr 8).toByte() } }
+    private fun ByteArray.samples() = (indices step 2).map { (this[it + 1].toInt() shl 8) or (this[it].toInt() and 0xff) }
+
+    private fun far(): FarSide {
+        val s = ServerSocket(0, 8, InetAddress.getByName(LOOPBACK))
+        Thread { runCatching { CallServer(token, { object : Capture {
+            @Volatile var stopped = false
+            override fun read(b: ByteArray): Int { while (!stopped) { if (die) { die = false; return -6 }; sound.poll(2, TimeUnit.MILLISECONDS)?.let { it.copyInto(b); return it.size } }; return 0 }
+            override fun stop() { stopped = true }
+            override fun close() {}
+        } }, { true }, {}).serve(s) } }.apply { isDaemon = true; start() }
+        return FarSide(200) { opened.incrementAndGet(); CallLink.open(s.localPort, token, CallWire.FAR).first }
+    }
+    private val opened = AtomicInteger()
+    private fun until(what: () -> Boolean) { val end = System.nanoTime() + 5_000_000_000; while (!what()) { assertTrue("too slow", System.nanoTime() < end); Thread.sleep(5) } }
+    private fun play(v: Int, ms: Int) { repeat(ms / 20) { sound.add(pcm(v, 20)) }; until { sound.isEmpty() }; Thread.sleep(40) }
+
+    @Test fun withoutACallNothingIsAskedNorChanged() {
+        val f = far()
+        val mic = pcm(300, 128)
+        Thread.sleep(100)
+        f.mix(mic, mic.size, speaker = true)
+        assertArrayEquals(pcm(300, 128), mic); assertEquals(0, opened.get())
+        f.close()
+    }
+
+    @Test fun theOtherSideIsAddedAndComesWithoutHoles() {
+        val f = far(); f.want(true); until { f.linked }
+        play(1_000, 240)
+        val all = (0 until 10).flatMap { play(1_000, if (it % 2 == 0) 100 else 160); pcm(300, 128).also { b -> f.mix(b, b.size, speaker = false) }.samples() } // it comes unevenly
+        assertEquals(setOf(1_300), all.toSet()); assertTrue(f.heard)
+        val loud = pcm(32_000, 20); f.mix(loud, loud.size, false); assertEquals(setOf(32_767), loud.samples().toSet()) // no wrap-around
+        f.close()
+    }
+
+    /** On the loudspeaker the microphone hears them too: it goes down while they talk, their voice stays whole, and it is back a moment after. In a headset nothing goes down. */
+    @Test fun onTheLoudspeakerTheirVoiceDoesNotComeTwice() {
+        for (speaker in listOf(true, false)) {
+            val f = far(); f.want(true); until { f.linked }
+            play(4_000, 400)
+            val talking = pcm(2_000, 128).also { f.mix(it, it.size, speaker) }.samples()
+            assertEquals(if (speaker) 4_500 else 6_000, talking.last())
+            assertTrue(talking.zipWithNext().all { (a, b) -> abs(a - b) <= 25 }) // no click
+            repeat(6) { play(0, 140); pcm(2_000, 128).also { f.mix(it, it.size, speaker) } }
+            play(0, 140); assertEquals(setOf(2_000), pcm(2_000, 128).also { f.mix(it, it.size, speaker) }.samples().toSet())
+            f.close(); sound.add(pcm(0, 20)); until { !f.linked }; Thread.sleep(50) // its process shares this queue
+        }
+    }
+
+    @Test fun anAppThatKeepsItsSoundAddsNothing() {
+        val f = far(); f.want(true); until { f.linked }
+        play(0, 600)
+        assertEquals(setOf(300), pcm(300, 128).also { f.mix(it, it.size, true) }.samples().toSet())
+        assertFalse(f.heard); f.close()
+    }
+
+    @Test fun aProcessThatDiesIsLookedForAgainAndTheCallOverLetsGo() {
+        val f = far(); f.want(true); until { f.linked }
+        die = true; until { !f.linked }
+        assertArrayEquals(pcm(300, 128), pcm(300, 128).also { f.mix(it, it.size, true) })
+        until { f.linked }; assertEquals(2, opened.get())
+        f.want(false); sound.add(pcm(0, 20)); until { !f.linked }
+        f.want(true); until { f.linked } // the next call of the same recording
+        f.close()
+    }
+
+    @Test fun anAppHeldBackDoesNotLagForEver() {
+        val f = far(); f.want(true); until { f.linked }
+        play(1_000, 1_800) // all at once
+        pcm(0, 128).also { f.mix(it, it.size, false) }
+        var left = 0; while (true) { val b = pcm(0, 20).also { f.mix(it, it.size, false) }; if (b.samples().all { it == 0 }) break; left += 20 }
+        assertTrue("$left ms behind", left <= 100); f.close()
+    }
+
+    /** What Android gives (48 kHz, stereo) as the recording needs it: speech whole, and what does not fit gone instead of folded back into it. */
+    @Test fun downTo16kHz() {
+        fun level(hz: Int): Double {
+            val d = To16k(); val out = ByteArray(640); val all = mutableListOf<Int>()
+            for (k in 0 until 50) {
+                val block = ShortArray(1_920) { i -> (10_000 * sin(2 * PI * hz * (k * 960 + i / 2) / 48_000)).toInt().toShort() }
+                assertEquals(640, d.put(block, block.size, out)); all += out.samples()
+            }
+            return sqrt(all.drop(320).map { it.toDouble() * it }.average()) / (10_000 / sqrt(2.0))
+        }
+        for (hz in listOf(200, 1_000, 3_400, 6_500)) assertEquals("$hz Hz", 1.0, level(hz), 0.05)
+        for (hz in listOf(9_000, 12_000, 15_000)) assertTrue("$hz Hz: ${level(hz)}", level(hz) < 0.01)
+    }
+}

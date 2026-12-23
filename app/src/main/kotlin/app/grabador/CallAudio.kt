@@ -6,7 +6,9 @@ import android.content.AttributionSource
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ApplicationInfo
+import android.media.AudioAttributes
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.os.Looper
@@ -32,18 +34,26 @@ import kotlin.system.exitProcess
  *   app      -> 'G' + nonce                                     (16 bytes)
  *   process  -> version + nonce + HMAC(token, "process", version, nonces)
  *   app      -> command + HMAC(token, "app", command, nonces)
- *   process  -> one line of text, and for RECORD, when it says [OK] and the app answers [TAKE], the sound in blocks: length (2 bytes) + 16-bit mono PCM;
+ *   process  -> one line of text, and for RECORD and FAR, when it says [OK] and the app answers [TAKE], the sound in blocks: length (2 bytes) + 16-bit mono PCM;
  *               length 0 + one line = why it ended, said once the phone has the capture back
  */
 internal object CallWire {
-    /** Raise it whenever the process's code changes: one that says another number is replaced at the next start. */
-    const val VERSION = 1
+    /**
+     * Raise it whenever the process's code changes. An app that was updated goes on using a process of an older version for what that one can do, until it can start a new one (that
+     * takes a Wi-Fi): so a command keeps its meaning for ever, and a new one gets a new letter. 1: phone calls. 2: internet calls ([FAR]).
+     */
+    const val VERSION = 2
+    /** The sound of a phone call, both sides. */
     const val RECORD = 'R'.code
+    /** The other side of an internet call: a copy of what the calling app plays. */
+    const val FAR = 'F'.code
     const val PING = 'P'.code
     const val QUIT = 'Q'.code
     const val TAKE = 'T'.code
     const val STOP = 'S'.code
     const val OK = "ok"
+    /** After [PING]'s answer: this phone lets the process copy internet calls. */
+    const val NET = " net"
     /** The rate the recordings are encoded at ([Recorder]). Mono on purpose: with the usual phone chips it carries both sides in one channel, where stereo lost one of them on some phones. */
     const val RATE = 16000
     /** 20 ms. */
@@ -57,16 +67,19 @@ internal object CallWire {
 
     fun nonce() = ByteArray(16).also(SecureRandom()::nextBytes)
 
-    /** The app's side: null when whoever answers does not know the token or is another version. Nothing but a random number is sent before that is known. */
-    fun ask(input: DataInputStream, out: OutputStream, token: String, command: Int): String? {
+    /** What a process said: its [version] and one [line]. */
+    class Said(val version: Int, val line: String)
+
+    /** The app's side: null when whoever answers does not know the token. Nothing but a random number is sent before that is known. */
+    fun ask(input: DataInputStream, out: OutputStream, token: String, command: Int): Said? {
         val mine = nonce()
         out.write(byteArrayOf('G'.code.toByte()) + mine); out.flush()
         val version = input.readUnsignedByte()
         val theirs = ByteArray(16).also(input::readFully)
         val proof = ByteArray(32).also(input::readFully)
-        if (version != VERSION || !MessageDigest.isEqual(proof, mac(token, "process", version, mine, theirs))) return null
+        if (version !in 1..VERSION || !MessageDigest.isEqual(proof, mac(token, "process", version, mine, theirs))) return null
         out.write(byteArrayOf(command.toByte()) + mac(token, "app", command, mine, theirs)); out.flush()
-        return input.readUTF()
+        return Said(version, input.readUTF())
     }
 
     /** The process's side: the command, null when the other end cannot prove itself. */
@@ -112,10 +125,10 @@ internal class CallLink private constructor(private val socket: Socket, private 
 
     companion object {
         /** One command to the process on [port]: its line, or null when nobody there knows the token. */
-        fun <T> ask(port: Int, token: String, command: Int, timeoutMs: Int, use: (Socket, DataInputStream, OutputStream, String?) -> T): T? {
+        fun <T> ask(port: Int, token: String, command: Int, timeoutMs: Int, use: (Socket, DataInputStream, OutputStream, CallWire.Said?) -> T): T? {
             val s = Socket()
             return runCatching {
-                s.connect(InetSocketAddress(LOOPBACK, port), 400)
+                s.connect(InetSocketAddress(LOOPBACK, port), minOf(400, timeoutMs))
                 s.soTimeout = timeoutMs
                 s.tcpNoDelay = true
                 val input = DataInputStream(BufferedInputStream(s.getInputStream()))
@@ -123,10 +136,11 @@ internal class CallLink private constructor(private val socket: Socket, private 
             }.onFailure { runCatching { s.close() } }.getOrNull() // closed, or the process would go on capturing for nobody
         }
 
-        fun say(port: Int, token: String, command: Int): String? = ask(port, token, command, 2_000) { s, _, _, line -> s.close(); line }
+        fun say(port: Int, token: String, command: Int, timeoutMs: Int = 2_000): CallWire.Said? = ask(port, token, command, timeoutMs) { s, _, _, said -> s.close(); said }
 
-        /** Opens the call's sound; the text is the process's answer when it refused, null when it is not there. */
-        fun open(port: Int, token: String): Pair<CallLink?, String?> = ask(port, token, CallWire.RECORD, 1_500) { s, i, o, line -> // short: at the start of a call the microphone waits for this answer
+        /** Opens a sound ([CallWire.RECORD] or [CallWire.FAR]); the text is the process's answer when it refused, null when it is not there. */
+        fun open(port: Int, token: String, what: Int = CallWire.RECORD): Pair<CallLink?, String?> = ask(port, token, what, 1_500) { s, i, o, said -> // short: at the start of a call the microphone waits for this answer
+            val line = said?.line
             if (line == CallWire.OK) { o.write(CallWire.TAKE); o.flush(); s.soTimeout = 3_000; CallLink(s, i, o) to line } else { s.close(); null to line }
         } ?: (null to null)
     }
@@ -135,9 +149,9 @@ internal class CallLink private constructor(private val socket: Socket, private 
 /** Where the process gets the sound from. [read] = bytes, or a code <= 0; [stop] makes it come back, [close] gives the capture back to the phone, once no read is inside. */
 internal interface Capture { fun read(b: ByteArray): Int; fun stop(); fun close() }
 
-/** The process's side of the port, without Android so the tests can run it. [open] starts a capture or throws. */
-internal class CallServer(private val token: String, private val open: () -> Capture, private val quit: () -> Unit) {
-    private val recording = AtomicBoolean()
+/** The process's side of the port, without Android so the tests can run it. [open] starts the capture of [CallWire.RECORD] or [CallWire.FAR], or throws; [net] says whether the second is possible. */
+internal class CallServer(private val token: String, private val open: (Int) -> Capture, private val net: () -> Boolean, private val quit: () -> Unit) {
+    private val taken = mapOf(CallWire.RECORD to AtomicBoolean(), CallWire.FAR to AtomicBoolean()) // each capture for one at a time
     private val slots = Semaphore(8) // any app can connect: no more threads than this, and 3 s to prove itself
 
     fun serve(server: ServerSocket) { while (true) { val s = server.accept(); if (!slots.tryAcquire()) s.close() else Thread { try { s.use(::talk) } catch (_: IOException) {} finally { slots.release() } }.start() } }
@@ -146,21 +160,21 @@ internal class CallServer(private val token: String, private val open: () -> Cap
         s.soTimeout = 3_000
         s.tcpNoDelay = true
         val input = DataInputStream(s.getInputStream()); val out = DataOutputStream(BufferedOutputStream(s.getOutputStream()))
-        when (CallWire.answer(input, out, token)) {
-            CallWire.PING -> out.writeUTF(if (recording.get()) "recording" else CallWire.OK)
+        when (val command = CallWire.answer(input, out, token)) {
+            CallWire.PING -> out.writeUTF((if (taken.values.any { it.get() }) "recording" else CallWire.OK) + if (net()) CallWire.NET else "")
             CallWire.QUIT -> { out.writeUTF(CallWire.OK); out.flush(); quit() }
-            CallWire.RECORD -> if (!recording.compareAndSet(false, true)) out.writeUTF("busy") else record(s, input, out) // never two call captures: a second one can cost the first a side
+            CallWire.RECORD, CallWire.FAR -> taken.getValue(command).let { t -> if (!t.compareAndSet(false, true)) out.writeUTF("busy") else record(s, input, out, t) { open(command) } } // never two call captures: a second one can cost the first a side
             else -> {}
         }
         out.flush()
     }
 
     /**
-     * One thread reads the capture into a queue, this one sends it: an app Android holds back for a while loses nothing. The capture is free for the next one ([recording]) when the
+     * One thread reads the capture into a queue, this one sends it: an app Android holds back for a while loses nothing. The capture is free for the next one ([taken]) when the
      * reading thread has given it back, whatever became of the app meanwhile.
      */
-    private fun record(s: Socket, input: DataInputStream, out: DataOutputStream) {
-        val c = try { open() } catch (t: Throwable) { recording.set(false); println("open failed: $t"); return out.writeUTF("open failed: ${t.javaClass.simpleName}: ${t.message}".take(300)) }
+    private fun record(s: Socket, input: DataInputStream, out: DataOutputStream, taken: AtomicBoolean, open: () -> Capture) {
+        val c = try { open() } catch (t: Throwable) { taken.set(false); println("open failed: $t"); return out.writeUTF("open failed: ${t.javaClass.simpleName}: ${t.message}".take(300)) }
         val q = LinkedBlockingQueue<Any>(15_000) // 5 minutes, 9.6 MB
         val stopped = AtomicBoolean()
         Thread {
@@ -171,7 +185,7 @@ internal class CallServer(private val token: String, private val open: () -> Cap
                     val n = c.read(b)
                     end = when { n > 0 && q.offer(b.copyOf(n)) -> null; stopped.get() -> "stopped"; n > 0 -> "overflow"; else -> "read $n" }
                 }
-            } finally { runCatching { c.close() }; recording.set(false) }
+            } finally { runCatching { c.close() }; taken.set(false) }
             q.put(end) // waits for room if it must
         }.apply { isDaemon = true; start() }
         fun stop() { if (stopped.compareAndSet(false, true)) c.stop() }
@@ -202,7 +216,8 @@ object CallAudioProcess {
             prepareLooper()
             val shell = ShellContext(runCatching { systemContext() }.onFailure { println("no system context: $it") }.getOrNull())
             val server = ServerSocket(args[0].toInt(), 16, InetAddress.getByName(LOOPBACK))
-            val call = CallServer(System.getenv(TOKEN).orEmpty(), { VoiceCall(shell) }) { exitProcess(0) }
+            runCatching { copy(shell) }.onFailure { println("internet calls: ${it.cause ?: it}") } // before any call: one that plays through a fast path of the phone opened earlier could not be copied
+            val call = CallServer(System.getenv(TOKEN).orEmpty(), { if (it == CallWire.FAR) CallCopy(copy(shell)) else VoiceCall(shell) }, { copy != null }) { exitProcess(0) }
             Thread.setDefaultUncaughtExceptionHandler { t, e -> println("uncaught in ${t.name}: $e") } // one call's failure must not cost the next ones
             Thread({ call.serve(server) }, "accept").start()
             Thread(::watchRemoval, "removal").start()
@@ -237,6 +252,55 @@ object CallAudioProcess {
         }
 
         override fun read(b: ByteArray) = rec.read(b, 0, b.size)
+        override fun stop() { runCatching { rec.stop() } }
+        override fun close() = rec.release()
+    }
+
+    private var copy: AudioRecordSource? = null
+
+    /** What makes a reader of the copied calls. */
+    private fun interface AudioRecordSource { fun open(): AudioRecord }
+
+    /**
+     * Asks Android for a copy of what apps play as a call (USAGE_VOICE_COMMUNICATION: no music, videos nor notifications) that leaves it playing where it was (ROUTE_FLAG_LOOP_BACK_RENDER).
+     * It takes CAPTURE_VOICE_COMMUNICATION_OUTPUT, which the shell has from Android 14. An app that does not allow its sound to be captured is left out by Android, and nothing here gets
+     * round that. From JemRec (Apache-2.0, Voip.java), which measured it with WhatsApp, Viber, Telegram and Meet: both people heard each other throughout.
+     */
+    @SuppressLint("PrivateApi", "DiscouragedPrivateApi", "BlockedPrivateApi", "SoonBlockedPrivateApi")
+    @Synchronized private fun copy(shell: Context): AudioRecordSource {
+        copy?.let { return it }
+        check(android.os.Build.VERSION.SDK_INT >= 34) { "Android ${android.os.Build.VERSION.RELEASE} does not let the shell copy calls" }
+        val rules = Class.forName("android.media.audiopolicy.AudioMixingRule"); val mixes = Class.forName("android.media.audiopolicy.AudioMix"); val policies = Class.forName("android.media.audiopolicy.AudioPolicy")
+        fun builder(of: Class<*>, type: Class<*>? = null, arg: Any? = null): Any = Class.forName(of.name + "\$Builder").let { if (type == null) it.getConstructor().newInstance() else it.getConstructor(type).newInstance(arg) }
+        fun Any.set(name: String, vararg args: Pair<Class<*>, Any>) = apply { javaClass.getMethod(name, *args.map { it.first }.toTypedArray()).invoke(this, *args.map { it.second }.toTypedArray()) }
+        fun Any.build(): Any = javaClass.getMethod("build").invoke(this)!!
+        fun constant(of: Class<*>, name: String) = Int::class.java to of.getField(name).getInt(null)
+        val rule = builder(rules).set("setTargetMixRole", constant(rules, "MIX_ROLE_PLAYERS"))
+            .set("addMixRule", constant(rules, "RULE_MATCH_ATTRIBUTE_USAGE"), Any::class.java to AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION).build())
+            .set("voiceCommunicationCaptureAllowed", Boolean::class.java to true).build()
+        val format = AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(48_000).setChannelMask(AudioFormat.CHANNEL_IN_STEREO).build()
+        val mix = builder(mixes, rules, rule).set("setFormat", AudioFormat::class.java to format).set("setRouteFlags", constant(mixes, "ROUTE_FLAG_LOOP_BACK_RENDER")).build()
+        val policy = builder(policies, Context::class.java, shell).set("addMix", mixes to mix).build()
+        val answer = AudioManager::class.java.getDeclaredMethod("registerAudioPolicyStatic", policies).apply { isAccessible = true }.invoke(null, policy)
+        check(answer == 0) { "Android refused the copy: $answer" }
+        println("internet calls: ready")
+        return AudioRecordSource { policies.getMethod("createAudioRecordSink", mixes).invoke(policy, mix) as AudioRecord }.also { copy = it }
+    }
+
+    /** One reading of that copy, for one recording. Between recordings nobody reads it. */
+    private class CallCopy(source: AudioRecordSource) : Capture {
+        private val rec = source.open()
+        private val down = To16k()
+        private val stereo = ShortArray(CallWire.BLOCK / 2 * 3 * 2) // 20 ms at 48 kHz
+
+        init {
+            try {
+                rec.startRecording()
+                check(rec.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "not recording" }
+            } catch (t: Throwable) { rec.release(); throw t }
+        }
+
+        override fun read(b: ByteArray): Int { while (true) { val n = rec.read(stereo, 0, stereo.size); if (n <= 0) return n; down.put(stereo, n, b).let { if (it > 0) return it } } }
         override fun stop() { runCatching { rec.stop() } }
         override fun close() = rec.release()
     }

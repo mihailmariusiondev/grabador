@@ -46,25 +46,28 @@ class RecorderTest {
         val opened = AtomicInteger()
         /** The driver is this capture's: a phone needs a moment to take it back. */
         @Volatile var held = false
+        @Volatile var last = 0
         private val port: Int
         init {
             val s = ServerSocket(0, 16, InetAddress.getByName(LOOPBACK)); port = s.localPort
-            Thread { runCatching { CallServer(token, { if (refuse) error("refused") else object : Capture {
+            Thread { runCatching { CallServer(token, { what -> last = what; if (refuse) error("refused") else object : Capture {
                 var n = 0; @Volatile var stopped = false
                 init { held = true }
                 override fun read(b: ByteArray): Int { if (stopped) return 0; if (n++ >= blocks) return -6; Thread.sleep(1); for (i in b.indices step 2) { b[i] = sample.toByte(); b[i + 1] = (sample shr 8).toByte() }; return b.size }
                 override fun stop() { stopped = true }
                 override fun close() { Thread.sleep(300); held = false }
-            } }, {}).serve(s) } }.apply { isDaemon = true; start() }
+            } }, { true }, {}).serve(s) } }.apply { isDaemon = true; start() }
         }
         override fun alive() = there() && CallLink.say(port, token, CallWire.PING) != null
+        override fun far(): CallLink? = if (!there()) null else CallLink.open(port, token, CallWire.FAR).also { if (it.first != null) opened.incrementAndGet() }.first
         override fun open(): CallLink? = if (!there()) null else CallLink.open(port, token).also { if (it.first != null) opened.incrementAndGet() }.first
     }
 
     /** Records until [enough], stops, and gives the file's samples without the ADTS headers, as runs of (value, count). */
-    private fun record(both: CallAudio?, inCall: Boolean = true, enough: (Recorder) -> Boolean): Pair<Recorder, List<Pair<Int, Int>>> {
+    private fun record(both: CallAudio?, inCall: Boolean = true, net: Boolean = false, enough: (Recorder) -> Boolean): Pair<Recorder, List<Pair<Int, Int>>> {
         val f = File(Library.pendingDir(c), newId() + ".aac")
         val r = Recorder(c, f, c.getSystemService(AudioManager::class.java), null, inCall, both)
+        r.netCall = net
         val end = System.nanoTime() + 20_000_000_000
         while (!enough(r)) { assertTrue("too slow: ${r.route.callMs} ${r.route.micMs}", System.nanoTime() < end); assertTrue(r.alive); Thread.sleep(5) }
         r.stop(); r.join()
@@ -146,5 +149,46 @@ class RecorderTest {
             ended && !r.twoSided && r.route.micMs > 2_000
         }
         assertEquals(listOf(257, 10_000, 257), call.map { it.first })
+    }
+
+    private val mixed = 257 + 10_000
+
+    /** The microphone is opened once and never let go; the other person comes on top of it. */
+    @Test fun anInternetCallIsTheMicrophoneAndTheOtherPerson() {
+        var opened = 0
+        refuse { opened++; false }
+        val p = Process(Int.MAX_VALUE, 10_000)
+        val (r, runs) = record(p, inCall = false, net = true) { it.twoSided && it.route.micMs > 3_000 }
+        assertEquals('F'.code, p.last); assertEquals(1, opened)
+        assertTrue(runs.toString(), runs.map { it.first }.toSet().all { it == 257 || it == mixed } && runs.any { it.first == mixed })
+        assertEquals(SOURCE_NET, r.source); assertTrue(r.otherHeard); assertFalse(r.broken || r.cut)
+    }
+
+    /** Whatever happens to the copy, not a sample of the microphone is lost: refused, dead in the middle, or an app that keeps its sound to itself. */
+    @Test fun aFailingCopyCostsTheMicrophoneNothing() {
+        for (p in listOf(Process(1, 1, refuse = true), Process(50, 10_000), Process(Int.MAX_VALUE, 0), Process(1, 1, there = { false }))) {
+            var opened = 0
+            refuse { opened++; false }
+            val (r, runs) = record(p, inCall = false, net = true) { it.route.micMs > 4_000 }
+            assertEquals(1, opened); assertFalse(r.broken || r.cut)
+            assertTrue(runs.toString(), runs.map { it.first }.toSet().all { it == 257 || it == mixed })
+            assertEquals(r.route.micMs, runs.sumOf { it.second } * 1000L / CallWire.RATE)
+            if (r.otherHeard) assertTrue(p.opened.get() >= 1) else { assertEquals(SOURCE_MIC, r.source); assertFalse(r.twoSided) }
+        }
+    }
+
+    /** A phone that keeps refusing the microphone: said while it lasts and kept with the recording. */
+    @Test fun aRefusedMicrophoneShowsAsInterrupted() {
+        var no = false
+        refuse { no }
+        val p = Process(50, 10_000)
+        var seen = false
+        val (r, runs) = record(p) { r ->
+            if (!seen) no = true
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(50))
+            if (r.interrupted) { seen = true; no = false }
+            seen && !r.interrupted && r.route.micMs > 300
+        }
+        assertEquals(listOf(10_000, 257), runs.map { it.first }); assertTrue(r.cut); assertFalse(r.interrupted)
     }
 }

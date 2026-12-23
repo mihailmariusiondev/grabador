@@ -180,7 +180,7 @@ private fun App(link: Uri?, playback: Playback, clearLink: () -> Unit) {
         if (live != null) lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
             while (true) {
                 val sv = GrabadorService.instance
-                value = Pulse(SystemClock.elapsedRealtime() - live.startedAt, sv?.level ?: 0f, sv?.silenced == true, sv?.onEarpiece == true, sv?.twoSided)
+                value = Pulse(SystemClock.elapsedRealtime() - live.startedAt, sv?.level ?: 0f, sv?.silenced == true, sv?.onEarpiece == true, sv?.twoSided, sv?.interrupted == true)
                 delay(100)
             }
         }
@@ -273,7 +273,7 @@ private fun App(link: Uri?, playback: Playback, clearLink: () -> Unit) {
     var bothChecked by remember { mutableStateOf<Checked?>(null) }
     val both = remember(tick, bothChanges, bothChecking) {
         val f = Both.facts()
-        BothView(bothState(f), if (f.on) bothStep(f) else null, Both.stays, f.on && !f.granted && f.wireless, Build.MANUFACTURER.equals("xiaomi", ignoreCase = true), bothChecking, bothChecked)
+        BothView(bothState(f), if (f.on) bothStep(f) else null, Both.stays, f.on && !f.granted && f.wireless, Build.MANUFACTURER.equals("xiaomi", ignoreCase = true), bothChecking, bothChecked, f.old && Build.VERSION.SDK_INT >= 34, f.net)
     }
     val bothActions = BothActions(
         set = { diag("ui both sides=$it"); bothChecked = null; if (it) Both.begin() else Both.off() },
@@ -283,7 +283,7 @@ private fun App(link: Uri?, playback: Playback, clearLink: () -> Unit) {
         },
         retry = { diag("ui both sides retry"); Both.look("button", byHand = true) },
         autostartDone = { diag("ui both sides autostart done"); Both.autostartDone() },
-        check = { diag("ui both sides check"); bothChecking = true; Both.check { a -> bothChecked = checked(a); bothChecking = false } },
+        check = { diag("ui both sides check"); bothChecking = true; Both.check { a, copy -> bothChecked = checked(a, copy); bothChecking = false } },
     )
     val ledger = remember { Ledger(ctx.getSharedPreferences("ledger", Context.MODE_PRIVATE)) }
     val keyTick by remember { derivedStateOf { clock.value / 10_000 } } // the ledger changes from workers without a prefs listener: re-read with the clock

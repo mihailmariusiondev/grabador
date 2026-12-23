@@ -1,12 +1,21 @@
 # Changelog
 
+## 1.24.0
+
+- **Both sides of internet calls too** (WhatsApp, Messenger, Telegram, Meet and the others the app already noticed), under the same switch «Grabar los dos lados», with nothing to choose. From Android 14. The microphone records as before, and what the calling app plays is copied and mixed in, once also on the loudspeaker. The call itself is not touched. When there is no copy (Android 12 and 13, an app that keeps its sound from being captured, the process missing), the recording is the microphone's, without losing any of it.
+- The main screen says which kinds of call have both sides, the live bar and the detail what a recording really has.
+- After an update of the app, phone calls keep both sides with the process that was running, and the new one is started by itself on the next known Wi-Fi, without pairing again. The status line says so meanwhile.
+- A microphone the phone keeps refusing shows as **Interrumpida**, on the screen, the bubble, the notification and the recording, instead of as recording.
+- A process that hangs holds the microphone up for half a second at most, not two.
+- The guide says to restart the phone when Xiaomi's «Depuración USB (ajustes de seguridad)» is on and the permission is still refused.
+
 ## 1.23.1
 
 - Grabador no longer appears among the recent apps: some phones end the whole app, call service included, when its card is swiped away.
 
 ## 1.23.0
 
-- **Grabar los dos lados de la llamada**: phone calls with both people in them, with headphones, on the earpiece or on speaker, without root, a computer or a second app. Optional and off by default: without it nothing changes. It is set up once in the guide or in Ajustes, one step at a time, and from then on there is nothing to touch: every phone call uses it, and after a reboot it comes back by itself on a Wi-Fi where wireless debugging is always allowed. How it works and what it switches on: README, «Both sides of a phone call».
+- **Grabar los dos lados de la llamada**: phone calls with both people in them, with headphones, on the earpiece or on speaker, without root, a computer or a second app. Optional and off by default: without it nothing changes. It is set up once in the guide or in Ajustes, one step at a time, and from then on there is nothing to touch: every phone call uses it, and after a reboot it comes back by itself on a Wi-Fi where wireless debugging is always allowed. How it works and what it switches on: README, «Both sides of a call».
 - When the call's audio is missing, refused, cut or only digital silence, the microphone goes on in the same recording, and the call's audio is tried again. That has a cost only on a phone that offers the call's audio and gives silence: each try takes the microphone away for about a second. In a call that came in, 2 s at the start and about 4 s of tries in the first half minute; in one going out, 8 s at the start and up to 16 tries in the first minute and a half. After three such calls the app stops trying. With no process, nothing is lost.
 - The main screen says in one quiet line whether both sides or only the microphone are recorded, and what fixes it; the live bar says it during a call and the detail of a recording says what it was made from. «Solo se oye tu voz» no longer marks a call that had both sides.
 - Diagnóstico › Comprobar opens the call's audio for a moment and says whether the phone allows it. New log lines: `both: …` and, on every saved recording, `source= call_s= mic_s=`.
