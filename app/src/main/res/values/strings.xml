@@ -261,7 +261,7 @@
     <string name="alert_channel">Avisos</string>
     <string name="alert_title">Las llamadas NO se están grabando</string>
     <string name="alert_body">Android apagó la accesibilidad de Grabador. Toca para volver a activarla.</string>
-    <string name="side_wifi">Conéctate a tu wifi y se volverá a grabar a los dos.</string>
+    <string name="side_wifi">Conéctate a la wifi de casa o toca para ver qué falta.</string>
     <string name="side_step">Toca para ver qué falta.</string>
     <string name="side_fix">Toca para volver a grabar a los dos.</string>
     <string name="rec_interrupted">Interrumpida</string>

@@ -179,6 +179,14 @@ class BothSwitchTest {
         }
     }
 
+    /** The app may be killed with the question on the screen: that it was asked is on disk before the wait. */
+    @Test fun theQuestionIsWrittenDownBeforeItsAnswerIsWaitedFor() {
+        android17()
+        val written = mutableListOf<Boolean>(); phone { written += sp.contains("pending"); null }
+        looked(byHand = true)
+        assertTrue("$written", written.isNotEmpty() && written.all { it })
+    }
+
     /** Going through the ports is work: not during a recording, nor for a question that a restart of the phone ended. */
     @Test fun theServerIsLookedForOnlyWhileItMayCome() {
         android17()
@@ -189,6 +197,7 @@ class BothSwitchTest {
         val live = GrabadorService::class.java.getDeclaredField("live\$delegate").apply { isAccessible = true }.get(null)
         @Suppress("UNCHECKED_CAST") (live as androidx.compose.runtime.MutableState<Live?>).run { value = Live("a1b2c3d4e5f6", "entrante", 0, null); Both.kick("watch"); Thread.sleep(300); value = null }
         done(); assertEquals("during a recording", 1, tries)
+        leaveWifi(); looked(); assertEquals("without Wi-Fi", 1, tries); joinWifi()
         Settings.Global.putInt(c.contentResolver, Settings.Global.BOOT_COUNT, 5); looked(); assertEquals("after a restart", 1, tries)
     }
 

@@ -406,8 +406,8 @@ internal object Both : CallAudio {
     private fun answered() = sp.edit().remove(PENDING).apply()
     private fun unanswered(net: Network?, sure: Boolean) { asked.failed(net, sure); if (held && canWrite()) sp.edit().putInt(PENDING, boots()).apply() }
 
-    /** Whether a yes that came late started the server. Not during a recording: it goes through all the ports. */
-    private fun lateServer() = pending && GrabadorService.live == null && knock()?.close() != null
+    /** Whether a yes that came late started the server. Not during a recording: it goes through all the ports. Not without Wi-Fi: Android has stopped it. */
+    private fun lateServer() = pending && wifi() != null && GrabadorService.live == null && knock()?.close() != null
 
     /** Ends the server of a late yes. With its switch off Android stops it only when the switch goes from on to off, and needs a moment to see each; one switched on by the person stays. */
     private fun shut() {
@@ -496,7 +496,7 @@ internal object Both : CallAudio {
      * [waitMs]: for the person's yes; [serverMs]: for the server, since the switch is seen on (the first look is after 1.5 s): a yes at the last moment has it whole.
      */
     private fun wirelessOn(waitMs: Long, serverMs: Long = SERVER_MS): java.net.Socket? {
-        sp.edit().putBoolean(LATE, true).commit() // before the switch: the app may be killed with the question on the screen
+        sp.edit().putBoolean(LATE, true).apply { if (held) putInt(PENDING, boots()) }.commit() // before the switch: the app may be killed with the question on the screen
         if (!set(WIRELESS, 1)) return null
         val began = SystemClock.elapsedRealtime()
         var end = began + waitMs
