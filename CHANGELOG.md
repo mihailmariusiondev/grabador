@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.3
+
+- **Xiaomi phones**: opening the camera with little memory free ended the app, sometimes for minutes. It now declares what those phones ask of an accessibility app to leave it alone. Nothing vibrates.
+
 ## 2.0.2
 
 - **A sign of life every 30 minutes, also with the phone asleep.** The check that calls are being recorded, and the copy of the log to your server, now also run from an alarm Android lets through while it sleeps, with the app out of battery saving; before, some phones put them off for hours.

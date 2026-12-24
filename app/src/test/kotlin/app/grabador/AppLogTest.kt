@@ -334,6 +334,14 @@ class AppLogTest {
         left.forEach { (k, v) -> assertFalse(k, k in line); v.split(' ').forEach { assertFalse(k, it in all()) } }
     }
 
+    /** Xiaomi's camera cleaner spares an accessibility app only with spoken, haptic or audible feedback (1, 2, 4) declared. */
+    @Test fun theServiceDeclaresTheFeedbackThatKeepsItAliveOnXiaomi() {
+        val x = c.resources.getXml(R.xml.accessibility_service_config)
+        while (x.next() != org.xmlpull.v1.XmlPullParser.START_TAG) Unit
+        val type = x.getAttributeIntValue("http://schemas.android.com/apk/res/android", "accessibilityFeedbackType", 0)
+        assertEquals(android.accessibilityservice.AccessibilityServiceInfo.FEEDBACK_GENERIC or android.accessibilityservice.AccessibilityServiceInfo.FEEDBACK_HAPTIC, type)
+    }
+
     @Test fun aStoppedLogUploadIsNotCountedAsTried() {
         val up = MapStore()
         diag("one")

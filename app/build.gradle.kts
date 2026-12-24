@@ -22,8 +22,8 @@ android {
         applicationId = "app.grabador"
         minSdk = 31
         targetSdk = 36
-        versionCode = 47
-        versionName = "2.0.2"
+        versionCode = 48
+        versionName = "2.0.3"
         ndk { abiFilters += "arm64-v8a" } // the only native lib is Compose's path helper; the phone is arm64
     }
 

@@ -56,7 +56,7 @@ internal fun device(c: Context): Map<String, Any?> {
         "uptime_ms" to SystemClock.elapsedRealtime(), "awake_ms" to SystemClock.uptimeMillis(), "process_ms" to SystemClock.elapsedRealtime() - Process.getStartElapsedRealtime(), "pid" to Process.myPid(),
         "boots" to tried { Settings.Global.getInt(c.contentResolver, Settings.Global.BOOT_COUNT, -1) }, "zone" to java.time.ZoneId.systemDefault(),
         "app" to tried { c.packageManager.getPackageInfo(c.packageName, 0).run { mapOf("version" to versionName, "code" to longVersionCode, "updated_at" to lastUpdateTime) } },
-        "android" to mapOf("sdk" to Build.VERSION.SDK_INT, "patch" to Build.VERSION.SECURITY_PATCH, "maker" to Build.MANUFACTURER, "model" to Build.MODEL),
+        "android" to mapOf("sdk" to Build.VERSION.SDK_INT, "patch" to Build.VERSION.SECURITY_PATCH, "build" to Build.VERSION.INCREMENTAL, "maker" to Build.MANUFACTURER, "model" to Build.MODEL),
     )
 }
 
