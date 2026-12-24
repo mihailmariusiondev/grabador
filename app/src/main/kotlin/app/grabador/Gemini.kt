@@ -189,13 +189,13 @@ class Gemini(keys: List<String>, private val ledger: Ledger, private val languag
     fun transcribe(aac: ByteArray, seconds: Double, only: List<String> = models, context: String = "", run: TxRun? = null, other: String? = null): Gem {
         val head = "{\"contents\":[{\"parts\":[{\"inlineData\":{\"mimeType\":\"audio/aac\",\"data\":\"".toByteArray()
         val tail = ("\"}},{\"text\":" + JSONObject.quote(geminiPrompt(languages, context, ownName, other)) + "}]}],\"generationConfig\":{\"temperature\":0,\"maxOutputTokens\":65536}}").toByteArray()
-        return ask(only, listOf(head, Base64.getEncoder().encode(aac), tail), 300_000, run) { geminiProblem(it.text, it.finish, seconds) { from -> tailQuiet(aac, from) } }
+        return ask(only, listOf(head, Base64.getEncoder().encode(aac), tail), 300_000, run, mapOf("ask" to "transcription", "recording" to run?.rec?.key?.let(::tag), "piece" to run?.piece, "pieces" to run?.total, "seconds" to seconds, "audio_bytes" to aac.size)) { geminiProblem(it.text, it.finish, seconds) { from -> tailQuiet(aac, from) } }
     }
 
     /** A request without audio, its whole JSON in [body]. [problem] = why an answer cannot be used, null when it can (never words of it: it is logged); [halt] = stop before the next request. */
-    fun askText(body: ByteArray, halt: () -> Boolean, problem: (GeminiReply) -> String?): Gem = ask(models, listOf(body), 60_000, null, halt, problem)
+    fun askText(body: ByteArray, halt: () -> Boolean, problem: (GeminiReply) -> String?): Gem = ask(models, listOf(body), 60_000, null, mapOf("ask" to "agreed"), halt, problem)
 
-    private fun ask(only: List<String>, body: List<ByteArray>, readMs: Int, run: TxRun?, halt: () -> Boolean = { false }, problem: (GeminiReply) -> String?): Gem {
+    private fun ask(only: List<String>, body: List<ByteArray>, readMs: Int, run: TxRun?, about: Map<String, Any?>, halt: () -> Boolean = { false }, problem: (GeminiReply) -> String?): Gem {
         val bytes = body.sumOf { it.size }
         var why = "no try"
         var bad = false // the last try got an answer that failed the checks
@@ -230,12 +230,18 @@ class Gemini(keys: List<String>, private val ledger: Ledger, private val languag
                 bad = false
                 val t0 = System.currentTimeMillis()
                 val line = "gemini model=$model key=${mask(k.token)} bytes=$bytes"
+                fun all(ms: Long, vararg more: Pair<String, Any?>) = about + mapOf(
+                    "model" to model, "key" to mask(k.token), "key_index" to ks.indexOf(k) + 1, "keys" to ks.size, "request" to requests.get(), "bytes" to bytes, "waited_ms" to maxOf(0, wait), "ms" to ms, "cool_until" to ledger.coolUntil(k, model), "refused_until" to ledger.refusedUntil(k), *more,
+                )
                 run?.sending(model, ks.indexOf(k) + 1, ks.size)
                 val (code, answer, header) = try { post(k, model, body, bytes, readMs) } catch (e: IOException) {
-                    why = e.toString(); onProblem(why); diag("$line failed ms=${System.currentTimeMillis() - t0} ${AppLog.why(e)}")
+                    why = e.toString(); onProblem(why); val ms = System.currentTimeMillis() - t0; diag("$line failed ms=$ms ${AppLog.why(e)}") { all(ms, "error" to AppLog.why(e)) }
                     run?.attempt(model, mask(k.token), System.currentTimeMillis() - t0, if (e is java.net.SocketTimeoutException) "timeout" else "lost"); break@turn
                 }
-                diag("$line http=$code ms=${System.currentTimeMillis() - t0}${if (code == 200) "" else " " + rejection(answer)}")
+                val took = System.currentTimeMillis() - t0
+                diag("$line http=$code ms=$took${if (code == 200) "" else " " + rejection(answer)}") { // the answer whole: finishReason, usageMetadata, promptFeedback, the error; its «content», what was said, the log leaves out
+                    all(took, "code" to code, "retry_after_s" to header, "answer_chars" to answer.length, "answer" to (runCatching { JSONObject(answer) }.getOrNull() ?: if (code == 200) "not JSON" else answer))
+                }
                 fun note(result: String) = run?.attempt(model, mask(k.token), System.currentTimeMillis() - t0, result, code, if (code == 200) answer else "")
                 if (code != 200) note("http_" + if (code == 429 || code == 503) code else if (code >= 500) "5xx" else code)
                 when {

@@ -105,8 +105,9 @@ private fun ColumnScope.Step(s: BothStep, xiaomi: Boolean, a: BothActions) {
             BothStep.Security, BothStep.UsbMode -> TextAction(stringResource(R.string.both_check_btn), onClick = a.retry)
             else -> {}
         }
-        Button({ if (s == BothStep.Network) a.retry() else a.open(s) }, Modifier.heightIn(min = Size.touch), shape = Radius.round) {
-            Text(stringResource(when (s) { BothStep.Network -> R.string.both_ask_btn; BothStep.Perms -> R.string.both_perms_btn; else -> R.string.both_open_btn }), style = Type.strong)
+        val go = stringResource(when (s) { BothStep.Network -> R.string.both_ask_btn; BothStep.Perms -> R.string.both_perms_btn; else -> R.string.both_open_btn })
+        Button(pressed("$go, ${s.name}") { if (s == BothStep.Network) a.retry() else a.open(s) }, Modifier.heightIn(min = Size.touch), shape = Radius.round) {
+            Text(go, style = Type.strong)
         }
     }
 }

@@ -30,12 +30,16 @@ class Uploads(c: Context) : Store {
     /** A different server (or none) starts without the failures and conflicts the old one caused: they carry no address, so none can be told apart. Confirmed receipts name their server and stay. */
     fun forgetFailures() = sp.edit().apply { sp.all.filterValues { it is String && (it.startsWith("err:") || it.startsWith("conflict:")) }.keys.forEach(::remove) }.apply()
 
+    /** The receipts of log files that are gone from the phone go too: there is a new name every day. */
+    fun keepLogs(names: Set<String>) { sp.all.keys.filter { it.startsWith(LOG) && it.removePrefix(LOG) !in names }.takeIf { it.isNotEmpty() }?.let { old -> sp.edit().apply { old.forEach(::remove) }.apply() } }
+
     /** Result of the last pass against [url], null if none yet. */
     fun last(url: String): String? = get(LAST)?.split(' ', limit = 2)?.takeIf { it.getOrNull(1) == url }?.get(0)
 
     companion object {
         const val LAST = "~last"
         const val TEXT = "t:"
+        const val LOG = "~log:"
     }
 }
 
@@ -110,14 +114,19 @@ internal const val LOG_EVERY_MS = 30 * 60_000L
 private const val LOG_AT = "~logat"
 
 /**
- * Copies the log files (a copy in memory: the file goes on growing while it is hashed and sent) to the receiver at [url], each replacing the receiver's copy of the same name, unless [ups] says they were offered to this
+ * Copies the log files (today's as a copy in memory: the file goes on growing while it is hashed and sent) to the receiver at [url], each replacing the receiver's copy of the same name, unless [ups] says they were offered to this
  * receiver less than [every] ago, whatever the answer was, no connection apart (an unchanged older file is skipped by the pass's hash check; a receiver that answers 400 is asked again only after the interval, so an update of it is picked up).
  * How it ends never changes how the backup pass ended.
  */
 internal fun sendLogs(c: Context, ups: Store, url: String, wire: Wire, device: String?, stopped: () -> Boolean, now: () -> Long = System::currentTimeMillis, every: Long = LOG_EVERY_MS) = synchronized(LOG_AT) { // the beat and a pass can meet
     val last = ups[LOG_AT]?.split(' ', limit = 2)?.takeIf { it.getOrNull(1) == url }?.get(0)?.toLongOrNull()
     if (last != null && now() - last in 0 until every) return // a clock set back must not silence it until the old time comes again
-    val jobs = AppLog.files(c).mapNotNull { f -> runCatching { f.readBytes() }.getOrNull()?.let { b -> Job("~log:${f.name}", "log/${f.name}", replace = true) { b.inputStream() } } } // a file rotated away at this very moment is simply not sent this time
+    val files = AppLog.files(c)
+    (ups as? Uploads)?.keepLogs(files.map { it.name }.toSet())
+    val jobs = files.mapNotNull { f ->
+        val now = if (f.name == AppLog.NAME) runCatching { f.readBytes() }.getOrNull() ?: return@mapNotNull null else null // a file that gets another name at this very moment is simply not sent this time
+        Job(Uploads.LOG + f.name, "log/${f.name}", replace = true) { now?.inputStream() ?: f.inputStream() }
+    }
     val end = runPass(jobs, ups, url, wire, device, stopped = stopped, now = now)
     if (end != null && end.last != "offline") ups[LOG_AT] = "${now()} $url"
 }
@@ -171,7 +180,7 @@ internal object Beat {
     }
 
     fun run(c: Context) {
-        diag("beat")
+        diag("beat") { mapOf("device" to device(c), "accessibility_service" to accessibilityOn(c), "service" to tried { GrabadorService.instance?.all() }, "both" to tried { Both.all() }, "log_sent" to Uploads(c)[LOG_AT]?.substringBefore(' ')?.toLongOrNull()) }
         runCatching { Watch.run(c) }.onFailure { diag("beat: the watch failed", it) }
         val prefs = Prefs(c)
         val target = prefs.backup ?: return
@@ -228,7 +237,7 @@ object Repair {
             Settings.Secure.putInt(c.contentResolver, Settings.Secure.ACCESSIBILITY_ENABLED, 1)
             val on = accessibilityOn(c) // putString answers false, without an exception, when the settings provider fails
             prefs.repairing = !on
-            diag("accessibility service switched off and on: enabled=$on")
+            diag("accessibility service switched off and on: enabled=$on") { mapOf("permissions" to tried { permissions(c) }, "written" to on) }
             on
         }.onFailure { diag("accessibility repair failed", it) }.getOrDefault(false)
     }
@@ -250,7 +259,7 @@ object Alert {
 
     fun post(c: Context, id: Int = ID, title: Int = R.string.alert_title, body: Int = R.string.alert_body, opens: Intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)): Boolean {
         // POST_NOTIFICATIONS exists from API 33: on Android 12 (minSdk is 31) the check always says denied and the alert would never come
-        if (android.os.Build.VERSION.SDK_INT >= 33 && c.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return false
+        if (android.os.Build.VERSION.SDK_INT >= 33 && c.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) { diag("alert not posted: notifications are not allowed") { mapOf("id" to id, "alert" to c.getString(title)) }; return false }
         val nm = c.getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(CHANNEL, c.getString(R.string.alert_channel), NotificationManager.IMPORTANCE_DEFAULT))
         val open = PendingIntent.getActivity(c, 1, opens, PendingIntent.FLAG_IMMUTABLE)
@@ -264,12 +273,13 @@ object Alert {
     fun check(c: Context, enabled: Boolean, running: Boolean) {
         val prefs = Prefs(c)
         val broken = accessibilityAlert(prefs.everConnected, enabled, running)
-        if (broken) diag("calls are not being recorded: accessibility enabled=$enabled running=$running alerted=${prefs.alerted}")
-        if (broken && !prefs.alerted && post(c)) { prefs.alerted = true; diag("alert notification posted") }
+        if (broken) diag("calls are not being recorded: accessibility enabled=$enabled running=$running alerted=${prefs.alerted}") { everything(c) }
+        if (broken && !prefs.alerted && post(c)) { prefs.alerted = true; diag("alert notification posted") { mapOf("id" to ID, "alert" to c.getString(R.string.alert_title)) } }
     }
 
     fun clear(c: Context) {
         c.getSystemService(NotificationManager::class.java).cancel(ID)
+        if (Prefs(c).alerted) diag("alert over: calls are recorded again")
         Prefs(c).alerted = false
     }
 }
@@ -305,7 +315,7 @@ object TxNotice {
         if (cause == states[SHOWN]) return
         val nm = channel(c)
         states[SHOWN] = cause
-        if (cause == null) { nm.cancel(WAITING); return }
+        if (cause == null) { nm.cancel(WAITING); diag("tx waiting notice removed"); return }
         if (android.os.Build.VERSION.SDK_INT >= 33 && c.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
         nm.notify(WAITING, Notification.Builder(c, CHANNEL).setSmallIcon(R.drawable.ic_rec)
             .setContentTitle(c.getString(R.string.issue_no_keys)).setContentText(c.getString(R.string.tx_key_help)).setContentIntent(open(c)).setAutoCancel(true).build())

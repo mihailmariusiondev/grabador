@@ -125,7 +125,7 @@ fun runPass(
             val d = digest(j.open, partBytes)
             if (have == d.sha) continue
             val (code, body) = upload(wire, j.path, device, d, j.open, partBytes, chunkFrom, j.replace)
-            diag("upload ${tag(j.receipt)} HTTP $code replace=${j.replace}")
+            diag("upload ${tag(j.receipt)} HTTP $code replace=${j.replace}") { mapOf("kind" to kindOf(j.path), "code" to code, "answer" to body, "replace" to j.replace, "bytes" to d.size, "sha256" to d.sha, "pieces" to d.parts.size, "before" to state?.substringBefore(' ')) }
             when (classify(code, body, d.sha)) {
                 Outcome.Ok -> record(receipt(d.sha, url, now()))
                 Outcome.Token -> return PassEnd("token", false) // retrying cannot fix a wrong token
@@ -162,11 +162,16 @@ class HttpWire(private val url: String, private val token: String, private val l
 
     override fun send(r: Req): Reply {
         val t0 = System.currentTimeMillis()
-        val what = "${r.method} ${kindOf(r.path)} host=${url.removePrefix("https://")} bytes=${r.len}"
+        val host = url.removePrefix("https://")
+        val what = "${r.method} ${kindOf(r.path)} host=$host bytes=${r.len}"
+        fun all(ms: Long, vararg more: Pair<String, Any?>) = mapOf(
+            "method" to r.method, "kind" to kindOf(r.path), "file" to (if (kindOf(r.path) == "log") r.path else idOf(r.path.substringBeforeLast('.'))), "host" to host, "from" to r.skip, "bytes" to r.len, "headers" to r.headers, "ms" to ms, *more, // the password is not one of [Req.headers]
+        )
         try {
-            return exchange(r).also { diag("http $what -> ${it.code} ms=${System.currentTimeMillis() - t0}") }
+            return exchange(r).also { val ms = System.currentTimeMillis() - t0; diag("http $what -> ${it.code} ms=$ms") { all(ms, "code" to it.code, "answer" to it.body, "have" to it.have) } }
         } catch (e: IOException) {
-            diag("http $what failed ms=${System.currentTimeMillis() - t0} ${AppLog.why(e)}")
+            val ms = System.currentTimeMillis() - t0
+            diag("http $what failed ms=$ms ${AppLog.why(e)}") { all(ms, "error" to AppLog.why(e)) }
             throw e
         }
     }

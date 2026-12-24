@@ -3,7 +3,8 @@
 (files them under <GRABADOR_DIR>/<name>/{audio,texto}; one shared token for every phone; no header = 400) and a bearer token.
 The phone transcribes by itself and only copies here: this server never transcribes and never serves a text or an audio back.
 PUT /log/<name>.log (the phone's own log files, at most LOG_MAX bytes, `X-Replace: 1` on a PUT over other bytes) is the one path that is a mirror, not an archive: the phone's current file takes the name
-(<device>/log/<name>.log, replaced atomically, nothing kept). GET never serves a log.
+(<device>/log/<name>.log, replaced atomically, nothing kept). GET never serves a log. The phone keeps one file a day for 30 days (grabador.log is today's, grabador-<day>.log an earlier one) and so does its copy:
+each log that arrives deletes that phone's *.log files over LOG_DAYS days old, by the day in the name or by when they were written, never grabador.log and nothing outside its log folder.
 HEAD on the same paths with the sha256 the caller holds in `X-Sha256`: 200 (that sha256 echoed) when the stored file has it, 409 when it has other bytes.
 GET /config (same token) answers {"transcribes": false} (what a phone checks to know this is a receiver; it hands out no keys). No other GET is served: no listing, no audio, no text.
 A text may be empty (a silent call) and at most TEXT_MAX; audio is 1 byte to MAX.
@@ -15,7 +16,7 @@ assembles them in incoming/, verifies the whole sha256 and publishes with link()
 `X-Have: 0,2,3` (parts already stored) so an interrupted upload resumes.
 
 Binds to GRABADOR_BIND (loopback by default; put a private HTTPS reverse proxy in front). The body goes to incoming/ (same volume), is verified and fsynced, then
-published with link(), which fails if the name exists: a stored file is never replaced and nothing is ever deleted.
+published with link(), which fails if the name exists: a stored recording is never replaced, and no recording or text is ever deleted.
 The answer body is the sha256 of the file the caller sent (200), or "conflict" (409: other bytes are stored under that name).
 Passwords: GRABADOR_TOKEN (one for everybody) and/or the file ${XDG_CONFIG_HOME:-~/.config}/grabador/tokens, one `<label> <token>` per line (the label is a person or phone name), read at every request so deleting a line revokes that phone.
 `python3 receiver.py add-phone <label> --url https://...` adds a line with a new strong token and prints the grabador://config link that sets the phone up.
@@ -33,6 +34,7 @@ ROOT = Path(os.environ.get("GRABADOR_DIR") or DATA / "grabador")
 INCOMING, PARTS = ROOT / "incoming", ROOT / "parts"
 EXT = {"audio": "m4a", "texto": "txt", "log": "log"}
 MAX, TEXT_MAX, LOG_MAX = 500 * 1024 * 1024, 1 << 20, 8 << 20
+LOG_DAYS, LOG_DAY = 30, re.compile(r"grabador-(\d{4}-\d\d-\d\d)(-\d+)?\.log")
 NAME = re.compile(r"^[0-9A-Za-z_+-][0-9A-Za-z_+.-]{0,119}$")  # no leading dot
 DEVICE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 RESERVED = {".", "..", "audio", "texto", "incoming", "state", "parts"}  # the root's own folders (the old legacy ones included) can never be a device
@@ -117,6 +119,19 @@ def sweep_parts():
             shutil.rmtree(d, ignore_errors=True)
 
 
+def sweep_logs(d):
+    """The *.log files of one phone's log folder [d] that are over LOG_DAYS days old."""
+    old = time.time() - LOG_DAYS * 86400
+    day = time.strftime("%Y-%m-%d", time.localtime(old))
+    for p in d.glob("*.log"):
+        m = LOG_DAY.fullmatch(p.name)
+        try:
+            if p.name != "grabador.log" and p.is_file() and (p.lstat().st_mtime < old or (m and m[1] < day)):
+                p.unlink()
+        except OSError:  # another request got there first: the answer of this one is already out
+            pass
+
+
 class H(BaseHTTPRequestHandler):
     timeout = 60  # a stalled client must not hold a thread forever (per read; the total deadline is in store)
     server_version, sys_version = "grabador", ""  # no Python version in the Server header
@@ -198,6 +213,8 @@ class H(BaseHTTPRequestHandler):
             return self.reply(503, "busy")
         try:
             self.part(final, want, int(length), *part) if part else self.store(final, want, int(length), replace == "1")
+            if final.parent.name == "log":
+                sweep_logs(final.parent)
         finally:
             SLOTS.release()
 

@@ -28,7 +28,7 @@ private fun Section(title: Int, options: List<Option>) {
 @Composable
 private fun Options(options: List<Option>) = Column(Modifier.padding(horizontal = Space.m), Arrangement.spacedBy(Space.seam)) {
     options.forEachIndexed { i, o ->
-        Line(o.glyph, null, o.name, AnnotatedString(o.now), i == 0, i == options.lastIndex, lines = if (large) 2 else 1, nameLines = if (huge) 2 else 1, glyphColor = if (o.alert) signals.alert else colors.onSurfaceVariant, checked = o.checked, goes = o.checked == null, onClick = o.go)
+        Line(o.glyph, null, o.name, AnnotatedString(o.now), i == 0, i == options.lastIndex, lines = if (large) 2 else 1, nameLines = if (huge) 2 else 1, glyphColor = if (o.alert) signals.alert else colors.onSurfaceVariant, checked = o.checked, goes = o.checked == null, onClick = pressed(o.name, o.go))
     }
 }
 

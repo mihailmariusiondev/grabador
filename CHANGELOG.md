@@ -3,6 +3,8 @@
 ## 2.0.2
 
 - **A sign of life every 30 minutes, also with the phone asleep.** The check that calls are being recorded, and the copy of the log to your server, now also run from an alarm Android lets through while it sleeps, with the app out of battery saving; before, some phones put them off for hours.
+- **The log keeps thirty days and tells everything.** Each line now ends with the whole object behind the event as JSON: the settings, the permissions and the state of the phone, what every call and recording was decided from, each worker, upload and transcription request, each press with its screen. A file a day, `grabador.log` for today and `grabador-<day>.log` for the days before, 60 MB at most; before, three files of 1 MB, which a phone in heavy use filled in about two weeks. What was said, keys, passwords, names and phone numbers stay out, and the `txrun` line no longer has the number in the name of the recording.
+- Server: `receiver.py` deletes the log files of a phone that are over thirty days old when one of its logs arrives. Recordings and texts are never deleted, as before.
 
 ## 2.0.1
 

@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.grabador.Live
 import app.grabador.R
+import app.grabador.uiLog
 import kotlinx.coroutines.flow.collectLatest
 
 // The parts every screen is made of: page, title bar, header, row, notice, search field and dock.
@@ -115,9 +116,13 @@ fun Line(
     else if (goes) Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, Modifier.padding(start = Space.m).size(Size.icon).align(Alignment.CenterVertically), colors.onSurfaceVariant)
 }
 
+/** [go], with a line in the log: the button [says] was pressed. Only for words of the app itself. */
+@Composable
+fun pressed(says: String, go: () -> Unit): () -> Unit = remember(says, go) { { uiLog("press «$says»"); go() } }
+
 @Composable
 fun Pressable(icon: ImageVector, says: String, tint: Color = LocalContentColor.current, onClick: () -> Unit) =
-    IconButton(onClick, Modifier.size(Size.touch)) { Icon(icon, says, Modifier.size(Size.icon), tint) }
+    IconButton(pressed(says, onClick), Modifier.size(Size.touch)) { Icon(icon, says, Modifier.size(Size.icon), tint) }
 
 /** Top of every inner screen: same height as the title of the first one. */
 @Composable
@@ -143,7 +148,7 @@ fun HomeTitle(text: String) = Box(Modifier.fillMaxWidth().heightIn(min = Size.sl
 @Composable
 fun Notice(text: String, fix: String, go: () -> Unit) = Box(Modifier.fillMaxWidth().heightIn(min = Size.slot).padding(horizontal = Space.m, vertical = Space.s), Alignment.Center) {
     val s = signals
-    @Composable fun button() = Button(go, Modifier.heightIn(min = 40.dp), shape = Radius.round, colors = ButtonDefaults.buttonColors(s.alert, s.onAlert), contentPadding = PaddingValues(horizontal = Space.l)) { Text(fix, maxLines = 1, style = Type.strong) }
+    @Composable fun button() = Button(pressed(fix, go), Modifier.heightIn(min = 40.dp), shape = Radius.round, colors = ButtonDefaults.buttonColors(s.alert, s.onAlert), contentPadding = PaddingValues(horizontal = Space.l)) { Text(fix, maxLines = 1, style = Type.strong) }
     Row(Modifier.fillMaxWidth().heightIn(min = Size.main).background(s.alertBlock, Radius.block).padding(start = Space.m, end = Space.s), verticalAlignment = Alignment.CenterVertically) {
         Icon(Icons.Rounded.WarningAmber, null, Modifier.size(Size.glyph), s.alert)
         Column(Modifier.weight(1f).padding(horizontal = Space.m, vertical = if (huge) Space.s else 0.dp)) {
@@ -220,7 +225,7 @@ private fun Bar(color: Color, icon: ImageVector, says: Int, button: Color, onBut
     Column(Modifier.fillMaxWidth().background(color), horizontalAlignment = Alignment.CenterHorizontally) {
         Row(Modifier.widthIn(max = Size.wide).fillMaxWidth().heightIn(min = Size.dock).testTag("dock").padding(start = Space.xl, end = Space.l).padding(vertical = if (huge) Space.s else 0.dp), verticalAlignment = Alignment.CenterVertically) {
             info()
-            FilledIconButton(press, Modifier.padding(start = Space.m).size(Size.main).testTag("main"), enabled, Radius.round, IconButtonDefaults.filledIconButtonColors(button, onButton, button.copy(alpha = .5f), onButton)) {
+            FilledIconButton(pressed(stringResource(says), press), Modifier.padding(start = Space.m).size(Size.main).testTag("main"), enabled, Radius.round, IconButtonDefaults.filledIconButtonColors(button, onButton, button.copy(alpha = .5f), onButton)) {
                 Icon(icon, stringResource(says), Modifier.size(Size.icon))
             }
         }
@@ -305,12 +310,12 @@ fun Block(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> 
     Column(modifier.padding(horizontal = Space.m).fillMaxWidth().background(colors.surfaceContainerLowest, Radius.block).padding(Space.m), Arrangement.spacedBy(Space.s), content = content)
 
 @Composable
-fun TextAction(text: String, enabled: Boolean = true, onClick: () -> Unit) = TextButton(onClick, Modifier.heightIn(min = Size.touch), enabled) { Text(text, style = Type.strong) }
+fun TextAction(text: String, enabled: Boolean = true, onClick: () -> Unit) = TextButton(pressed(text, onClick), Modifier.heightIn(min = Size.touch), enabled) { Text(text, style = Type.strong) }
 
 /** A question with what it changes, the one button that does it, and Cancelar. [no] null = only an answer to read. */
 @Composable
 fun Ask(title: String, yes: String, close: () -> Unit, enabled: Boolean = true, no: Boolean = true, go: () -> Unit, content: @Composable ColumnScope.() -> Unit) = AlertDialog(
-    onDismissRequest = close,
+    onDismissRequest = pressed("$title: closed", close),
     title = { Text(title) }, text = { Column(Modifier.verticalScroll(rememberScrollState()), Arrangement.spacedBy(Space.s), content = content) },
     confirmButton = { TextAction(yes, enabled) { go() } },
     dismissButton = if (no) ({ TextAction(stringResource(R.string.cancel)) { close() } }) else null,

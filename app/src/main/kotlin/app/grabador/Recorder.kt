@@ -151,6 +151,13 @@ class Recorder internal constructor(
         }.onFailure { diag("microphone at $hz Hz refused: ${AppLog.why(it)}"); runCatching { r?.release() } }.getOrNull()
     }
 
+    /** All it knows of its recording, for the log: read from the log's thread, so a number can be a block old. */
+    fun all() = mapOf(
+        "source" to source, "on_call" to onCall, "two_sided" to twoSided, "other_heard" to otherHeard, "uses_process" to usesProcess, "in_call" to inCall, "net_call" to netCall, "speaker" to speaker, "hz" to rate, "peak" to peakMax, "bytes" to file.length(),
+        "ms" to SystemClock.elapsedRealtime() - startedAt, "wants_input" to preferred?.let { routeLabel(it.type) }, "input" to routeLabel(routedType), "silenced" to silenced, "silenced_ms" to silencedMs, "silence" to silenceMark(),
+        "interrupted" to interrupted, "cut" to cut, "broken" to broken, "alive" to alive, "route" to route.all(), "far" to far?.all(),
+    )
+
     /** Asks the system to capture from [d] (null = back to the default); takes effect while recording. */
     fun prefer(d: AudioDeviceInfo?) { preferred = d; runCatching { mic?.setPreferredDevice(d) } }
 
@@ -173,8 +180,9 @@ class Recorder internal constructor(
     @Synchronized private fun checkSilenced(configs: List<AudioRecordingConfiguration>) {
         val mine = configs.firstOrNull { it.clientAudioSessionId == mic?.audioSessionId } ?: return
         val now = SystemClock.elapsedRealtime()
-        if (mine.isClientSilenced && silencedSince == 0L) silencedSince = now
-        if (!mine.isClientSilenced && silencedSince != 0L) { silencedMs += now - silencedSince; silencedSince = 0 }
+        if (mine.isClientSilenced == silenced) return
+        if (!silenced) silencedSince = now else { silencedMs += now - silencedSince; silencedSince = 0 }
+        diag("recording silenced by Android=$silenced", ::all)
     }
 
     /** Milliseconds in [n] bytes of sound. */
@@ -215,7 +223,7 @@ class Recorder internal constructor(
         call = null
         route.toMic()
         mic = patiently()
-        diag("both sides off, microphone on: $why heard=${route.heard} call=${route.callMs / 1000}s mic=${route.micMs / 1000}s opened=${mic != null}")
+        diag("both sides off, microphone on: $why heard=${route.heard} call=${route.callMs / 1000}s mic=${route.micMs / 1000}s opened=${mic != null}", ::all)
     }
 
     /**
@@ -227,7 +235,7 @@ class Recorder internal constructor(
         var pause = 250L
         while (running) {
             openMic(rate)?.let { interrupted = false; return it }
-            if (SystemClock.elapsedRealtime() - since > 3_000) { interrupted = true; cut = true }
+            if (SystemClock.elapsedRealtime() - since > 3_000 && !interrupted) { interrupted = true; cut = true; diag("microphone refused for over 3 s", ::all) }
             val most = if (!thread.isAlive) 3_000 else if (inCall) Long.MAX_VALUE else 10_000 // not alive yet: still starting, a failure has to be said soon
             if (SystemClock.elapsedRealtime() - since > most) break
             Thread.sleep(pause)
@@ -242,7 +250,7 @@ class Recorder internal constructor(
         closeMic(m)
         call = both.open()
         if (call == null) mic = patiently()
-        diag("both sides tried again: ${if (call != null) "on" else "no"}")
+        diag("both sides tried again: ${if (call != null) "on" else "no"}", ::all)
     }
 
     @Synchronized private fun closeMic(m: AudioRecord) {
@@ -272,7 +280,7 @@ class Recorder internal constructor(
                                 codec.queueInputBuffer(i, 0, n, samples * 1_000_000 / rate, 0)
                                 samples += n / 2
                             } else {
-                                if (running) { broken = true; diag("recorder read ended with $n") } // not a stop: mic lost
+                                if (running) { broken = true; diag("recorder read ended with $n", ::all) } // not a stop: mic lost
                                 codec.queueInputBuffer(i, 0, 0, samples * 1_000_000 / rate, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                                 eosSent = true
                             }
@@ -301,6 +309,7 @@ class Recorder internal constructor(
             far?.close(); interrupted = false
             runCatching { call?.close() }; runCatching { mic?.stop() }; runCatching { mic?.release() }
             runCatching { codec.stop() }; runCatching { codec.release() }
+            diag("recorder closed", ::all)
         }
     }
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Offline check of the receiver, no network beyond 127.0.0.1: python3 server/selftest.py
 Ephemeral port, temp dir; audio and text uploads, races, cut bodies, headers, 401, HEAD, X-Device folders, /config, chunked uploads,
-the tokens file, add-phone and the phone's log files (replaced in place, never archived or read back). The receiver never transcribes and serves no text or audio.
+the tokens file, add-phone and the phone's log files (replaced in place, never archived or read back, kept 30 days). The receiver never transcribes and serves no text or audio.
 Every request carries X-Device (the phone always sends it) unless a test passes {"X-Device": None}."""
 import base64, hashlib, http.client, io, json, os, re, shutil, socket, subprocess, sys, tempfile, threading, time
 from concurrent.futures import ThreadPoolExecutor
@@ -346,6 +346,22 @@ assert req("PUT", "grabador.log", l2, headers={**PT, "X-Replace": "1"})[:2] == (
 assert [p.name for p in LOG.iterdir()] == ["grabador.log"]  # no old/ folder, no leftover temp file
 assert req("HEAD", "grabador.log", headers=PT, sha=sha_of(l2))[0] == 200 and req("HEAD", "grabador.log", headers=PT, sha=sha_of(l1))[0] == 409  # HEAD knows the current bytes only
 assert req("PUT", "grabador.1.log", l1, headers=PT)[0] == 200 and sorted(p.name for p in LOG.iterdir()) == ["grabador.1.log", "grabador.log"]  # rotated names are just names
+# one file a day, kept 30 days: the old ones go when a log arrives, by the day in the name or by when they were written, and nothing else does
+day_ago = lambda n: time.strftime("%Y-%m-%d", time.localtime(time.time() - n * 86400))
+old_t = time.time() - 31 * 86400
+other = Path(tmp.name, "phone-u", "log"); other.mkdir(parents=True)
+stay = [LOG / f"grabador-{day_ago(1)}.log", LOG / f"grabador-{day_ago(29)}-2.log", LOG / "notes.txt", other / f"grabador-{day_ago(40)}.log", LOG.parent / "texto" / "2020-01-01_10-00-00_manual_0a1b2c3d4e5f.txt", LOG.parent / "grabador-2020-01-01.log"]
+gone = [LOG / f"grabador-{day_ago(32)}.log", LOG / f"grabador-{day_ago(40)}-3.log", LOG / f"grabador-{day_ago(2)}.log", LOG / "grabador.1.log"]
+for p in stay + gone:
+    p.write_bytes(b"x")
+for p in (LOG / "grabador.log", LOG / "notes.txt", LOG / f"grabador-{day_ago(2)}.log", LOG / "grabador.1.log", stay[4], stay[5]):
+    os.utime(p, (old_t, old_t))
+assert req("PUT", "x.txt", b"x", headers=PT)[0] == 200 and all(p.exists() for p in stay + gone)  # a text is not a log
+assert req("PUT", f"grabador-{day_ago(3)}.log", l1, headers=PT)[0] == 200
+end = time.time() + 5
+while any(p.exists() for p in gone) and time.time() < end:  # the answer goes out first
+    time.sleep(0.01)
+assert not any(p.exists() for p in gone) and all(p.exists() for p in stay) and (LOG / "grabador.log").read_bytes() == l2 and (LOG / f"grabador-{day_ago(3)}.log").read_bytes() == l1
 assert req("PUT", "grabador.log", l1, headers={**PT, "X-Part": "0", "X-Parts": "2", "X-Part-Sha256": "0" * 64})[0] == 400  # a log is one request
 assert req("PUT", "grabador.log", l2, headers={**PT, "X-Replace": "1"}, auth=None)[0] == 401
 assert req("PUT", "grabador.log", b"x" * ((8 << 20) + 1), headers={**PT, "X-Replace": "1"})[0] == 413 and (LOG / "grabador.log").read_bytes() == l2

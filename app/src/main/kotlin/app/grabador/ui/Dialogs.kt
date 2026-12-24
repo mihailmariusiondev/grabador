@@ -70,7 +70,7 @@ fun LanguagesDialog(selected: List<String>, close: () -> Unit, save: (List<Strin
     Ask(stringResource(R.string.lang_row), stringResource(R.string.save), close, picked.isNotEmpty(), go = { save(picked); close() }) {
         Text(stringResource(R.string.lang_help, MAX_LANGUAGES))
         for (code in all) (code in picked).let { on ->
-            Choice(languageName(code), Modifier.toggleable(on, enabled = on || !full, role = Role.Checkbox) { picked = if (it) picked + code else picked - code }) { Checkbox(on, null, enabled = on || !full) }
+            Choice(languageName(code), Modifier.toggleable(on, enabled = on || !full, role = Role.Checkbox) { uiLog("language $code=$it"); picked = if (it) picked + code else picked - code }) { Checkbox(on, null, enabled = on || !full) }
         }
     }
 }
@@ -121,7 +121,7 @@ fun ShareConfigDialog(server: Boolean, close: () -> Unit, share: () -> Unit) {
         Text(stringResource(if (server) R.string.cfg_warning_server else R.string.cfg_warning_keys), color = signals.alert)
         if (server) {
             Text(stringResource(R.string.cfg_own_link))
-            Choice(stringResource(R.string.cfg_own_confirm), Modifier.toggleable(sure, role = Role.Checkbox) { sure = it }) { Checkbox(sure, null) }
+            Choice(stringResource(R.string.cfg_own_confirm), Modifier.toggleable(sure, role = Role.Checkbox) { uiLog("share confirmed=$it"); sure = it }) { Checkbox(sure, null) }
         }
     }
 }

@@ -73,8 +73,8 @@ fun DetailScreen(r: Item, script: Script?, ownName: String, backup: Boolean, tod
             Entry(stringResource(R.string.save_contact), go = a.saveContact).takeIf { r.unsaved },
             Entry(stringResource(R.string.copy_text), go = a.copy).takeIf { text != null },
             Entry(stringResource(if (r.redo) R.string.redo_waiting else R.string.redo), !r.redo && r.tx != TxState.Running, a.redo).takeIf { script?.text != null },
-            Entry(stringResource(R.string.details)) { details = true },
-            Entry(stringResource(R.string.delete)) { asking = true },
+            Entry(stringResource(R.string.details)) { uiLog("details"); details = true },
+            Entry(stringResource(R.string.delete)) { uiLog("delete asked"); asking = true },
         ))
     }
     if (script == null) return@Page // the list keeps its place only if it is born with all its rows

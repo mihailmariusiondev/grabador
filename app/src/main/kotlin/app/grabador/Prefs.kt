@@ -84,6 +84,11 @@ class Prefs(private val c: Context) {
     /** `X-Device` of every upload. */
     val device: String get() = deviceName(android.os.Build.MODEL, installId)
 
+    /** Every setting as it is, for the log: of the secrets only whether they are there, the keys masked. A new secret has to be taken out here. */
+    fun all(): Map<String, Any?> = sp.all - setOf("token", "mgemini", "url") + mapOf(
+        "auto" to auto, "bubble" to bubble, "languages" to languages, "languages_chosen" to languagesChosen, "own_name" to ownName.isNotEmpty(), "gemini_keys" to geminiKeys.map(::mask), "server" to backup?.url?.removePrefix("https://"), "device" to device,
+    )
+
     /** Permissions the person refused at their last answer: a second refusal of one of them is the one that opens the app's settings. */
     var refused: Set<String>
         get() = sp.getStringSet("refused", emptySet())!!
@@ -114,6 +119,8 @@ class Marks(c: Context) {
     private val sp = c.getSharedPreferences("marks", Context.MODE_PRIVATE)
     operator fun get(kind: String): Set<String> = sp.getStringSet(kind, emptySet())!!
     fun add(kind: String, stamp: String) = synchronized(LOCK) { sp.edit().putStringSet(kind, get(kind) + stamp).apply() }
+    /** The kinds [stamp] is marked with. */
+    fun all(stamp: String) = sp.all.keys.filter { stamp in get(it) }
     /** Drops [stamp] from every kind; [FAILED] holds attempts, not recordings. */
     fun forget(stamp: String) = synchronized(LOCK) { sp.edit().apply { for (k in sp.all.keys - FAILED) putStringSet(k, get(k) - stamp) }.apply() }
 
@@ -129,6 +136,7 @@ class Marks(c: Context) {
 
 /** What a recording is, from its start until its .m4a is published: lets a crash recovery name it and find its MediaStore row. */
 class Meta(val start: Long, val kind: String, val number: String?, val uri: String? = null) {
+    fun all() = mapOf("start" to start, "kind" to kind, "number" to (number != null), "row" to uri?.substringAfterLast('/')?.toLongOrNull())
     fun with(kind: String = this.kind, number: String? = this.number, uri: String? = this.uri) = Meta(start, kind, number, uri)
 }
 
@@ -151,7 +159,9 @@ class Recs(c: Context) {
  * [route] = output routes heard, in order, comma-separated (speaker | earpiece | bt | wired | other), [peak] = loudest 16-bit sample (-1 = unknown),
  * [input] = the microphone AudioRecord was really routed to, in order (mic | bt | wired | other): "bt,mic" = it fell back to the phone's own.
  */
-data class Fact(val source: String, val fgs: String, val route: String = "", val peak: Int = -1, val input: String = "", val stopBy: String = "")
+data class Fact(val source: String, val fgs: String, val route: String = "", val peak: Int = -1, val input: String = "", val stopBy: String = "") {
+    fun all() = mapOf("source" to source, "fgs" to fgs, "route" to route, "peak" to peak, "input" to input, "stop_by" to stopBy)
+}
 
 class Facts(c: Context) {
     private val sp = c.getSharedPreferences("facts", Context.MODE_PRIVATE)

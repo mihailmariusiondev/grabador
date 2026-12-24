@@ -44,6 +44,8 @@ internal class FarSide(private val retryMs: Long = 5_000, private val open: () -
     var ms = 0L
         private set
 
+    fun all() = mapOf("wanted" to wanted, "linked" to linked, "heard" to heard, "ms" to ms)
+
     /** An internet call is on ([on]) or over. */
     fun want(on: Boolean) = synchronized(lock) {
         if (closed || wanted == on) return@synchronized
@@ -64,7 +66,7 @@ internal class FarSide(private val retryMs: Long = 5_000, private val open: () -
                 while (synchronized(lock) { wanted }) { val n = link.read(b); if (n <= 0) break; put(b, n) }
                 linked = false
                 synchronized(lock) { size = 0; ready = false }
-                diag("internet call: the other side's sound ended: ${if (synchronized(lock) { wanted }) link.why else "call over"} heard=$heard")
+                diag("internet call: the other side's sound ended: ${if (synchronized(lock) { wanted }) link.why else "call over"} heard=$heard") { all() }
                 link.end(1_000)
             }
             synchronized(lock) { if (wanted) lock.wait(retryMs) }

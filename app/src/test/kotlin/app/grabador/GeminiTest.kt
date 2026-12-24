@@ -713,6 +713,11 @@ class GeminiTest {
         assertTrue(a.getJSONObject(1).isNull("key"))
     }
 
+    @Test fun theRecordHasNoPhoneNumber() {
+        val r = Library.Rec(android.net.Uri.parse("content://x/1"), "2026-12-02_10-00-00_+34600123123_entrante_0a1b2c3d4e5f", 1, 120_000, 4321)
+        assertEquals("2026-12-02_10-00-00_#_entrante_0a1b2c3d4e5f", TxRun(r, "new", "auto").json(c, "x", null).getString("audio"))
+    }
+
     @Test fun theRecordNamesWhoStoppedTheRecording() {
         assertTrue(TxRun(rec, "new", "auto").json(c, "x", null).isNull("stop_by")) // no fact (old recording)
         Facts(c).put(rec.key, Fact("MIC", "direct", stopBy = "voip_end"))

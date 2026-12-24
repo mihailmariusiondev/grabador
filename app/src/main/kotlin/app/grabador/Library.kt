@@ -43,7 +43,8 @@ object Library {
         try {
             val end = adtsEnd(src)
             val meta = id?.let { recs[it] }
-            diag("save ${id ?: "old"} raw=${src.length()} bytes valid=$end")
+            val raw = src.length()
+            diag("save ${id ?: "old"} raw=$raw bytes valid=$end") { mapOf("id" to id, "bytes" to raw, "valid" to end, "meta" to meta?.all()) }
             if (end == 0L) { // nothing was captured: the raw file is worth nothing, but the attempt must show in the list
                 Marks(c).add(Marks.FAILED, "${meta?.start ?: src.lastModified()}|${meta?.kind ?: "manual"}|empty")
                 src.delete(); id?.let(recs::remove); return Saved.Empty
@@ -67,7 +68,8 @@ object Library {
             check(readable(c, uri)) { "result does not read back" }
             check(cr.update(uri, ContentValues().apply { put(MediaStore.Audio.Media.IS_PENDING, 0) }, null, null) == 1) { "publish affected no row" }
             if (src.delete()) id?.let(recs::remove) // a raw file that would not go keeps its link: the next sweep finds the published row and only deletes
-            diag("save ${id ?: "old"} published")
+            val row = uri
+            diag("save ${id ?: "old"} published") { mapOf("id" to id, "row" to ContentUris.parseId(row), "marks" to id?.let { Marks(c).all(it) }) }
             return Saved.Ok
         } catch (t: Throwable) {
             diag("save ${id ?: "old"} failed, keeping the raw file for retry", t)

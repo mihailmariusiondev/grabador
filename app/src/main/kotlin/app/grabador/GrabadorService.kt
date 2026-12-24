@@ -22,7 +22,9 @@ import kotlin.math.hypot
  * What the app is recording right now: one recording at a time, the screen reads this and nothing else. [startedAt] is
  * SystemClock.elapsedRealtime. [stopping]: Parar was accepted, the file is being closed; nothing new starts until it is.
  */
-data class Live(val id: String, val kind: String, val startedAt: Long, val number: String?, val stopping: Boolean = false)
+data class Live(val id: String, val kind: String, val startedAt: Long, val number: String?, val stopping: Boolean = false) {
+    fun all() = mapOf("id" to id, "kind" to kind, "started_at" to startedAt, "number" to (number != null), "stopping" to stopping)
+}
 
 /** Hosts everything: call-state listener, floating bubble, recorder, notification. Decisions live in [Brain]. */
 class GrabadorService : AccessibilityService() {
@@ -80,9 +82,19 @@ class GrabadorService : AccessibilityService() {
     private var netCall = false // an internet call is on, or ended less than the grace ago
     @Volatile private var callApp: Pair<String, Long>? = null // package and wall time of the last call-category notification outside a telephony call
 
+    /** All it knows, for the log: memory only, so that the main thread can take it at the moment of a decision ([event]). */
+    fun all(): Map<String, Any?> = mapOf(
+        "call_state" to callName(callState), "mode" to modeName(mode), "phone_call" to phoneCall, "net_call" to netCall, "auto" to prefs.auto, "brain" to brain.all(), "live" to live?.all(), "saving" to saving?.all(), "connected" to connected, "cancelled" to cancelled,
+        "listening" to mapOf("calls" to listening, "numbers" to numberListening, "modes" to modeListening), "bubble" to (bubble != null), "force_bubble" to forceBubble, "fell_back" to fellBack, "on_bluetooth" to onBluetooth, "on_earpiece" to onEarpiece, "earpiece_ms" to earpieceMs,
+        "call_app" to callApp?.first, "call_app_at" to callApp?.second, "recorder" to (recorder != null), "uses_process" to usesProcess, "two_sided" to twoSided, "interrupted" to interrupted, "silenced" to silenced,
+    )
+
+    /** A line with what was known when it was decided, and [more], which is read a moment later. */
+    private fun event(msg: String, more: () -> Map<String, Any?> = { emptyMap() }) { val now = tried { all() }; diag(msg) { mapOf("service" to now) + more() } }
+
     // API 31+ (the app's minimum): no permission, no polling.
     private val modeListener = AudioManager.OnModeChangedListener { mode ->
-        diag("audio mode ${modeName(mode)} auto=${prefs.auto}")
+        event("audio mode ${modeName(mode)} auto=${prefs.auto}") { mapOf("audio" to tried { audio(this) }) } // «mode» there is still the one before
         this.mode = mode
         handler.removeCallbacks(voipEnded); handler.removeCallbacks(voipGone)
         if (mode == AudioManager.MODE_IN_COMMUNICATION) { netCall = true; act(brain.onVoip(true, prefs.auto)) } else {
@@ -95,8 +107,8 @@ class GrabadorService : AccessibilityService() {
     }
     /** An internet call that began inside a phone call and outlived it by a moment is a call of its own. */
     private val voipAgain = Runnable { if (mode == AudioManager.MODE_IN_COMMUNICATION && brain.voipWaits) act(brain.onVoip(true, prefs.auto)) }
-    private val voipGone = Runnable { brain.voipGone() }
-    private val voipEnded = Runnable { netCall = false; act(brain.onVoip(false, prefs.auto)); syncSources() }
+    private val voipGone = Runnable { if (netCall) event("internet call: its audio mode has been off for $VOIP_FLICKER_MS ms"); brain.voipGone() }
+    private val voipEnded = Runnable { if (netCall) event("internet call over: its audio mode has been off for $VOIP_END_GRACE_MS ms"); netCall = false; act(brain.onVoip(false, prefs.auto)); syncSources() }
 
     /** A phone call that the modem carries. One that Android plays like an app's (some internet calls are phone calls to Android, Meet's for one) has nothing in the phone call source: it is an internet call here. */
     private val phoneCall get() = callState == TelephonyManager.CALL_STATE_OFFHOOK && mode != AudioManager.MODE_IN_COMMUNICATION
@@ -106,7 +118,7 @@ class GrabadorService : AccessibilityService() {
 
     private val callback = object : TelephonyCallback(), TelephonyCallback.CallStateListener {
         override fun onCallStateChanged(state: Int) {
-            diag("call state ${callName(state)} auto=${prefs.auto}")
+            event("call state ${callName(state)} auto=${prefs.auto}") { mapOf("audio" to tried { audio(this@GrabadorService) }) } // «call_state» there is still the one before
             callState = state
             act(brain.onCall(state, prefs.auto))
             syncSources() // after the stop, which takes the last of the call's audio
@@ -134,7 +146,7 @@ class GrabadorService : AccessibilityService() {
     val interrupted get() = recorder?.interrupted == true
 
     override fun onServiceConnected() {
-        diag("accessibility service connected")
+        event("accessibility service connected") { mapOf("accessibility" to tried { serviceInfo?.all() }) }
         instance = this
         connected = true
         prefs.everConnected = true
@@ -165,7 +177,7 @@ class GrabadorService : AccessibilityService() {
         val am = getSystemService(AudioManager::class.java)
         am.addOnModeChangedListener(mainExecutor, modeListener)
         modeListening = true
-        diag("audio-mode listener registered, mode ${modeName(am.mode)}")
+        event("audio-mode listener registered, mode ${modeName(am.mode)}")
         mode = am.mode
         if (mode == AudioManager.MODE_IN_COMMUNICATION) netCall = true
         if (netCall) act(brain.onVoip(true, prefs.auto)) // the service connected inside a VoIP call
@@ -175,14 +187,16 @@ class GrabadorService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event?.eventType != AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED || callState != TelephonyManager.CALL_STATE_IDLE) return
         val pkg = event.packageName?.toString()?.takeIf { it != packageName } ?: return
+        val at = event.eventTime
         if ((event.parcelableData as? Notification)?.category != Notification.CATEGORY_CALL) return
-        diag("call notification from $pkg")
+        event("call notification from $pkg") { mapOf("package" to pkg, "app" to voipApp(pkg), "event_time" to at) }
         callApp = pkg to System.currentTimeMillis()
     }
-    override fun onInterrupt() { diag("accessibility service interrupted") }
+    override fun onInterrupt() = event("accessibility service interrupted")
+    override fun onUnbind(intent: Intent?): Boolean { event("accessibility service unbound"); return super.onUnbind(intent) }
 
     override fun onDestroy() {
-        diag("accessibility service destroyed")
+        event("accessibility service destroyed")
         instance = null
         connected = false
         handler.removeCallbacksAndMessages(null)
@@ -222,7 +236,7 @@ class GrabadorService : AccessibilityService() {
     fun userStop(id: String, by: String = "button") = act(brain.userStop(id, by))
 
     private fun act(a: Act) {
-        if (a != Act.None) diag(actLine(a))
+        if (a != Act.None) event(actLine(a))
         when (a) {
             is Act.Start -> begin(a)
             is Act.Stop -> end(a.id, a.by)
@@ -280,8 +294,8 @@ class GrabadorService : AccessibilityService() {
 
     private fun opened(a: Act.Start, fgs: String, r: Recorder) {
         if (cancelled == a.id) { r.stop(); Thread { r.join(); r.file.delete() }.start(); return abandon(a.id) }
-        diag("recording started id=${a.id} kind=${a.kind} fgs=$fgs source=${if (r.onCall) SOURCE_CALL else SOURCE_MIC}")
         facts.put(a.id, Fact(SOURCE_MIC, fgs)) // the other side is noted once it has been heard
+        event("recording started id=${a.id} kind=${a.kind} fgs=$fgs source=${if (r.onCall) SOURCE_CALL else SOURCE_MIC}") { recording(a.id, r) + ("audio" to tried { audio(this) }) }
         recorder = r
         syncSources() // they may have changed while it opened
         fellBack = false
@@ -294,11 +308,14 @@ class GrabadorService : AccessibilityService() {
         watchdog(a.id)
     }
 
+    /** Everything about recording [id], for the log. */
+    private fun recording(id: String, r: Recorder) = mapOf("id" to id, "fact" to facts[id]?.all(), "meta" to recs[id]?.all(), "recorder" to tried { r.all() })
+
     private fun say(msg: Int) = Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
 
     /** Nothing was recorded: say so on screen and in the list, free everything. */
     private fun fail(a: Act.Start, msg: Int, why: String) {
-        diag("recording ${a.id} not started: $why")
+        event("recording ${a.id} not started: $why") { mapOf("permissions" to tried { permissions(this) }, "audio" to tried { audio(this) }) }
         say(msg)
         marks.add(Marks.FAILED, "${recs[a.id]?.start ?: System.currentTimeMillis()}|${a.kind}|$why")
         runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
@@ -311,6 +328,7 @@ class GrabadorService : AccessibilityService() {
 
     /** A stop arrived before the microphone opened. */
     private fun abandon(id: String) {
+        event("recording $id stopped before the microphone opened")
         cancelled = null
         runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
         forceBubble = false
@@ -336,6 +354,7 @@ class GrabadorService : AccessibilityService() {
      * AudioManager.getCommunicationDevice: https://developer.android.com/reference/android/media/AudioManager#getCommunicationDevice()
      */
     private fun noteRoute(id: String) {
+        val was = facts[id]
         runCatching { // a failed route read must never cost the recording
             val am = getSystemService(AudioManager::class.java)
             val comm = am.communicationDevice?.type
@@ -354,6 +373,8 @@ class GrabadorService : AccessibilityService() {
             onEarpiece = r?.twoSided != true && earpieceSample(live?.kind, comm)
             if (onEarpiece) earpieceMs += 2000
         }
+        val r = recorder
+        if (r != null && facts[id] != was) event("recording route id=$id") { recording(id, r) + ("audio" to tried { audio(this) }) }
     }
 
     /** Ends the session if the recorder thread died on its own (mic lost, codec or disk error); only for the recording it was set for. */
@@ -371,7 +392,7 @@ class GrabadorService : AccessibilityService() {
      */
     private fun end(id: String, by: String) {
         val r = recorder
-        diag("recording stop id=$id by=$by recorderOpen=${r != null}")
+        event("recording stop id=$id by=$by recorderOpen=${r != null}") { if (r == null) emptyMap() else recording(id, r) }
         if (r == null) { cancelled = id; return } // still waiting for the foreground answer: promote() abandons it
         val ambiguous = brain.ambiguous
         facts.update(id) { it.copy(stopBy = by) } // the saved line and the txrun record name who ended it
@@ -412,7 +433,7 @@ class GrabadorService : AccessibilityService() {
             }
             recs[id] = final
             val saved = Library.save(this, r.file, fileName(final.start, final.kind, final.number, id), id)
-            diag("recording $id saved=$saved kind=${final.kind} numberKnown=${final.number != null} source=${r.source} call_s=${r.route.callMs / 1000} mic_s=${r.route.micMs / 1000} peak=${r.peakMax} broken=${r.broken} cut=${r.cut} silence=${r.silenceMark()} stop_by=$by")
+            diag("recording $id saved=$saved kind=${final.kind} numberKnown=${final.number != null} source=${r.source} call_s=${r.route.callMs / 1000} mic_s=${r.route.micMs / 1000} peak=${r.peakMax} broken=${r.broken} cut=${r.cut} silence=${r.silenceMark()} stop_by=$by") { recording(id, r) + mapOf("saved" to saved, "stop_by" to by, "was_ambiguous" to ambiguous, "final" to final.all(), "marks" to marks.all(id)) }
             Feed.add(Feed.SAVED, final.kind)
             if (saved == Library.Saved.Failed) {
                 handler.post { say(R.string.save_failed) }
@@ -507,12 +528,14 @@ class GrabadorService : AccessibilityService() {
         val slop = ViewConfiguration.get(this).scaledTouchSlop
         var sx = 0; var sy = 0; var tx = 0f; var ty = 0f
         var moved = false; var long = false
-        val longPress = Runnable { long = true; b.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS); openApp() }
+        val longPress = Runnable { long = true; b.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS); openApp(); event("bubble long press: app opened") }
         var upX = 0f
         // the bubble acts on what it shows: Grabar when idle; while recording only the ■ button stops (a pocket tap on the time does nothing)
         b.setOnClickListener {
-            val s = b.session ?: return@setOnClickListener userStart()
-            if (upX > b.width - b.height) userStop(s.id, "bubble")
+            val s = b.session ?: return@setOnClickListener run { event("bubble pressed: record"); userStart() }
+            val stops = upX > b.width - b.height
+            event("bubble pressed: ${if (stops) "stop" else "nothing there"}")
+            if (stops) userStop(s.id, "bubble")
         }
         b.setOnTouchListener { v, e ->
             when (e.action) {
@@ -534,6 +557,7 @@ class GrabadorService : AccessibilityService() {
                         p.x = if (p.x + p.width / 2 < screen().width() / 2) 0 else screen().width() - p.width
                         runCatching { wm.updateViewLayout(v, p) }
                         prefs.bubbleX = if (p.x == 0) 0 else screen().width() - size; prefs.bubbleY = p.y
+                        diag("bubble moved") { mapOf("x" to prefs.bubbleX, "y" to prefs.bubbleY) }
                     } else if (!long) { upX = e.x; v.performClick() }
                 }
                 MotionEvent.ACTION_CANCEL -> handler.removeCallbacks(longPress)
@@ -601,7 +625,7 @@ class GrabadorService : AccessibilityService() {
 }
 
 /** The audio mode as the log names it. */
-private fun modeName(mode: Int) = when (mode) { AudioManager.MODE_NORMAL -> "normal"; AudioManager.MODE_RINGTONE -> "ringtone"; AudioManager.MODE_IN_CALL -> "in_call"; AudioManager.MODE_IN_COMMUNICATION -> "in_communication"; AudioManager.MODE_CALL_SCREENING -> "call_screening"; else -> "unknown($mode)" }
+internal fun modeName(mode: Int) = when (mode) { AudioManager.MODE_NORMAL -> "normal"; AudioManager.MODE_RINGTONE -> "ringtone"; AudioManager.MODE_IN_CALL -> "in_call"; AudioManager.MODE_IN_COMMUNICATION -> "in_communication"; AudioManager.MODE_CALL_SCREENING -> "call_screening"; else -> "unknown($mode)" }
 
 /** The call state as the log names it. */
 private fun callName(state: Int) = when (state) { TelephonyManager.CALL_STATE_IDLE -> "idle"; TelephonyManager.CALL_STATE_RINGING -> "ringing"; TelephonyManager.CALL_STATE_OFFHOOK -> "offhook"; else -> "unknown($state)" }
@@ -615,6 +639,6 @@ internal fun stopAction(c: Context, id: String): PendingIntent = PendingIntent.g
 /** Parar in the notification: carries the id of the recording it was shown for. */
 class StopReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        intent.getStringExtra(GrabadorService.EXTRA_ID)?.let { GrabadorService.instance?.userStop(it, "notification") }
+        intent.getStringExtra(GrabadorService.EXTRA_ID)?.let { diag("notification pressed: stop $it"); GrabadorService.instance?.userStop(it, "notification") }
     }
 }

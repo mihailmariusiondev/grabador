@@ -44,7 +44,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        diag("ui opened restored=${savedInstanceState != null}")
+        uiLog("opened restored=${savedInstanceState != null}")
         enableEdgeToEdge()
         if (savedInstanceState == null) take(intent) // a recreated activity (rotation) must not ask again
         setContent { AppTheme(isSystemInDarkTheme()) { App(link, playback) { link = null } } }
@@ -57,7 +57,7 @@ class MainActivity : ComponentActivity() {
 
     /** Shows the link once; the intent keeps no data afterwards, so re-opening the task from the recents list cannot ask again. */
     private fun take(i: Intent?) {
-        configLink(i)?.let { link = it; diag("ui configuration link opened") }
+        configLink(i)?.let { link = it; uiLog("configuration link opened") }
         if (i?.data != null) setIntent(Intent(i).setData(null))
     }
 }
@@ -67,6 +67,16 @@ internal fun configLink(i: Intent?): Uri? = i?.takeIf { it.action == Intent.ACTI
     ?.data?.takeIf { it.scheme == "grabador" && it.host == "config" }
 
 private fun Context.granted(p: String) = checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
+
+/** Where the person is: the screen on top and the dialog over it, for [uiLog]. */
+@Volatile private var uiScreen: String? = null
+@Volatile private var uiPanel: String? = null
+
+/** A line of what was pressed or seen, with the screen it was on. Not a name nor a word of a call: a recording goes by its [tag]. */
+internal fun uiLog(what: String, vararg more: Pair<String, Any?>) {
+    val at = mapOf("screen" to uiScreen, "panel" to uiPanel, "recording" to (GrabadorService.live != null), "service" to (GrabadorService.instance != null))
+    diag("ui $what") { at + more }
+}
 
 /** What Android lets the app do right now. */
 private fun Context.perms() = Perms(
@@ -78,7 +88,7 @@ private fun Context.perms() = Perms(
 /** A screen of the system; false when the phone has none like it. */
 private fun Context.open(i: Intent): Boolean = runCatching { startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.onFailure { diag("no system screen ${i.action}", it) }.isSuccess
 
-private fun Context.appSettings() { diag("ui app settings"); open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))) }
+private fun Context.appSettings() { uiLog("app settings"); open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))) }
 
 /** The system's one-tap "let Grabador run in the background" dialog (REQUEST_IGNORE_BATTERY_OPTIMIZATIONS); the app's settings page if the ROM has no such dialog. */
 private fun Context.batteryExemption() { if (!open(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))) appSettings() }
@@ -138,11 +148,14 @@ internal class Screens(first: List<String>, private val forget: (String) -> Unit
     var open by mutableStateOf(first)
         private set
     val top get() = open.last()
+    init { seen() }
+    private fun seen() { uiScreen = top.substringBefore(':') }
     /** From [from] to [to] (null = back). Only the screen on top moves: a second tap that lands while it is leaving does nothing. */
     fun go(from: String, to: String? = null) {
         if (top != from) return
-        diag("ui screen ${to?.substringBefore(':') ?: "back"}")
+        uiLog("screen ${to?.substringBefore(':') ?: "back"}", "of" to to?.takeIf { it.startsWith(DETAIL) }?.let { tag(idOf(it) ?: it.removePrefix(DETAIL)) })
         if (to != null) open = open + to else if (open.size > 1) { open = open.dropLast(1); forget(from) }
+        seen()
     }
 }
 
@@ -161,18 +174,19 @@ private fun App(link: Uri?, playback: Playback, clearLink: () -> Unit) {
     val screens = rememberSaveable(saver = androidx.compose.runtime.saveable.listSaver({ it.open }, { Screens(it, places::removeState) })) { Screens(firstScreens(ctx, prefs, perms), places::removeState) }
     var query by rememberSaveable { mutableStateOf("") }
     var panel by rememberSaveable { mutableStateOf<Panel?>(null) }
+    SideEffect { uiPanel = panel?.name }
     BackHandler(query.isNotEmpty() || screens.open.size > 1) { if (screens.open.size > 1) screens.go(screens.top) else query = "" }
 
     // --- permissions ---
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
-        diag("ui permission answer ${res.entries.joinToString { "${it.key.substringAfterLast('.')}=${it.value}" }}")
+        uiLog("permission answer ${res.entries.joinToString { "${it.key.substringAfterLast('.')}=${it.value}" }}")
         tick++; GrabadorService.instance?.refresh(); diagState(ctx, "permission answer")
         val before = prefs.refused
         if (blocked(res, { it in before }) { (ctx as? Activity)?.shouldShowRequestPermissionRationale(it) == true }) ctx.appSettings() // Android will not ask again: the button leads to the app's settings instead of doing nothing
         prefs.refused = before + res.filterValues { !it }.keys - res.filterValues { it }.keys
     }
     val askPerm: (Perm) -> Unit = {
-        diag("ui ask permission $it")
+        uiLog("ask permission $it")
         when (it) {
             Perm.Accessibility -> ctx.open(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             Perm.Mic -> ask.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
@@ -217,7 +231,7 @@ private fun App(link: Uri?, playback: Playback, clearLink: () -> Unit) {
     }
     val found by produceState<List<Found>?>(null, query, items) {
         val all = items
-        value = if (query.isBlank() || all == null) null else { delay(200); find(ctx, query, all) } // once the typing pauses, not at every letter
+        value = if (query.isBlank() || all == null) null else { delay(200); find(ctx, query, all).also { uiLog("search", "characters" to query.length, "recordings" to it.size, "hits" to it.sumOf { f -> f.count }) } } // once the typing pauses, not at every letter
     }
 
     // --- the dock ---
@@ -238,7 +252,7 @@ private fun App(link: Uri?, playback: Playback, clearLink: () -> Unit) {
         }
     }
     LaunchedEffect(live != null) { if (live != null) playback.pause() } // the dock is the recording's now, and the sound would get into it
-    val stop: (String) -> Unit = { diag("ui stop pressed $it"); GrabadorService.instance?.userStop(it) }
+    val stop: (String) -> Unit = { uiLog("stop pressed $it"); GrabadorService.instance?.userStop(it) }
     val recording = live?.let { l -> Now.Rec(l, l.number?.let { n -> items?.firstOrNull { it.person == numberKey(n) }?.let { it.who ?: it.caller } ?: formatNumber(n) }) }
     /** The dock of the lists: [quiet] when a notice on the screen has the button that matters. */
     val dock: @Composable (Boolean) -> Unit = { quiet ->
@@ -246,8 +260,8 @@ private fun App(link: Uri?, playback: Playback, clearLink: () -> Unit) {
         Dock(
             recording ?: if (heard != null) Now.Play(items?.firstOrNull { it.name == heard }?.durationMs ?: 0) else Now.Idle(GrabadorService.saving != null, quiet), pulse, { player.value },
             DockActions(
-                record = { diag("ui record pressed service=${GrabadorService.instance != null}"); GrabadorService.instance?.userStart() ?: say(R.string.need_accessibility) },
-                stop, { playback.toggle() }, playback::seek, { playback.skip(-REWIND_MS) },
+                record = { uiLog("record pressed service=${GrabadorService.instance != null}"); GrabadorService.instance?.userStart() ?: say(R.string.need_accessibility) },
+                stop, { uiLog("play/pause"); playback.toggle() }, { uiLog("seek", "ms" to it); playback.seek(it) }, { uiLog("rewind"); playback.skip(-REWIND_MS) },
             ),
         )
     }
@@ -261,7 +275,7 @@ private fun App(link: Uri?, playback: Playback, clearLink: () -> Unit) {
     }
     fun applyServer(target: BackupConfig?) {
         if (target == prefs.backup) return
-        diag("ui sync server ${if (target != null) "set host=${target.url.removePrefix("https://")}" else "removed"}")
+        uiLog("sync server ${if (target != null) "set host=${target.url.removePrefix("https://")}" else "removed"}")
         prefs.configureBackup(target)
         uploads.forgetFailures() // failures and conflicts belong to the server that said them
         check = null
@@ -280,7 +294,7 @@ private fun App(link: Uri?, playback: Playback, clearLink: () -> Unit) {
     val paste: () -> Unit = {
         val text = ctx.getSystemService(ClipboardManager::class.java).primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(ctx)?.toString()
         val cfg = ConfigLink.fromText(text)
-        diag("ui paste configuration found=${cfg != null}")
+        uiLog("paste configuration found=${cfg != null}")
         if (cfg != null) pasted = cfg else say(R.string.paste_none)
     }
 
@@ -292,7 +306,7 @@ private fun App(link: Uri?, playback: Playback, clearLink: () -> Unit) {
     val side = remember(tick, both) { oneSide(Both.facts()) }.takeIf { live == null } // nothing can be done about it in the middle of a call
     val issue = issue(fix, keys.size, server, free < LOW_SPACE, remember(tick) { prefs.languagesChosen }, keyless, side)
     val solve: (Issue) -> Unit = {
-        diag("ui fix $it $fix")
+        uiLog("fix $it $fix")
         when (it) {
             Issue.Calls -> when (fix) { Fix.Mic -> askPerm(Perm.Mic); Fix.Phone -> askPerm(Perm.Phone); Fix.Auto -> { prefs.auto = true; tick++ }; else -> askPerm(Perm.Accessibility) }
             Issue.LowSpace -> ctx.open(Intent(Settings.ACTION_INTERNAL_STORAGE_SETTINGS))
@@ -328,21 +342,22 @@ private fun App(link: Uri?, playback: Playback, clearLink: () -> Unit) {
                         }
                     }, ctx::appSettings, { panel = Panel.Key },
                 ))
-                SETTINGS -> SettingsScreen(prefs.auto, prefs.bubble, prefs.languages, prefs.ownName.isNotEmpty(), back, { diag("ui setting auto=$it"); prefs.auto = it; tick++ }, { panel = it }) { screens.go(screen, ADVANCED) }
+                SETTINGS -> SettingsScreen(prefs.auto, prefs.bubble, prefs.languages, prefs.ownName.isNotEmpty(), back, { uiLog("setting auto=$it"); prefs.auto = it; tick++ }, { panel = it }) { screens.go(screen, ADVANCED) }
                 ADVANCED -> AdvancedScreen(
                     perms, bothView(tick), keys, prefs.backup?.let { b -> ServerView(b.url, verdict(check, server), checking, items.orEmpty().mapNotNull { it.upAt }.maxOrNull()) },
                     AdvancedActions(
-                        back, askPerm, { diag("ui autostart"); ctx.autostart() }, ctx::appSettings,
+                        back, askPerm, { uiLog("autostart"); ctx.autostart() }, ctx::appSettings,
                         bothActions { if (it == BothStep.Perms) askPerm(if (perms.accessibility) Perm.Notifications else Perm.Accessibility) else { Both.look("step"); ctx.openBoth(it) } },
-                        { i -> diag("ui key removed ${keys.getOrNull(i)?.label}"); prefs.geminiKeys = prefs.geminiKeys.filterIndexed { j, _ -> j != i }; tick++ },
+                        { i -> uiLog("key removed ${keys.getOrNull(i)?.label}"); prefs.geminiKeys = prefs.geminiKeys.filterIndexed { j, _ -> j != i }; tick++ },
                         { applyServer(null) }, paste, { screens.go(screen, SETUP) },
                         {
-                            diag("ui share log")
+                            uiLog("share log")
                             scope.launch { withContext(Dispatchers.IO) { runCatching { FileProvider.getUriForFile(ctx, "${ctx.packageName}.logs", AppLog.combined(ctx)) }.onFailure { diag("log share failed", it) }.getOrNull() }?.let { ctx.share("text/plain", stream = it) } }
                         },
                     ) { panel = it },
                 )
                 else -> HomeScreen(items, query, found, issue, today, prefs.ownName, { dock(issue != null && query.isBlank()) }, { query = it }, { screens.go(screen, SETTINGS) }, solve, open) { r, m ->
+                    uiLog("hit ${tag(r.name)}", "ms" to m.ms)
                     if (live == null) r.uri?.let { playback.jump(r.name, it, m.ms ?: 0) }
                     open(r)
                 }
@@ -354,14 +369,14 @@ private fun App(link: Uri?, playback: Playback, clearLink: () -> Unit) {
     val close: () -> Unit = { panel = null; tick++ }
     when (panel) {
         null -> {}
-        Panel.Languages -> LanguagesDialog(prefs.languages, close) { diag("ui languages $it"); prefs.languages = it }
-        Panel.Name -> NameDialog(prefs.ownName, close) { diag("ui own name set=${it.isNotBlank()}"); prefs.ownName = it }
-        Panel.Bubble -> BubbleDialog(prefs.bubble, close) { diag("ui setting bubble=$it"); prefs.bubble = it; GrabadorService.instance?.refresh() }
+        Panel.Languages -> LanguagesDialog(prefs.languages, close) { uiLog("languages $it"); prefs.languages = it }
+        Panel.Name -> NameDialog(prefs.ownName, close) { uiLog("own name set=${it.isNotBlank()}"); prefs.ownName = it }
+        Panel.Bubble -> BubbleDialog(prefs.bubble, close) { uiLog("setting bubble=$it"); prefs.bubble = it; GrabadorService.instance?.refresh() }
         Panel.Key -> KeyDialog(close) { addKey(prefs, it); Tx.kick(ctx) }
         Panel.Server -> ServerDialog(prefs.backup?.url, { address, password, done -> scope.launch { done(typedConfig(address, password, prefs.backup)?.let { test(it) } ?: ServerResult.Invalid) } }, close)
         Panel.ShareConfig -> ShareConfigDialog(prefs.backup != null, close) {
             val shared = SharedConfig(prefs.backup, prefs.geminiKeys)
-            diag("ui share configuration $shared")
+            uiLog("share configuration $shared")
             ctx.share("text/plain", text = ctx.getString(R.string.cfg_share_text, ConfigLink.encode(shared)))
         }
         Panel.Activity -> ActivityDialog(if (prefs.backup == null) emptyList() else uncopied(items.orEmpty()), Feed.events.collectAsStateWithLifecycle().value, close)
@@ -371,7 +386,7 @@ private fun App(link: Uri?, playback: Playback, clearLink: () -> Unit) {
     (fromLink ?: pasted)?.let { c ->
         ImportDialog(c, prefs.backup, items.orEmpty().count { it.uri != null }, { clearLink(); pasted = null }) {
             val ok = c.forCurrent(prefs.backup)
-            diag("ui configuration saved $ok")
+            uiLog("configuration saved $ok")
             ok.server?.let(::applyServer)
             prefs.merge(SharedConfig(null, ok.gemini)) // the server went through applyServer, which also starts the sync
             tick++
@@ -396,11 +411,11 @@ private fun bothView(tick: Int): BothView {
 }
 
 private fun bothActions(open: (BothStep) -> Unit) = BothActions(
-    set = { diag("ui both sides=$it"); bothChecked.value = null; if (it) Both.begin() else Both.off() },
-    open = { diag("ui both sides step $it"); open(it) },
-    retry = { diag("ui both sides retry"); Both.look("button", byHand = true) },
-    autostartDone = { diag("ui both sides autostart done"); Both.autostartDone() },
-    check = { diag("ui both sides check"); bothChecking.value = true; Both.check { a, copy -> bothChecked.value = checked(a, copy); bothChecking.value = false } },
+    set = { uiLog("both sides=$it"); bothChecked.value = null; if (it) Both.begin() else Both.off() },
+    open = { uiLog("both sides step $it"); open(it) },
+    retry = { uiLog("both sides retry"); Both.look("button", byHand = true) },
+    autostartDone = { uiLog("both sides autostart done"); Both.autostartDone() },
+    check = { uiLog("both sides check"); bothChecking.value = true; Both.check { a, copy -> bothChecked.value = checked(a, copy); bothChecking.value = false } },
 )
 
 /** The detail of [r] with its text, its sound and what can be done with it. [dock] draws the dock from the player's state; [canPlay] is false while something is being recorded. */
@@ -415,12 +430,12 @@ private fun Recording(
     val script by produceState<Script?>(null, r.name, r.tx, r.textSince) { value = withContext(Dispatchers.IO) { Script(Tx.text(ctx, r.name)?.let(::tidy)) } } // older texts have spaced stamps and tags
     val heard = playback.current == r.name
     val left = remember(r.name, playback.version) { playback.left(r.name) }
-    val listen: (Long) -> Unit = { diag("ui play from ${it / 1000} s ${tag(r.name)}"); playback.jump(r.name, uri, it) }
-    val press: () -> Unit = { diag("ui play/pause ${tag(r.name)}"); playback.toggle(r.name, uri) }
-    val actions = if (heard) DockActions(toggle = press, seek = playback::seek, rewind = { playback.skip(-REWIND_MS) })
+    val listen: (Long) -> Unit = { uiLog("play from ${it / 1000} s ${tag(r.name)}"); playback.jump(r.name, uri, it) }
+    val press: () -> Unit = { uiLog("play/pause ${tag(r.name)}"); playback.toggle(r.name, uri) }
+    val actions = if (heard) DockActions(toggle = press, seek = { uiLog("seek", "ms" to it); playback.seek(it) }, rewind = { uiLog("rewind"); playback.skip(-REWIND_MS) })
         else DockActions(toggle = press, seek = listen, rewind = { listen(maxOf(0, left - REWIND_MS)) }) // not loaded yet: the dock loads it and plays from where it was pointed
     val consent = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { res ->
-        diag("ui delete consent result=${res.resultCode}")
+        uiLog("delete consent result=${res.resultCode}")
         if (res.resultCode == Activity.RESULT_OK) scope.launch { withContext(Dispatchers.IO) { Library.forget(ctx, r.name) }; back(); reload() } else say(R.string.delete_failed)
     }
     val name = title(r)
@@ -428,18 +443,18 @@ private fun Recording(
         r, script, prefs.ownName, prefs.backup != null, today, if (heard) ({ player.value }) else ({ null }), { actions.dock { if (heard) player.value else PlayerUi(positionMs = left) } },
         DetailActions(
             back = back, listen = listen.takeIf { canPlay }, person = person,
-            saveContact = { diag("ui save contact ${tag(r.name)}"); ctx.open(newContact(r.caller, r.number.orEmpty())) },
+            saveContact = { uiLog("save contact ${tag(r.name)}"); ctx.open(newContact(r.caller, r.number.orEmpty())) },
             copy = {
-                diag("ui copy text ${tag(r.name)}")
+                uiLog("copy text ${tag(r.name)}")
                 ctx.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(r.name, script?.text))
                 say(R.string.copied)
             },
-            shareAudio = { diag("ui share audio ${tag(r.name)}"); ctx.share("audio/mp4", stream = uri) },
-            shareText = { diag("ui share text ${tag(r.name)}"); ctx.share("text/plain", text = script?.text) },
-            shareAgreed = { diag("ui share agreed ${tag(r.name)}"); ctx.share("text/plain", text = agreedText(name, r.at.toLocalDate(), r.points)) },
-            redo = { diag("ui redo transcription ${tag(r.name)}"); Tx.redo(ctx, r.name); say(R.string.redo_started) },
+            shareAudio = { uiLog("share audio ${tag(r.name)}"); ctx.share("audio/mp4", stream = uri) },
+            shareText = { uiLog("share text ${tag(r.name)}"); ctx.share("text/plain", text = script?.text) },
+            shareAgreed = { uiLog("share agreed ${tag(r.name)}"); ctx.share("text/plain", text = agreedText(name, r.at.toLocalDate(), r.points)) },
+            redo = { uiLog("redo transcription ${tag(r.name)}"); Tx.redo(ctx, r.name); say(R.string.redo_started) },
             delete = { noCopy ->
-                diag("ui delete ${tag(r.name)} noCopy=$noCopy")
+                uiLog("delete ${tag(r.name)} noCopy=$noCopy")
                 if (heard) playback.release(save = false) // a position written now would outlive the recording
                 scope.launch {
                     val (gone, another) = withContext(Dispatchers.IO) { Library.delete(ctx, uri, r.name, noCopy).let { it to (!it && Library.deletable(ctx, r.name, noCopy)) } }
@@ -461,8 +476,8 @@ internal fun blocked(answers: Map<String, Boolean>, before: (String) -> Boolean,
 /** Stores a pasted Gemini key ([classifyKey]); anything else is ignored (the dialog does not let it through). */
 internal fun addKey(prefs: Prefs, text: String) {
     when (val k = classifyKey(text)) {
-        null -> diag("ui key refused: not a Gemini key")
-        else -> { prefs.geminiKeys = (prefs.geminiKeys + k).distinct(); diag("ui key added Gemini ${mask(k)}") }
+        null -> uiLog("key refused: not a Gemini key")
+        else -> { prefs.geminiKeys = (prefs.geminiKeys + k).distinct(); uiLog("key added Gemini ${mask(k)}") }
     }
 }
 

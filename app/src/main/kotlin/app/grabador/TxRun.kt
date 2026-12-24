@@ -8,7 +8,7 @@ import org.json.JSONObject
 
 /**
  * What one transcription of one recording did, for debugging: [end] writes ONE `txrun {json}` line to the app's log (so the server mirrors it) with the model, the key (masked),
- * the time, the result and the tokens of every request. The schema is shared with the transcribe CLI. It only observes: it never decides anything, and it never holds the text, only its length.
+ * the time, the result and the tokens of every request. The schema is shared with the transcribe CLI. It only observes: it never decides anything, and it never holds the text, only its length, nor the phone number of the name.
  * Used from one thread at a time (the transcription pass).
  */
 class TxRun(val rec: Library.Rec, val kind: String, private val trigger: String) {
@@ -57,7 +57,7 @@ class TxRun(val rec: Library.Rec, val kind: String, private val trigger: String)
         val lang = Prefs(c).languages.joinToString(",")
         val version = runCatching { c.packageManager.getPackageInfo(c.packageName, 0).versionName }.getOrNull()
         fun nul(v: Any?): Any = v ?: JSONObject.NULL
-        return JSONObject().put("ts", Instant.now().truncatedTo(ChronoUnit.SECONDS).toString()).put("tool", "grabador").put("version", nul(version)).put("audio", rec.name).put("sha256", nul(sha))
+        return JSONObject().put("ts", Instant.now().truncatedTo(ChronoUnit.SECONDS).toString()).put("tool", "grabador").put("version", nul(version)).put("audio", AppLog.scrub(rec.name, digits = true)).put("sha256", nul(sha))
             .put("audio_s", rec.durationMs / 1000.0).put("bytes", rec.size).put("lang_hint", lang).put("family", nul(if (silent) null else "gemini")).put("model", nul(if (outcome == "ok" || outcome == "empty") model else null))
             .put("outcome", outcome).put("error", nul(err?.let { if (it is TxFail) "${it.kind}: ${it.loggable}" else AppLog.why(it) })).put("total_ms", System.currentTimeMillis() - t0)
             .put("chars", text?.length ?: 0).put("pieces", pieces).put("attempts", attempts).put("models_tried", JSONArray(tried.toList())).put("kind", kind).put("trigger", trigger)

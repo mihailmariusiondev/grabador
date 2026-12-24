@@ -28,7 +28,12 @@ data class BothFacts(
     val on: Boolean = false, val perms: Boolean = true, val wifi: Boolean = true, val developer: Boolean = false, val usb: Boolean = false, val wireless: Boolean = false,
     val paired: Boolean = false, val granted: Boolean = false, val refused: Boolean = false, val askedHere: Boolean = false, val resting: Boolean = false, val usbData: Boolean = false,
     val autostart: Boolean = true, val alive: Boolean = false, val starting: Boolean = false, val deaf: Boolean = false, val old: Boolean = false, val net: Boolean = false, val proven: Boolean = false, val lost: Boolean = false,
-)
+) {
+    fun all() = mapOf(
+        "on" to on, "perms" to perms, "wifi" to wifi, "developer" to developer, "usb" to usb, "wireless" to wireless, "paired" to paired, "granted" to granted, "refused" to refused, "asked_here" to askedHere, "resting" to resting, "usb_data" to usbData,
+        "autostart" to autostart, "alive" to alive, "starting" to starting, "deaf" to deaf, "old" to old, "net" to net, "proven" to proven, "lost" to lost,
+    )
+}
 
 /**
  * Wireless debugging that would not stay on: Android puts the switch back both when it has to ask about this Wi-Fi and when the Wi-Fi is not ready (a phone just started), and an app cannot
@@ -147,7 +152,7 @@ internal object Both : CallAudio {
         if (!flag(LATE) || !setting(WIRELESS)) return
         io.execute {
             if (!flag(LATE) || !setting(WIRELESS)) return@execute // a start of the app's own, over by now
-            diag("both: wireless debugging is on since the app asked for it")
+            note("wireless debugging is on since the app asked for it")
             asked.clear()
             if (flag("on")) start("allowed", byHand = false)
             if (setting(WIRELESS)) set(WIRELESS, 0)
@@ -172,7 +177,7 @@ internal object Both : CallAudio {
         if (v == 1 && !setting(k)) own(k)
         if (k == WIRELESS && v == 0 && setting(k)) sp.edit().remove(LATE).apply() // off again after having been on: nothing of ours is pending
         Settings.Global.putInt(app.contentResolver, k, v)
-    }.onFailure { diag("both: $k=$v refused: ${AppLog.why(it)}") }.getOrDefault(false)
+    }.onFailure { note("$k=$v refused: ${AppLog.why(it)}") }.getOrDefault(false)
 
     private fun own(k: String) = sp.edit().putStringSet("own", sp.getStringSet("own", emptySet())!! + k).apply()
 
@@ -191,6 +196,13 @@ internal object Both : CallAudio {
     }
 
     val on get() = flag("on")
+
+    /** Everything known about it, for the log: [facts], what they lead to and what is on disk but the process's password and the pairing key. A new secret has to be taken out here. */
+    fun all(): Map<String, Any?> = facts().let { f ->
+        mapOf("state" to bothState(f), "step" to bothStep(f), "facts" to f.all(), "saved" to sp.all - setOf("token", "key"), "boot" to boots(), "fails" to fails, "gone_since" to gone, "asking" to asking, "pending" to pending)
+    }
+
+    private fun note(msg: String) = diag("both: $msg") { all() }
 
     /** Switched off, but the process did not end: it hangs, and only a restart of the phone ends it. */
     val stuck get() = !flag("on") && sp.getInt("stuck", -1) == boots()
@@ -211,7 +223,7 @@ internal object Both : CallAudio {
         if (now != Triple(up, old, net)) {
             up = now.first; old = now.second; net = now.third
             if (up) { sp.edit().putBoolean("ran", true).apply(); back() }
-            diag("both: call audio process ${if (up) "answers version=${said?.version} internet=$net" else "does not answer"}"); changed()
+            note("call audio process ${if (up) "answers version=${said?.version} internet=$net" else "does not answer"}"); changed()
         }
         return up
     }
@@ -227,20 +239,20 @@ internal object Both : CallAudio {
         if (SystemClock.elapsedRealtime() - gone < GRACE_MS || main.hasCallbacks(again) || sp.getInt("told", -1) == boots()) return // or about to be tried once more
         if (!GrabadorService.connected || !Prefs(app).auto) return // no call is recorded at all: that has its own notice
         if (GrabadorService.live != null || app.getSystemService(AudioManager::class.java).mode != AudioManager.MODE_NORMAL) return // the next look says it
-        if (Alert.post(app, LOST, R.string.issue_side, when (what) { Issue.SideWifi -> R.string.side_wifi; Issue.SideStep -> R.string.side_step; else -> R.string.side_fix }, Intent(app, MainActivity::class.java))) { sp.edit().putInt("told", boots()).apply(); diag("both: told that calls have one side") }
+        if (Alert.post(app, LOST, R.string.issue_side, when (what) { Issue.SideWifi -> R.string.side_wifi; Issue.SideStep -> R.string.side_step; else -> R.string.side_fix }, Intent(app, MainActivity::class.java))) { sp.edit().putInt("told", boots()).apply(); note("told that calls have one side") }
     }
 
     override fun far(): CallLink? {
         if (!flag("on") || !refresh(500) || !net) return null
         val (link, line) = CallLink.open(sp.getInt("port", 0), sp.getString("token", null).orEmpty(), CallWire.FAR)
-        diag("both: internet call ${line ?: "process not there"}")
+        note("internet call ${line ?: "process not there"}")
         return link
     }
 
     override fun open(): CallLink? {
         if (!flag("on") || deaf) return null
         val (link, line) = CallLink.open(sp.getInt("port", 0), sp.getString("token", null).orEmpty())
-        diag("both: call audio ${line ?: "process not there"}")
+        note("call audio ${line ?: "process not there"}")
         if (line != null && line != CallWire.OK && line != "busy") refused = true
         return link
     }
@@ -255,7 +267,7 @@ internal object Both : CallAudio {
         val n = deafCalls(before, r.heard, bad && r.long)
         if (n != before || (r.heard || bad) && r.heard != flag("proven")) {
             sp.edit().putInt("deaf", n).putBoolean("proven", if (bad) false else r.heard || flag("proven")).apply()
-            diag("both: calls without their audio in a row=$n heard=${r.heard} refused_or_silent=$bad"); changed()
+            note("calls without their audio in a row=$n heard=${r.heard} refused_or_silent=$bad"); changed()
         }
     }
 
@@ -270,7 +282,7 @@ internal object Both : CallAudio {
         val answer = if (GrabadorService.live != null) "busy" else tryOpen()
         refresh()
         val copy = if (answer == null || answer == "busy") null else if (old && Build.VERSION.SDK_INT >= 34) "old" else if (!net) "not on this Android" else CallLink.open(sp.getInt("port", 0), sp.getString("token", null).orEmpty(), CallWire.FAR).let { (link, line) -> link?.end(1_000); line }
-        diag("both: check calls=$answer internet=$copy")
+        note("check calls=$answer internet=$copy")
         changed()
         main.post { done(answer, copy) }
     }
@@ -279,7 +291,7 @@ internal object Both : CallAudio {
 
     /** The switch, on: remembers what was off, so that only that is turned off again, and waits for the pairing code. */
     fun begin() {
-        diag("both: switched on developer=${setting(DEVELOPER)} usb=${setting(ADB)} wireless=${setting(WIRELESS)}")
+        note("switched on developer=${setting(DEVELOPER)} usb=${setting(ADB)} wireless=${setting(WIRELESS)}")
         for (k in listOf(DEVELOPER, ADB, WIRELESS)) if (!setting(k)) own(k)
         sp.edit().putBoolean("on", true).putBoolean("used", true).remove("deaf").remove("stuck").apply()
         asked.clear()
@@ -300,17 +312,17 @@ internal object Both : CallAudio {
         if (search != null) return
         val nsd = app.getSystemService(NsdManager::class.java) ?: return
         val l = object : NsdManager.DiscoveryListener {
-            override fun onDiscoveryStarted(type: String) { diag("both: waiting for the pairing code screen") }
-            override fun onStartDiscoveryFailed(type: String, code: Int) { diag("both: cannot look for the code screen: $code"); forget(this) }
+            override fun onDiscoveryStarted(type: String) { note("waiting for the pairing code screen") }
+            override fun onStartDiscoveryFailed(type: String, code: Int) { note("cannot look for the code screen: $code"); forget(this) }
             override fun onDiscoveryStopped(type: String) {}
             override fun onStopDiscoveryFailed(type: String, code: Int) {}
-            override fun onServiceLost(s: NsdServiceInfo) { diag("both: the code screen closed"); if (asking) { asking = false; notices().cancel(NOTICE) } }
+            override fun onServiceLost(s: NsdServiceInfo) { note("the code screen closed"); if (asking) { asking = false; notices().cancel(NOTICE) } }
             override fun onServiceFound(s: NsdServiceInfo) = nsd.resolveService(s, object : NsdManager.ResolveListener {
-                override fun onResolveFailed(s: NsdServiceInfo, code: Int) { diag("both: the code screen could not be read: $code") }
+                override fun onResolveFailed(s: NsdServiceInfo, code: Int) { note("the code screen could not be read: $code") }
                 override fun onServiceResolved(s: NsdServiceInfo) {
                     fun plain(a: InetAddress?) = a?.hostAddress?.substringBefore('%')
                     val own = runCatching { NetworkInterface.getNetworkInterfaces().asSequence().flatMap { it.inetAddresses.asSequence() }.any { plain(it) == plain(s.host) } }.getOrDefault(false) // another phone of this Wi-Fi may be pairing too
-                    diag("both: code screen found own=$own")
+                    note("code screen found own=$own")
                     if (own && !flag("paired")) askCode(s.port)
                 }
             })
@@ -349,15 +361,15 @@ internal object Both : CallAudio {
         val digits = code.filter { it in '0'..'9' }
         asking = false
         notice(R.string.both_working, R.string.both_working_body)
-        val r = runCatching { Adb.pair(port, digits, key()) }.onFailure { diag("both: pairing failed: ${AppLog.why(it)}") }.getOrNull()
-        diag("both: pairing $r digits=${digits.length}")
+        val r = runCatching { Adb.pair(port, digits, key()) }.onFailure { note("pairing failed: ${AppLog.why(it)}") }.getOrNull()
+        note("pairing $r digits=${digits.length}")
         if (r != Adb.Paired.Ok) return@execute notice(if (r == null) R.string.both_code_failed else R.string.both_code_wrong, R.string.both_code_again) // the phone closes that code: a new one brings a new field
         sp.edit().putBoolean("paired", true).remove("refusals").apply()
         stopListening()
         start("paired", byHand = true)
         val f = facts()
         val opens = if (f.alive && GrabadorService.live == null) tryOpen() else null
-        diag("both: setup over step=${bothStep(f)} opens=$opens")
+        note("setup over step=${bothStep(f)} opens=$opens")
         if (!f.alive || bothStep(f) != null) notice(R.string.both_more, R.string.both_more_body)
         else if (opens != null && opens != CallWire.OK) notice(R.string.both_refused, R.string.both_refused_body)
         else notice(R.string.both_ready, R.string.both_ready_body)
@@ -380,7 +392,7 @@ internal object Both : CallAudio {
         val f = facts()
         if (f.alive) settle() else if (f.on && gone == 0L) { gone = SystemClock.elapsedRealtime(); changed(); main.postDelayed(tellLater, GRACE_MS) }
         if (!startNow(f, canWrite() || f.wireless, byHand)) {
-            if (!f.alive) diag("both: not started ($why) state=${bothState(f)} step=${bothStep(f)}")
+            if (!f.alive) note("not started ($why) state=${bothState(f)} step=${bothStep(f)}")
             else if (byHand && (f.askedHere || late)) { starting = true; changed(); prove(); starting = false; changed() }
             else if (late) shut()
             return
@@ -391,7 +403,7 @@ internal object Both : CallAudio {
         val began = SystemClock.elapsedRealtime()
         val end = runCatching { launch(byHand) }.getOrElse { if (it is KeyRefused) "key_refused" else "failed: ${AppLog.why(it)}" }
         starting = false
-        diag("both: start ($why) $end in ${SystemClock.elapsedRealtime() - began} ms")
+        note("start ($why) $end in ${SystemClock.elapsedRealtime() - began} ms")
         if (end == "key_refused") { // twice in a row: one refusal can be adbd restarting, two mean the phone forgot the pairing
             val n = sp.getInt("refusals", 0) + 1
             sp.edit().putInt("refusals", n).putBoolean("paired", n < 2).apply()
@@ -415,7 +427,7 @@ internal object Both : CallAudio {
             sp.edit().putBoolean(LATE, true).commit() // the app may be killed in between
             if (!set(WIRELESS, 1)) return
             Thread.sleep(1_000); set(WIRELESS, 0)
-            diag("both: closed the server of a late yes")
+            note("closed the server of a late yes")
         }
         answered()
     }
@@ -450,7 +462,7 @@ internal object Both : CallAudio {
                     if (SystemClock.elapsedRealtime() > end) return "no_answer log=" + sh.run("tail -c 1500 $LOG")
                     Thread.sleep(250)
                 }
-                diag("both: process log: " + sh.run("tail -c 600 $LOG"))
+                note("process log: " + sh.run("tail -c 600 $LOG"))
                 settle()
                 if (!canWrite()) { // refused: it stays on for the next try; given but not seen by this process yet: the shell does it once this session is closed
                     if (flag("granted")) sh.run("setsid sh -c 'sleep 3; settings put global $WIRELESS 0' < /dev/null > /dev/null 2>&1 &")
@@ -478,7 +490,7 @@ internal object Both : CallAudio {
         }
         set(WIRELESS, 0)
         if (ok) { asked.clear(); answered() } else unanswered(net, sure = true)
-        diag("both: this Wi-Fi is always allowed=$ok")
+        note("this Wi-Fi is always allowed=$ok")
         return ok
     }
 
@@ -487,8 +499,8 @@ internal object Both : CallAudio {
         if (!canWrite()) return
         runCatching { // the 7 days a pairing lasts are not counted again when it is used over Wi-Fi: without this the app would have to be paired every week
             val old = Settings.Global.getString(app.contentResolver, PAIRING_TIME)
-            if (old != "0") { sp.edit().putString("pairing_time", old.orEmpty()).apply(); Settings.Global.putString(app.contentResolver, PAIRING_TIME, "0"); diag("both: the pairing has no end now") }
-        }.onFailure { diag("both: pairing time refused: ${AppLog.why(it)}") }
+            if (old != "0") { sp.edit().putString("pairing_time", old.orEmpty()).apply(); Settings.Global.putString(app.contentResolver, PAIRING_TIME, "0"); note("the pairing has no end now") }
+        }.onFailure { note("pairing time refused: ${AppLog.why(it)}") }
     }
 
     /**
@@ -506,7 +518,7 @@ internal object Both : CallAudio {
             val now = setting(WIRELESS)
             if (now && !on) end = maxOf(end, SystemClock.elapsedRealtime() + serverMs)
             on = now
-            if (on) knock()?.let { diag("both: wireless debugging answers after ${SystemClock.elapsedRealtime() - began} ms"); return it }
+            if (on) knock()?.let { note("wireless debugging answers after ${SystemClock.elapsedRealtime() - began} ms"); return it }
         } while (SystemClock.elapsedRealtime() < end)
         return null
     }
@@ -518,7 +530,7 @@ internal object Both : CallAudio {
                 "echo granted=$(dumpsys package ${app.packageName} | grep -m1 -F 'WRITE_SECURE_SETTINGS: granted'); echo adb=$(settings put global $ADB 1 2>&1 | tr '\\n' ' '); " +
                 "echo usb=$(dumpsys usb | grep -m1 -i -E 'screen_?unlocked_?functions'); echo autostart=$(cmd appops get ${app.packageName} 10008 2>&1 | tr '\\n' ' ')",
         )
-        diag("both: shell says " + s.replace('\n', ' '))
+        note("shell says " + s.replace('\n', ' '))
         val granted = canWrite() || said(s, "granted")?.contains("granted=true") == true
         val secure = app.getSystemService(KeyguardManager::class.java).isDeviceSecure
         sp.edit().putBoolean("granted", granted).putBoolean("refused", !granted).putBoolean("usb_data", secure && usbData(said(s, "usb"))).apply()
@@ -527,7 +539,7 @@ internal object Both : CallAudio {
     /** adbd's wireless port, if it answers now. Its number is in a system property (AdbDebuggingManager reads it there), which a phone may hide from apps: then it is looked for. The tests put their own phone here. */
     @Volatile internal var knock: () -> java.net.Socket? = {
         val known = getprop("service.adb.tls.port")?.toIntOrNull()?.takeIf { it in 1..65535 }
-        (known?.let { Adb.hello(it, 500, 1_000) } ?: Adb.find())?.also { diag("both: adbd found property=${known != null}") }
+        (known?.let { Adb.hello(it, 500, 1_000) } ?: Adb.find())?.also { note("adbd found property=${known != null}") }
     }
 
     private const val SERVER_MS = 15_000L // it answers a few seconds after the switch
@@ -547,7 +559,7 @@ internal object Both : CallAudio {
 
     /** Ends the process and turns off what the app turned on, nothing else. The pairing stays: switching it on again asks for no code while Android remembers it. */
     fun off() {
-        diag("both: switched off")
+        note("switched off")
         sp.edit().putBoolean("on", false).apply()
         stopListening(); main.removeCallbacks(again); notices().cancel(NOTICE); back()
         changed()
@@ -564,7 +576,7 @@ internal object Both : CallAudio {
                 Thread.sleep(2_000)
                 if (CallLink.listens(sp.getInt("port", 0))) sp.edit().putInt("stuck", boots()).apply()
             }
-            diag("both: off stuck=$stuck process=${quit ?: "not there"} turned_off=$own allowed=${canWrite()} usb=${setting(ADB)}")
+            note("off stuck=$stuck process=${quit ?: "not there"} turned_off=$own allowed=${canWrite()} usb=${setting(ADB)}")
             changed()
         }
     }

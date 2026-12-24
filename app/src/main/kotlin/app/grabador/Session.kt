@@ -96,6 +96,12 @@ class Brain(private val makeId: () -> String = ::newId) {
     /** Whole seconds left of the grace at [now] (4 .. 1), null = none running. */
     fun graceLeft(now: Long): Int? = graceEnd?.let { ((it - now + 999) / 1000).toInt().coerceAtLeast(1) }
 
+    /** What it decides from, for the log. */
+    fun all() = mapOf(
+        "call" to call, "ring_number" to (ringNumber != null), "had_offhook" to hadOffhook, "phone_due" to phoneDue?.id, "voip_on" to voipOn, "voip_auto" to voipAuto, "voip_done" to voipDone, "phone_done" to phoneDone, "voip_held" to voipHeld, "voip_sure" to voipSure,
+        "id" to id, "auto" to auto, "stopping" to stopping, "ambiguous" to ambiguous, "voip" to voip, "grace_end" to graceEnd,
+    )
+
     /** Number from the deprecated listener, kept only for the ringing episode it belongs to. */
     fun onNumber(state: Int, number: String?) {
         if (state == CALL_STATE_RINGING) ringNumber = number else if (state == CALL_STATE_IDLE) ringNumber = null
@@ -238,10 +244,10 @@ fun classify(code: Int, body: String, sha: String): Outcome = when {
     else -> Outcome.Retry
 }
 
-/** A recording key for logcat: the id as it is, a whole old-style name (it holds the phone number) as a hash; "t:" marks a text receipt. */
+/** A recording key or name for the log: the id as it is, a whole name of before 0.6 (it holds the phone number) as a hash; "t:" marks a text receipt. */
 fun tag(key: String): String {
     val k = key.removePrefix("t:")
-    return (if (key.startsWith("t:")) "t:" else "") + (if (Regex("[0-9a-f]{12}").matches(k)) k else Integer.toHexString(k.hashCode()))
+    return (if (key.startsWith("t:")) "t:" else "") + (if (Regex("[0-9a-f]{12}").matches(k)) k else idOf(k) ?: Integer.toHexString(k.hashCode()))
 }
 
 /** Upload receipt: the hash the receiver at [url] confirmed, and when ([at] epoch ms; receipts of 1.4 and before have none). */
@@ -375,6 +381,8 @@ class Route(private var dialling: Boolean = false) {
     /** Loudest sample the microphone gave: the headset fallback judges the microphone alone. */
     var micPeak = 0
         private set
+
+    fun all() = mapOf("source" to source, "dialling" to dialling, "call_ms" to callMs, "mic_ms" to micMs, "mic_peak" to micPeak, "heard" to heard, "deaf" to deaf, "quiet_ms" to quiet, "quiet_limit_ms" to limit, "next_try_ms" to wait, "since_mic_ms" to sinceMic, "tries" to tries)
 
     /** [ms] of the call source were read, [peak] at the loudest: true = go to the microphone. */
     fun call(ms: Long, peak: Int): Boolean {

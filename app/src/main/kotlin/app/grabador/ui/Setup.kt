@@ -70,8 +70,9 @@ fun SetupScreen(perms: Perms, keys: Int, a: SetupActions, first: Int = 0) = Page
         when (step) { Step.Text -> TextAction(stringResource(R.string.type_key), onClick = a.typeKey); Step.Calls -> TextAction(stringResource(R.string.app_settings), onClick = a.appSettings); else -> Spacer(Modifier) }
         TextAction(stringResource(R.string.not_now)) { go(at + 1) }
     }
-    Button({ if (done) go(at + 1) else { asked = true; a.ask(step) } }, Modifier.navigationBarsPadding().padding(Space.m).fillMaxWidth().heightIn(min = Size.main), shape = Radius.round) {
-        Text(stringResource(if (!done) step.button else if (step == Step.entries.last()) R.string.setup_start else R.string.next), style = Type.strong)
+    val next = stringResource(if (!done) step.button else if (step == Step.entries.last()) R.string.setup_start else R.string.next)
+    Button(pressed("$next, ${step.name}") { if (done) go(at + 1) else { asked = true; a.ask(step) } }, Modifier.navigationBarsPadding().padding(Space.m).fillMaxWidth().heightIn(min = Size.main), shape = Radius.round) {
+        Text(next, style = Type.strong)
     }
 }
 
