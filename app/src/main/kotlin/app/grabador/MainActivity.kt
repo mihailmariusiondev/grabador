@@ -117,12 +117,12 @@ private const val ADVANCED = "advanced"
 private const val DETAIL = "detail:" // + the recording's name
 private const val PERSON = "person:" // + Item.person
 
-/** The dialog that fixes a notice; null for the ones the phone's own screens fix. */
+/** The dialog that fixes a notice; null for the ones fixed elsewhere. */
 internal fun panelOf(i: Issue): Panel? = when (i) {
     Issue.NoKeys, Issue.KeyRefused -> Panel.Key
     Issue.Password, Issue.ServerSilent -> Panel.Server
     Issue.Languages -> Panel.Languages
-    Issue.Calls, Issue.LowSpace -> null
+    Issue.Calls, Issue.LowSpace, Issue.SideWifi, Issue.SideStart, Issue.SideStep -> null
 }
 
 /** The screens to begin with. The guide comes by itself only on a phone where the app has never been set up, and only the first time the app is opened. */
@@ -288,12 +288,17 @@ private fun App(link: Uri?, playback: Playback, clearLink: () -> Unit) {
     val settled by produceState(GrabadorService.connected) { delay(3_000); value = true } // Android starts the service a moment after the app: not a fault yet
     val fix = callsFix(perms.accessibility, GrabadorService.connected || !settled, perms.mic, perms.phone, remember(tick) { prefs.auto })
     val free = remember(tick, saved) { runCatching { StatFs(Environment.getExternalStorageDirectory().path).availableBytes }.getOrDefault(Long.MAX_VALUE) }
-    val issue = issue(fix, keys.size, server, free < LOW_SPACE, remember(tick) { prefs.languagesChosen }, keyless)
+    val both by Both.changes.collectAsStateWithLifecycle()
+    val side = remember(tick, both) { oneSide(Both.facts()) }.takeIf { live == null } // nothing can be done about it in the middle of a call
+    val issue = issue(fix, keys.size, server, free < LOW_SPACE, remember(tick) { prefs.languagesChosen }, keyless, side)
     val solve: (Issue) -> Unit = {
         diag("ui fix $it $fix")
         when (it) {
             Issue.Calls -> when (fix) { Fix.Mic -> askPerm(Perm.Mic); Fix.Phone -> askPerm(Perm.Phone); Fix.Auto -> { prefs.auto = true; tick++ }; else -> askPerm(Perm.Accessibility) }
             Issue.LowSpace -> ctx.open(Intent(Settings.ACTION_INTERNAL_STORAGE_SETTINGS))
+            Issue.SideWifi -> ctx.openBoth(BothStep.Wifi)
+            Issue.SideStart -> Both.look("notice", byHand = true)
+            Issue.SideStep -> screens.go(HOME, ADVANCED)
             else -> panel = panelOf(it)
         }
     }

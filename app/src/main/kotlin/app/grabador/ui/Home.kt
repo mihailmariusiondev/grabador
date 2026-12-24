@@ -71,6 +71,9 @@ fun HomeScreen(
 private fun issueText(i: Issue) = when (i) {
     Issue.Calls -> R.string.issue_calls to R.string.activate
     Issue.LowSpace -> R.string.issue_space to R.string.issue_space_btn
+    Issue.SideWifi -> R.string.issue_side to R.string.issue_side_btn
+    Issue.SideStart -> R.string.issue_side to R.string.activate
+    Issue.SideStep -> R.string.issue_side to R.string.issue_server_btn
     Issue.NoKeys -> R.string.issue_no_keys to R.string.issue_no_keys_btn
     Issue.KeyRefused -> R.string.issue_key_refused to R.string.change
     Issue.Password -> R.string.issue_access to R.string.issue_access_btn

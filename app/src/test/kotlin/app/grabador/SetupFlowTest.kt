@@ -72,12 +72,13 @@ class SetupFlowTest {
     // --- the one notice of the main screen ---
 
     private val ok = Server(ServerKind.Ok)
-    private fun status(fix: Fix? = null, keys: Int = 1, s: Server = ok, low: Boolean = false, refused: Boolean = false, chosen: Boolean = true) = issue(fix, keys, s, low, chosen, refused)
+    private fun status(fix: Fix? = null, keys: Int = 1, s: Server = ok, low: Boolean = false, refused: Boolean = false, chosen: Boolean = true, side: Issue? = null) = issue(fix, keys, s, low, chosen, refused, side)
 
     @Test fun theNoticeIsTheMostUrgentThingAndNothingWhenAllIsWell() {
         assertNull(status()); assertNull(status(s = Server(ServerKind.Unset))) // a server is optional
         assertEquals(Issue.Calls, status(fix = Fix.Accessibility, keys = 0, low = true, chosen = false)) // calls first, whatever else is wrong
         assertEquals(Issue.LowSpace, status(low = true, keys = 0))
+        assertEquals(Issue.LowSpace, status(low = true, side = Issue.SideWifi)); assertEquals(Issue.SideWifi, status(side = Issue.SideWifi, keys = 0)) // a text can be made later, a voice that was not recorded cannot
         assertEquals(Issue.NoKeys, status(keys = 0, refused = true, s = Server(ServerKind.Token)))
         assertEquals(Issue.KeyRefused, status(refused = true, s = Server(ServerKind.Token)))
         assertEquals(Issue.Password, status(s = Server(ServerKind.Token, 2), chosen = false))

@@ -5,6 +5,8 @@ import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.provider.Settings
+import app.grabador.ui.Issue
+import app.grabador.ui.oneSide
 import androidx.test.core.app.ApplicationProvider
 import java.io.DataInputStream
 import java.net.InetAddress
@@ -60,15 +62,19 @@ class BothSwitchTest {
 
     /** Android as it is on a Wi-Fi it does not know: it puts the switch back to 0 and asks; the answer, whenever it comes, turns it on. */
     private fun asks(): Thread = Thread { try { while (true) { if (get("adb_wifi_enabled") == "1" && !answered) put("adb_wifi_enabled", "0"); Thread.sleep(20) } } catch (_: InterruptedException) {} }.apply { isDaemon = true; start() }
+    private fun joinWifi() {
+        val cm = c.getSystemService(android.net.ConnectivityManager::class.java)
+        val net = org.robolectric.shadows.ShadowNetwork.newInstance(7)
+        shadowOf(cm).addNetwork(net, org.robolectric.shadows.ShadowNetworkInfo.newInstance(android.net.NetworkInfo.DetailedState.CONNECTED, android.net.ConnectivityManager.TYPE_WIFI, 0, true, true))
+        shadowOf(cm).setNetworkCapabilities(net, org.robolectric.shadows.ShadowNetworkCapabilities.newInstance().also { shadowOf(it).addTransportType(android.net.NetworkCapabilities.TRANSPORT_WIFI) })
+    }
+    private fun leaveWifi() = shadowOf(c.getSystemService(android.net.ConnectivityManager::class.java)).clearAllNetworks()
     @Volatile private var answered = false
     private fun answer() { answered = true; put("adb_wifi_enabled", "1"); c.contentResolver.notifyChange(Settings.Global.getUriFor("adb_wifi_enabled"), null) }
 
     @Test fun aLateAnswerToAndroidsQuestionDoesNotLeaveWirelessDebuggingOn() {
         shadowOf(c as Application).grantPermissions(android.Manifest.permission.WRITE_SECURE_SETTINGS)
-        val cm = c.getSystemService(android.net.ConnectivityManager::class.java)
-        val net = org.robolectric.shadows.ShadowNetwork.newInstance(7)
-        shadowOf(cm).addNetwork(net, org.robolectric.shadows.ShadowNetworkInfo.newInstance(android.net.NetworkInfo.DetailedState.CONNECTED, android.net.ConnectivityManager.TYPE_WIFI, 0, true, true))
-        shadowOf(cm).setNetworkCapabilities(net, org.robolectric.shadows.ShadowNetworkCapabilities.newInstance().also { shadowOf(it).addTransportType(android.net.NetworkCapabilities.TRANSPORT_WIFI) })
+        joinWifi()
         for (off in listOf(false, true)) { // still switched on, and switched off while the question was on the screen
             answered = false; put("adb_wifi_enabled", "0")
             sp.edit().clear().putBoolean("on", true).putBoolean("paired", true).putBoolean("granted", true).commit()
@@ -86,6 +92,97 @@ class BothSwitchTest {
         put("adb_wifi_enabled", "1"); c.contentResolver.notifyChange(Settings.Global.getUriFor("adb_wifi_enabled"), null) // and one the person turns on stays
         shadowOf(android.os.Looper.getMainLooper()).idle(); Thread.sleep(300)
         assertEquals("1", get("adb_wifi_enabled"))
+    }
+
+    @org.junit.Before fun noServer() { Both.knock = { null } } // the real one would try the ports of this machine
+    @org.junit.After fun reset() { Both.knock = { null }; org.robolectric.util.ReflectionHelpers.setStaticField(android.os.Build.VERSION::class.java, "SDK_INT", 35); sp.edit().putInt("port", 0).commit(); Both.off(); done() }
+
+    /** Everything asked of the feature so far is over, whatever it waited for: its thread is one, and the clock runs. */
+    private fun done() { var over = false; Both.check { _, _ -> over = true }; until(60) { org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(100)); shadowOf(android.os.Looper.getMainLooper()).idle(); over } }
+
+    private fun looked(why: String = "watch", byHand: Boolean = false) { Both.kick(why, byHand); done() }
+
+    /** Android 17 on a Wi-Fi it does not know: the switch stays on, there is no server, and only a yes brings one. */
+    @Test fun aSwitchThatStaysOnWithoutAServerIsNotAYes() {
+        shadowOf(c as Application).grantPermissions(android.Manifest.permission.WRITE_SECURE_SETTINGS)
+        joinWifi(); put("adb_wifi_enabled", "0")
+        sp.edit().putBoolean("on", true).putBoolean("paired", true).putBoolean("granted", true).commit()
+        looked(byHand = true); assertFalse("up to Android 16 a switch that stays on is a yes", Both.facts().askedHere)
+        org.robolectric.util.ReflectionHelpers.setStaticField(android.os.Build.VERSION::class.java, "SDK_INT", 37)
+        looked(byHand = true)
+        assertTrue(Both.facts().askedHere); assertEquals("0", get("adb_wifi_enabled"))
+        put("adb_wifi_enabled", "1"); assertTrue(Both.facts().askedHere) // nor when it is the person who switches it on
+        put("adb_wifi_enabled", "0")
+
+        // the proof of «permitir siempre», with the process running
+        sp.edit().putString("token", token).putInt("port", process {}).commit()
+        var on = 0 // how many times it was switched on, as Android sees it
+        var was = false
+        var allows: (Int) -> Boolean = { true }
+        Both.knock = { val now = get("adb_wifi_enabled") == "1"; if (now && !was) on++; was = now; if (now && allows(on)) java.net.Socket() else null }
+        allows = { it == 1 }; looked(byHand = true)
+        assertEquals(2, on); assertTrue("allowed once is not always", Both.facts().askedHere); assertEquals("0", get("adb_wifi_enabled"))
+        on = 0; allows = { true }; looked(byHand = true)
+        assertEquals(2, on); assertFalse(Both.facts().askedHere); assertEquals("0", get("adb_wifi_enabled"))
+    }
+
+    /** There the yes that comes late starts the server and leaves the switch off: the app finds it, uses it and closes it. */
+    @Test fun aLateYesWithoutTheSwitchIsFound() {
+        shadowOf(c as Application).grantPermissions(android.Manifest.permission.WRITE_SECURE_SETTINGS)
+        org.robolectric.util.ReflectionHelpers.setStaticField(android.os.Build.VERSION::class.java, "SDK_INT", 37)
+        joinWifi(); put("adb_wifi_enabled", "0")
+        sp.edit().putBoolean("on", true).putBoolean("paired", true).putBoolean("granted", true).commit()
+        looked(byHand = true); looked()
+        assertTrue(Both.facts().askedHere)
+        var switched = false
+        Both.knock = { if (get("adb_wifi_enabled") == "1") switched = true; java.net.Socket() }; looked()
+        assertTrue(switched); assertEquals("0", get("adb_wifi_enabled")); assertFalse(Both.facts().askedHere) // it was tried, and switched off after
+    }
+
+    private fun told() = shadowOf(c.getSystemService(NotificationManager::class.java)).allNotifications.filter { it.extras.getString("android.title") == c.getString(R.string.issue_side) }
+    private fun later(ms: Long) { org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(ms)); done() }
+    @Suppress("UNCHECKED_CAST") private val service get() = GrabadorService::class.java.getDeclaredField("connected\$delegate").apply { isAccessible = true }.get(null) as androidx.compose.runtime.MutableState<Boolean>
+    private fun connected(v: Boolean) { service.value = v }
+
+    /** The phone restarted away from home: said on the screen at once and in one notification after two minutes; both go when it is back, and the next loss has its own. */
+    @Test fun aRestartAwayFromHomeIsToldOnceUntilItIsBack() {
+        shadowOf(c as Application).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        connected(true); leaveWifi()
+        val closed = ServerSocket(0).use { it.localPort }
+        sp.edit().putBoolean("on", true).putBoolean("paired", true).putBoolean("granted", true).putString("token", token).putInt("port", process {}).commit()
+        Settings.Global.putInt(c.contentResolver, Settings.Global.BOOT_COUNT, 1)
+        looked(); assertEquals(BothState.Ready, bothState(Both.facts())); assertNull(oneSide(Both.facts()))
+
+        sp.edit().putInt("port", closed).commit(); Settings.Global.putInt(c.contentResolver, Settings.Global.BOOT_COUNT, 2)
+        looked("service")
+        assertEquals(Issue.SideWifi, oneSide(Both.facts())); assertEquals(0, told().size) // it may be coming back
+        later(60_000); assertEquals(0, told().size)
+        val audio = c.getSystemService(android.media.AudioManager::class.java)
+        audio.mode = android.media.AudioManager.MODE_IN_CALL; later(70_000); looked(); assertEquals("in a call", 0, told().size)
+        audio.mode = android.media.AudioManager.MODE_NORMAL; looked(); assertEquals(1, told().size)
+        assertEquals(c.getString(R.string.side_wifi), told().single().extras.getString("android.text"))
+        assertEquals(MainActivity::class.java.name, shadowOf(told().single().contentIntent).savedIntent.component!!.className)
+        c.getSystemService(NotificationManager::class.java).cancelAll() // swiped away
+        repeat(5) { later(900_000); looked() }; assertEquals("told again", 0, told().size)
+
+        Settings.Global.putInt(c.contentResolver, Settings.Global.BOOT_COUNT, 3); looked(); assertEquals("another restart", 1, told().size)
+        sp.edit().putInt("port", process {}).commit(); looked("wifi") // back
+        assertNull(oneSide(Both.facts())); assertEquals(0, told().size)
+        sp.edit().putInt("port", closed).commit(); looked(); later(121_000); assertEquals("lost without a restart", 1, told().size)
+        Both.off(); assertEquals(0, told().size)
+    }
+
+    /** At home it is back before the two minutes are over; and who never had it, or has no call recorded at all, is told nothing. */
+    @Test fun nothingIsToldAtHomeNorToWhoNeverHadIt() {
+        shadowOf(c as Application).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        connected(true); leaveWifi()
+        val closed = ServerSocket(0).use { it.localPort }
+        sp.edit().putBoolean("on", true).putBoolean("paired", true).putBoolean("granted", true).putString("token", token).putInt("port", closed).commit()
+        looked(); later(200_000); looked(); assertNull(oneSide(Both.facts())); assertEquals("never worked here", 0, told().size)
+        sp.edit().putInt("port", process {}).commit(); looked()
+        sp.edit().putInt("port", closed).commit(); looked("service"); assertNotNull(oneSide(Both.facts()))
+        later(90_000); sp.edit().putInt("port", process {}).commit(); looked("wifi"); later(60_000); looked(); assertEquals("a restart at home", 0, told().size)
+        connected(false); sp.edit().putInt("port", closed).commit(); looked(); later(200_000); looked(); assertEquals("no call is recorded: another notice", 0, told().size)
     }
 
     @Test fun aPhoneThatStaysSilentIsNotAskedAgainUntilSomeoneChecks() {

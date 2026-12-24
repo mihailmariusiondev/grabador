@@ -185,19 +185,19 @@ object Repair {
     private fun others(c: Context) = Settings.Secure.getString(c.contentResolver, LIST).orEmpty().split(':').filter { it.isNotEmpty() && !it.startsWith("${c.packageName}/") }
 }
 
-/** The single alert besides the recording notification. */
+/** The alerts besides the recording notification: calls are not recorded, or ([Both]) only with the microphone. */
 object Alert {
     private const val CHANNEL = "alert"
     const val ID = 2
 
-    fun post(c: Context): Boolean {
+    fun post(c: Context, id: Int = ID, title: Int = R.string.alert_title, body: Int = R.string.alert_body, opens: Intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)): Boolean {
         // POST_NOTIFICATIONS exists from API 33: on Android 12 (minSdk is 31) the check always says denied and the alert would never come
         if (android.os.Build.VERSION.SDK_INT >= 33 && c.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return false
         val nm = c.getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(CHANNEL, c.getString(R.string.alert_channel), NotificationManager.IMPORTANCE_DEFAULT))
-        val open = PendingIntent.getActivity(c, 1, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE)
-        nm.notify(ID, Notification.Builder(c, CHANNEL).setSmallIcon(R.drawable.ic_rec)
-            .setContentTitle(c.getString(R.string.alert_title)).setContentText(c.getString(R.string.alert_body))
+        val open = PendingIntent.getActivity(c, 1, opens, PendingIntent.FLAG_IMMUTABLE)
+        nm.notify(id, Notification.Builder(c, CHANNEL).setSmallIcon(R.drawable.ic_rec)
+            .setContentTitle(c.getString(title)).setContentText(c.getString(body))
             .setContentIntent(open).setAutoCancel(true).build())
         return true
     }

@@ -229,18 +229,30 @@ fun Perms.missing() = Perm.entries.filter { !has(it) }
 fun firstRun(p: Perms, known: Boolean, recordings: () -> Boolean) = !known && !p.accessibility && !p.mic && !p.phone && !p.callLog && !p.storage && !recordings()
 
 /** The one thing that needs the person, most urgent first; each one has a button that opens exactly what fixes it. What only takes time (no network, a busy service, an upload that failed) is none. */
-enum class Issue { Calls, LowSpace, NoKeys, KeyRefused, Password, ServerSilent, Languages }
+enum class Issue { Calls, LowSpace, SideWifi, SideStart, SideStep, NoKeys, KeyRefused, Password, ServerSilent, Languages }
 
-/** null = the app says nothing. [keys] the phone holds; [refused]: a text stopped because none of them works. */
-fun issue(fix: Fix?, keys: Int, s: Server, lowSpace: Boolean, languagesChosen: Boolean = true, refused: Boolean = false): Issue? = when {
+/** null = the app says nothing. [keys] the phone holds; [refused]: a text stopped because none of them works; [side]: [oneSide]. */
+fun issue(fix: Fix?, keys: Int, s: Server, lowSpace: Boolean, languagesChosen: Boolean = true, refused: Boolean = false, side: Issue? = null): Issue? = when {
     fix != null -> Issue.Calls
     lowSpace -> Issue.LowSpace
+    side != null -> side // before the texts and the copies: those can still be made later, the other voice cannot
     keys == 0 -> Issue.NoKeys
     refused -> Issue.KeyRefused
     s.kind == ServerKind.Token -> Issue.Password
     s.kind == ServerKind.Stale && s.silent -> Issue.ServerSilent // a day without an answer: it is off, or its address changed
     !languagesChosen -> Issue.Languages // last: it only improves the text, and it goes away for good once answered
     else -> null
+}
+
+/**
+ * «Grabar los dos lados» worked on this phone and its process is gone (a restart ends it), by what brings it back: a Wi-Fi where wireless debugging is allowed, starting it now, or a step of its setup.
+ * null = nothing to say: it runs, is about to, was never set up, or this phone does not give the sound of its calls.
+ */
+fun oneSide(f: BothFacts): Issue? = when {
+    !f.on || !f.lost || f.alive || f.starting || f.resting || f.deaf -> null
+    !f.wifi || f.askedHere -> Issue.SideWifi
+    f.paired && (f.granted || f.wireless) -> Issue.SideStart
+    else -> Issue.SideStep
 }
 
 /** What a server check found. */

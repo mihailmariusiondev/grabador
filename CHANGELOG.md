@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.0.1
+
+- **A warning when calls are being recorded with your voice only.** With **Grabar los dos lados** on, a restart of the phone away from a Wi-Fi where wireless debugging is allowed leaves calls with the microphone alone, and nothing said so. Now the title of the main screen does, with the button that helps: the Wi-Fi settings, starting it now, or the step that is missing. One notification says it too if it is not back in two minutes, never during a call, and it goes away by itself.
+- **Android 17**: wireless debugging may stay switched on where the Wi-Fi is not allowed, with nothing behind the switch. The app now believes only a server that answers, so it no longer takes such a Wi-Fi for one that is always allowed.
+
 ## 2.0.0
 
 - **New screens.** A list where every row is the same, one bar at the bottom for recording and playing, and settings on one screen with the technical part under **Avanzado**. Nothing on the screen moves, opens or closes by itself; Back always does one visible step; every list keeps its place.

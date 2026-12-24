@@ -1,5 +1,7 @@
 package app.grabador
 
+import app.grabador.ui.Issue
+import app.grabador.ui.oneSide
 import java.io.DataInputStream
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -285,6 +287,16 @@ class BothSidesTest {
         a.failed("home"); t += 3_600_000; assertFalse(go()); assertTrue(a.here("home"))
         a.failed("work"); assertFalse(a.here("work")); a.clear(); assertTrue(go())
         a.failed("home", sure = true); assertTrue(a.here("home")) // with the person there it was asked for 25 s
+    }
+
+    /** Only for a phone where it worked and is really gone, and each time with what brings it back. */
+    @Test fun callsWithOneSideAreSaidOnlyWhereTheyHadBoth() {
+        val gone = BothFacts(on = true, paired = true, granted = true, lost = true, wifi = false)
+        assertEquals(Issue.SideWifi, oneSide(gone)); assertEquals(Issue.SideWifi, oneSide(gone.copy(wifi = true, askedHere = true))) // away from home, also on a Wi-Fi that is not allowed
+        val home = gone.copy(wifi = true)
+        assertEquals(Issue.SideStart, oneSide(home)); assertEquals(Issue.SideStep, oneSide(home.copy(paired = false))) // the phone forgot the pairing
+        assertNull(oneSide(home.copy(lost = false))) // never set up, or not looked at yet
+        for (f in listOf(home, gone)) for (quiet in listOf(f.copy(on = false), f.copy(alive = true), f.copy(starting = true), f.copy(resting = true), f.copy(deaf = true))) assertNull("$quiet", oneSide(quiet))
     }
 
     @Test fun whatStaysOnIsNamed() {

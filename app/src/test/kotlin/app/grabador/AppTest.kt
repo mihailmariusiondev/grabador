@@ -127,7 +127,26 @@ class AppTest {
         assertTrue(seen("Avanzado")); assertEquals(0, count("4 de 4")) // still where the person was
         back(); back()
         settle { seen("Falta la clave para tener el texto") }
-        assertEquals(listOf(null, null, Panel.Key, Panel.Key, Panel.Server, Panel.Server, Panel.Languages), Issue.entries.map(::panelOf)) // each button opens the field itself, not the top of the settings (a field on screen never lets a test get idle: see Shots)
+        assertEquals(listOf(null, null, null, null, null, Panel.Key, Panel.Key, Panel.Server, Panel.Server, Panel.Languages), Issue.entries.map(::panelOf)) // each button opens the field itself, not the top of the settings (a field on screen never lets a test get idle: see Shots)
+    }
+
+    /** The other side's process is gone after a restart: a notice whose button leads to what brings it back; not over a call, and not once it answers again. */
+    @Test fun callsWithOneSideAreANoticeUntilTheProcessIsBack() {
+        val text = app.getString(R.string.issue_side); val token = "ab12cd34".repeat(8)
+        val sp = app.getSharedPreferences("both", 0).apply { edit().putBoolean("on", true).putBoolean("ran", true).putString("token", token).putInt("port", java.net.ServerSocket(0).use { it.localPort }).commit() }
+        @Suppress("UNCHECKED_CAST") val live = GrabadorService::class.java.getDeclaredField("live\$delegate").apply { isAccessible = true }.get(null) as androidx.compose.runtime.MutableState<Live?>
+        try {
+            give(); Prefs(app).geminiKeys = listOf("AIza" + "a".repeat(35))
+            open(); assertEquals(0, count(text)) // nobody has looked yet
+            Both.kick("watch"); settle { seen(text) }
+            live.value = Live("a1b2c3d4e5f6", "entrante", android.os.SystemClock.elapsedRealtime(), null); settle { !seen(text) }
+            live.value = null; settle { seen(text) }
+            press("Revisar"); assertTrue(seen("Avanzado")); back(); assertTrue(atHome())
+            java.net.ServerSocket(0, 8, java.net.InetAddress.getByName(LOOPBACK)).use { s ->
+                Thread { runCatching { CallServer(token, { error("no") }, { false }, {}).serve(s) } }.apply { isDaemon = true; start() }
+                sp.edit().putInt("port", s.localPort).commit(); Both.kick("wifi"); settle { !seen(text) }
+            }
+        } finally { live.value = null; Both.off() }
     }
 
     @Test fun theGuideOpenedFromAdvancedGoesBackThere() {
@@ -261,8 +280,8 @@ class AppTest {
         settle { seen("Sin guardar todavía, se reintenta") }
         rule.onNodeWithText("Sin guardar todavía, se reintenta").assert(hasClickAction().not()) // nothing to play, open or delete
         rule.onNode(hasSetTextAction()).performTextInput("pedido"); settle { seen("30 resultados") }; back()
-        settle { rule.onAllNodesWithTag("row").fetchSemanticsNodes().size > 2 }
-        rule.onAllNodesWithTag("row")[2].performClick(); settle { seen("Hola, dígame.") }
+        settle { seen("+34 915 000 001") }
+        press("+34 915 000 001"); settle { seen("Hola, dígame.") } // by its name: where it is depends on the hour
         tap("Más opciones"); press("Todas las llamadas con +34 915 000 001"); assertTrue(seen("1 llamada")); back(); back()
         Library.recoverOrphans(app); assertEquals(false, raw.exists()) // the retry of every 15 minutes: here it finds that there is no sound
         settle { seen("No se grabó nada") && !seen("Sin guardar todavía, se reintenta") } // by itself, with the app open

@@ -132,7 +132,7 @@ class HomeTest {
     @Test fun everyNoticeIsOneSentenceWithTheOneButtonThatFixesIt() {
         var issue by mutableStateOf(Issue.Calls); val fixed = mutableListOf<Issue>()
         rule.setContent { AppTheme(false) { HomeScreen(Sample.items, "", null, issue, Sample.today, "", {}, {}, {}, { fixed += it }, {}, { _, _ -> }) } }
-        for ((i, button) in listOf(Issue.Calls to "Activar", Issue.LowSpace to "Liberar", Issue.NoKeys to "Añadir", Issue.KeyRefused to "Cambiar", Issue.Password to "Corregir", Issue.ServerSilent to "Revisar", Issue.Languages to "Elegir")) {
+        for ((i, button) in listOf(Issue.Calls to "Activar", Issue.LowSpace to "Liberar", Issue.SideWifi to "Ir a wifi", Issue.SideStart to "Activar", Issue.SideStep to "Revisar", Issue.NoKeys to "Añadir", Issue.KeyRefused to "Cambiar", Issue.Password to "Corregir", Issue.ServerSilent to "Revisar", Issue.Languages to "Elegir")) {
             issue = i; rule.waitForIdle()
             rule.onNode(hasText(button) and hasClickAction()).performClick()
         }
