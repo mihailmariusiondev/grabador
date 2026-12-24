@@ -62,9 +62,10 @@ class BothSwitchTest {
 
     /** Android as it is on a Wi-Fi it does not know: it puts the switch back to 0 and asks; the answer, whenever it comes, turns it on. */
     private fun asks(): Thread = Thread { try { while (true) { if (get("adb_wifi_enabled") == "1" && !answered) put("adb_wifi_enabled", "0"); Thread.sleep(20) } } catch (_: InterruptedException) {} }.apply { isDaemon = true; start() }
-    private fun joinWifi() {
+    private fun joinWifi(id: Int = 7) {
         val cm = c.getSystemService(android.net.ConnectivityManager::class.java)
-        val net = org.robolectric.shadows.ShadowNetwork.newInstance(7)
+        shadowOf(cm).clearAllNetworks() // it begins with one of its own
+        val net = org.robolectric.shadows.ShadowNetwork.newInstance(id)
         shadowOf(cm).addNetwork(net, org.robolectric.shadows.ShadowNetworkInfo.newInstance(android.net.NetworkInfo.DetailedState.CONNECTED, android.net.ConnectivityManager.TYPE_WIFI, 0, true, true))
         shadowOf(cm).setNetworkCapabilities(net, org.robolectric.shadows.ShadowNetworkCapabilities.newInstance().also { shadowOf(it).addTransportType(android.net.NetworkCapabilities.TRANSPORT_WIFI) })
     }
@@ -119,7 +120,7 @@ class BothSwitchTest {
         var on = 0 // how many times it was switched on, as Android sees it
         var was = false
         var allows: (Int) -> Boolean = { true }
-        Both.knock = { val now = get("adb_wifi_enabled") == "1"; if (now && !was) on++; was = now; if (now && allows(on)) java.net.Socket() else null }
+        Both.knock = { _ -> val now = get("adb_wifi_enabled") == "1"; if (now && !was) on++; was = now; if (now && allows(on)) java.net.Socket() else null }
         allows = { it == 1 }; looked(byHand = true)
         assertEquals(2, on); assertTrue("allowed once is not always", Both.facts().askedHere); assertEquals("0", get("adb_wifi_enabled"))
         on = 0; allows = { true }; looked(byHand = true)
@@ -135,8 +136,51 @@ class BothSwitchTest {
         looked(byHand = true); looked()
         assertTrue(Both.facts().askedHere)
         var switched = false
-        Both.knock = { if (get("adb_wifi_enabled") == "1") switched = true; java.net.Socket() }; looked()
+        Both.knock = { _ -> if (get("adb_wifi_enabled") == "1") switched = true; java.net.Socket() }; looked()
         assertTrue(switched); assertEquals("0", get("adb_wifi_enabled")); assertFalse(Both.facts().askedHere) // it was tried, and switched off after
+    }
+
+    /** The same yes with the process running: nothing needs that server, and Android stops it only when the switch goes on and off. */
+    @Test fun aLateYesThatNobodyNeedsIsClosed() {
+        shadowOf(c as Application).grantPermissions(android.Manifest.permission.WRITE_SECURE_SETTINGS)
+        org.robolectric.util.ReflectionHelpers.setStaticField(android.os.Build.VERSION::class.java, "SDK_INT", 37)
+        joinWifi(8); put("adb_wifi_enabled", "0")
+        sp.edit().putBoolean("on", true).putBoolean("paired", true).putBoolean("granted", true).commit()
+        looked(byHand = true); assertTrue(Both.facts().askedHere)
+        sp.edit().putString("token", token).putInt("port", process {}).commit()
+        val sweeps = mutableListOf<Boolean>()
+        Both.knock = { sweep -> sweeps += sweep; null }
+        repeat(3) { looked() }; assertEquals("the ports are gone through once for a Wi-Fi", listOf(true, false, false), sweeps)
+        val live = GrabadorService::class.java.getDeclaredField("live\$delegate").apply { isAccessible = true }.get(null)
+        @Suppress("UNCHECKED_CAST") (live as androidx.compose.runtime.MutableState<Live?>).run { value = Live("a1b2c3d4e5f6", "entrante", 0, null); Both.kick("watch", byHand = false); Thread.sleep(300); value = null }
+        done(); assertEquals("not during a recording", 3, sweeps.size)
+
+        val open = java.util.concurrent.atomic.AtomicBoolean(true) // the server, as Android runs it
+        val android = Thread { try { var was = false; while (true) { val now = get("adb_wifi_enabled") == "1"; if (was && !now) open.set(false); was = now; Thread.sleep(5) } } catch (_: InterruptedException) {} }.apply { isDaemon = true; start() }
+        Both.knock = { if (open.get()) java.net.Socket() else null }
+        looked(); until { !open.get() }; android.interrupt()
+        assertEquals("0", get("adb_wifi_enabled")); assertFalse(Both.facts().askedHere); assertFalse(sp.contains("late"))
+    }
+
+    /** Up to Android 16 the switch comes on with the yes: one at the end of the 25 s still has the seconds its server needs. */
+    @Test fun aYesAtTheLastMomentWaitsForItsServer() {
+        shadowOf(c as Application).grantPermissions(android.Manifest.permission.WRITE_SECURE_SETTINGS)
+        joinWifi(); answered = false; put("adb_wifi_enabled", "0")
+        sp.edit().putBoolean("on", true).putBoolean("paired", true).putBoolean("granted", true).commit()
+        fun now() = android.os.SystemClock.elapsedRealtime()
+        val question = asks()
+        var yes = 0L; var used = false
+        Both.knock = { if (yes > 0 && now() - yes > 5_000) { used = true; java.net.Socket() } else null }
+        Both.kick("button", byHand = true); until { sp.contains("late") }
+        val began = now(); var over = false
+        Both.check { _, _ -> over = true }
+        until(60) {
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(if (now() - began < 18_000) 100 else 20)) // slow at the end: the app looks every 1.5 s of the real clock
+            if (yes == 0L && now() - began >= 23_500) { yes = now(); answered = true; put("adb_wifi_enabled", "1") }
+            shadowOf(android.os.Looper.getMainLooper()).idle(); over
+        }
+        question.interrupt()
+        assertTrue(used); assertFalse(Both.facts().askedHere)
     }
 
     private fun told() = shadowOf(c.getSystemService(NotificationManager::class.java)).allNotifications.filter { it.extras.getString("android.title") == c.getString(R.string.issue_side) }
@@ -172,8 +216,28 @@ class BothSwitchTest {
         Both.off(); assertEquals(0, told().size)
     }
 
-    /** At home it is back before the two minutes are over; and who never had it, or has no call recorded at all, is told nothing. */
-    @Test fun nothingIsToldAtHomeNorToWhoNeverHadIt() {
+    /** At home, on the allowed Wi-Fi, the first starts after a restart may fail: nothing is told while one more is to come, and it is once none is. */
+    @Test fun aRestartAtHomeTellsNothingWhileItIsBeingTried() {
+        shadowOf(c as Application).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS, android.Manifest.permission.WRITE_SECURE_SETTINGS)
+        connected(true); joinWifi()
+        val closed = ServerSocket(0).use { it.localPort }
+        for (bad in listOf(1, 2, 9)) {
+            put("adb_wifi_enabled", "0")
+            sp.edit().putBoolean("on", true).putBoolean("ran", true).putBoolean("paired", true).putBoolean("granted", true).putString("token", token).putInt("port", closed).commit()
+            var tries = 0; var was = false; var most = 0
+            Both.knock = { val on = get("adb_wifi_enabled") == "1"; if (on && !was) tries++; was = on; if (tries > bad) sp.edit().putInt("port", process {}).commit(); if (tries > bad) java.net.Socket() else null } // the start that works leaves a process there
+            val switches = Thread { try { while (true) { if (get("adb_wifi_enabled") == "0") was = false; Thread.sleep(5) } } catch (_: InterruptedException) {} }.apply { isDaemon = true; start() }
+            looked("service") // the only push: the rest are its own retries
+            for (i in 1..130) { later(5_000); if (bad < 9) most = maxOf(most, told().size); if (Both.facts().alive) break }
+            switches.interrupt()
+            if (bad < 9) { assertTrue("back after $bad", Both.facts().alive); assertEquals(bad + 1, tries); assertEquals("told after $bad", 0, most) }
+            else { assertEquals(4, tries); assertEquals(1, told().size); assertEquals(c.getString(R.string.side_fix), told().single().extras.getString("android.text")) }
+            Both.off(); done()
+        }
+    }
+
+    /** It is back before the two minutes are over; and who never had it, or has no call recorded at all, is told nothing. */
+    @Test fun nothingIsToldIfItIsBackInTimeNorToWhoNeverHadIt() {
         shadowOf(c as Application).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
         connected(true); leaveWifi()
         val closed = ServerSocket(0).use { it.localPort }

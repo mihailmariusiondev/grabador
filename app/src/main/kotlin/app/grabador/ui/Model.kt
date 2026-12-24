@@ -250,7 +250,8 @@ fun issue(fix: Fix?, keys: Int, s: Server, lowSpace: Boolean, languagesChosen: B
  */
 fun oneSide(f: BothFacts): Issue? = when {
     !f.on || !f.lost || f.alive || f.starting || f.resting || f.deaf -> null
-    !f.wifi || f.askedHere -> Issue.SideWifi
+    !f.wifi -> Issue.SideWifi
+    f.askedHere -> Issue.SideStep // on a Wi-Fi, but not allowed there: at home the step is «permitir siempre»
     f.paired && (f.granted || f.wireless) -> Issue.SideStart
     else -> Issue.SideStep
 }

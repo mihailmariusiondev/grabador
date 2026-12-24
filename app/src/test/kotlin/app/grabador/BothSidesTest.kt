@@ -292,7 +292,7 @@ class BothSidesTest {
     /** Only for a phone where it worked and is really gone, and each time with what brings it back. */
     @Test fun callsWithOneSideAreSaidOnlyWhereTheyHadBoth() {
         val gone = BothFacts(on = true, paired = true, granted = true, lost = true, wifi = false)
-        assertEquals(Issue.SideWifi, oneSide(gone)); assertEquals(Issue.SideWifi, oneSide(gone.copy(wifi = true, askedHere = true))) // away from home, also on a Wi-Fi that is not allowed
+        assertEquals(Issue.SideWifi, oneSide(gone)); assertEquals(Issue.SideStep, oneSide(gone.copy(wifi = true, askedHere = true))) // on a Wi-Fi that is not allowed it is not another Wi-Fi that is missing
         val home = gone.copy(wifi = true)
         assertEquals(Issue.SideStart, oneSide(home)); assertEquals(Issue.SideStep, oneSide(home.copy(paired = false))) // the phone forgot the pairing
         assertNull(oneSide(home.copy(lost = false))) // never set up, or not looked at yet

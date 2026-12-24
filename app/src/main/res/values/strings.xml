@@ -43,7 +43,7 @@
     <string name="activate">Activar</string>
     <string name="issue_space">Queda poco espacio</string>
     <string name="issue_space_btn">Liberar</string>
-    <string name="issue_side">Usa el altavoz: solo&#160;se te oirá a ti</string> <!-- one line for each half -->
+    <string name="issue_side">Sin altavoz, solo&#160;se te oirá a ti</string> <!-- one line for each half -->
     <string name="issue_side_btn">Ir a wifi</string>
     <string name="issue_no_keys">Falta la clave para tener el texto</string>
     <string name="issue_no_keys_btn">Añadir</string>
