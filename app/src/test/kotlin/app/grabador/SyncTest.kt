@@ -35,7 +35,11 @@ class SyncTest {
         Prefs(c).configureBackup(backupConfig("https://receiver.example.invalid", "ab12cd34".repeat(4)))
         val wm = WorkManager.getInstance(c)
         fun passes() = wm.getWorkInfosForUniqueWork("sync").get().filter { !it.state.isFinished }
-        repeat(8) { Sync.kick(c); Thread.sleep(150) } // each waits for the answer of the one before: the real kicks come minutes apart
+        repeat(8) { // each waits until the pass of the one before is saved: the real kicks come minutes apart
+            Sync.kick(c)
+            val end = System.nanoTime() + 10_000_000_000
+            while (Sync.needsPass(passes().map { it.state }) && System.nanoTime() < end) Thread.sleep(10)
+        }
         assertTrue("passes: ${passes().map { it.state }}", passes().size in 1..2)
     }
 

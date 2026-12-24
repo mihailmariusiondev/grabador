@@ -110,6 +110,7 @@ internal object Both : CallAudio {
     private const val WIRELESS = "adb_wifi_enabled" // Settings.Global.ADB_WIFI_ENABLED, hidden: the switch «Depuración inalámbrica»
     private const val PAIRING_TIME = "adb_allowed_connection_time" // hidden too: ms a pairing lasts, 7 days when unset, 0 = no end (AdbDebuggingManager.getAllowedConnectionTime)
     private const val LATE = "late" // the app asked for wireless debugging and has not turned it off yet: it is on, or Android has the question on the screen
+    private const val PENDING = "pending" // the start of the phone (BOOT_COUNT) in which Android's question was left without an answer: it may still get one, where the switch would not show it ([held])
     private const val PAIRING = "_adb-tls-pairing._tcp"
     private const val LOG = "/data/local/tmp/grabador_call.log"
 
@@ -125,7 +126,6 @@ internal object Both : CallAudio {
     @Volatile private var starting = false
     private val asked = Asked<Network>(SystemClock::elapsedRealtime)
     @Volatile private var fails = 0
-    private var swept: Network? = null // the Wi-Fi where the ports were already gone through for a late yes
     @Volatile private var gone = 0L // since when the process is known not to be there (elapsedRealtime), 0 = it is, or nobody has looked yet
     private var search: NsdManager.DiscoveryListener? = null
     @Volatile private var asking = false // the notification with the code field is out
@@ -134,13 +134,14 @@ internal object Both : CallAudio {
         app = c.applicationContext
         val late = object : ContentObserver(main) { override fun onChange(self: Boolean) = lateYes() }
         runCatching { app.contentResolver.registerContentObserver(Settings.Global.getUriFor(WIRELESS), false, late) }.onFailure { diag("both: no watch on wireless debugging", it) }
+        if (pending) kick("app start")
         lateYes() // answered while the app was not running, or the app ended in the middle of a start
     }
 
     /**
      * Android's question about the Wi-Fi can be answered long after the app stopped waiting, and the answer turns wireless debugging on. It was the app that caused it ([LATE]), so the app
      * uses it when it still needs it and turns it off again, also when the feature was switched off meanwhile. A question left unanswered
-     * can cost the person one switch-on of their own: rather that than debugging left open. Where the switch does not move ([held]) [start] looks for the answer instead.
+     * can cost the person one switch-on of their own: rather that than debugging left open. Where the switch does not move ([held]) every look tries the server instead ([lateServer]).
      */
     private fun lateYes() {
         if (!flag(LATE) || !setting(WIRELESS)) return
@@ -226,7 +227,7 @@ internal object Both : CallAudio {
         if (SystemClock.elapsedRealtime() - gone < GRACE_MS || main.hasCallbacks(again) || sp.getInt("told", -1) == boots()) return // or about to be tried once more
         if (!GrabadorService.connected || !Prefs(app).auto) return // no call is recorded at all: that has its own notice
         if (GrabadorService.live != null || app.getSystemService(AudioManager::class.java).mode != AudioManager.MODE_NORMAL) return // the next look says it
-        if (Alert.post(app, LOST, R.string.issue_side, if (what == Issue.SideWifi) R.string.side_wifi else R.string.side_fix, Intent(app, MainActivity::class.java))) { sp.edit().putInt("told", boots()).apply(); diag("both: told that calls have one side") }
+        if (Alert.post(app, LOST, R.string.issue_side, when (what) { Issue.SideWifi -> R.string.side_wifi; Issue.SideStep -> R.string.side_step; else -> R.string.side_fix }, Intent(app, MainActivity::class.java))) { sp.edit().putInt("told", boots()).apply(); diag("both: told that calls have one side") }
     }
 
     override fun far(): CallLink? {
@@ -289,8 +290,7 @@ internal object Both : CallAudio {
 
     /** The app is on screen or a step was pressed: what changed meanwhile is read again and the next thing done. [byHand] also asks Android again about this Wi-Fi. */
     fun look(why: String, byHand: Boolean = false) {
-        if (!flag("on")) return
-        if (!flag("paired")) listen() else kick(why, byHand)
+        if (flag("on") && !flag("paired")) listen() else kick(why, byHand)
         changed()
     }
 
@@ -369,20 +369,20 @@ internal object Both : CallAudio {
 
     private val again = Runnable { kick("retry") }
 
-    /** Starts the process when it is not there and it can be. Called whenever that may have changed: the service connects (a boot), a Wi-Fi appears, the 15-minute check, the app opens. */
-    fun kick(why: String, byHand: Boolean = false) { if (flag("on")) io.execute { start(why, byHand); tell() } }
+    /** Starts the process when it is not there and it can be. Called whenever that may have changed: the service connects (a boot), a Wi-Fi appears, the 15-minute check, the app opens. Switched off, it only closes what a late yes opened. */
+    fun kick(why: String, byHand: Boolean = false) { if (flag("on")) io.execute { start(why, byHand); tell() } else if (pending) io.execute { if (lateServer()) shut() } }
 
     private fun start(why: String, byHand: Boolean) {
         // one unanswered ping is no proof of death on a busy phone, and what follows ends whatever still runs
         for (i in 1..3) if (refresh() || i == 3 || sp.getInt("port", 0) == 0) break else Thread.sleep(600)
-        val late = held && GrabadorService.live == null && lateServer(byHand)
+        val late = lateServer()
         if (late) asked.clear()
         val f = facts()
         if (f.alive) settle() else if (f.on && gone == 0L) { gone = SystemClock.elapsedRealtime(); changed(); main.postDelayed(tellLater, GRACE_MS) }
         if (!startNow(f, canWrite() || f.wireless, byHand)) {
             if (!f.alive) diag("both: not started ($why) state=${bothState(f)} step=${bothStep(f)}")
             else if (byHand && (f.askedHere || late)) { starting = true; changed(); prove(); starting = false; changed() }
-            else if (late && canWrite() && !setting(WIRELESS)) shut()
+            else if (late) shut()
             return
         }
         if (GrabadorService.live != null && (f.alive || GrabadorService.instance?.usesProcess == true)) return // never under a recording that uses it
@@ -401,20 +401,23 @@ internal object Both : CallAudio {
         changed()
     }
 
-    /** Whether a yes that came late started the server ([held]). Where the phone hides its port every one has to be tried: once for each Wi-Fi, or by hand. */
-    private fun lateServer(byHand: Boolean): Boolean {
-        val w = wifi()
-        if (!asked.here(w)) return false
-        val sweep = byHand || swept != w
-        if (sweep) swept = w
-        return knock(sweep)?.close() != null
-    }
+    /** On disk: the yes may come after the app was started again, on a new connection to the Wi-Fi or with the feature switched off. A restart of the phone ends the question. */
+    private val pending get() = held && sp.getInt(PENDING, -1) == boots()
+    private fun answered() = sp.edit().remove(PENDING).apply()
+    private fun unanswered(net: Network?, sure: Boolean) { asked.failed(net, sure); if (held && canWrite()) sp.edit().putInt(PENDING, boots()).apply() }
 
-    /** Ends a server that runs with its switch off: Android stops it only when the switch goes from on to off, and needs a moment to see each. */
+    /** Whether a yes that came late started the server. Not during a recording: it goes through all the ports. */
+    private fun lateServer() = pending && GrabadorService.live == null && knock()?.close() != null
+
+    /** Ends the server of a late yes. With its switch off Android stops it only when the switch goes from on to off, and needs a moment to see each; one switched on by the person stays. */
     private fun shut() {
-        sp.edit().putBoolean(LATE, true).commit() // the app may be killed in between
-        set(WIRELESS, 1); Thread.sleep(1_000); set(WIRELESS, 0)
-        diag("both: closed the server of a late yes")
+        if (!setting(WIRELESS)) {
+            sp.edit().putBoolean(LATE, true).commit() // the app may be killed in between
+            if (!set(WIRELESS, 1)) return
+            Thread.sleep(1_000); set(WIRELESS, 0)
+            diag("both: closed the server of a late yes")
+        }
+        answered()
     }
 
     /** Wireless debugging on, one shell session, the process, wireless debugging off. What it returns is only for the log. */
@@ -430,8 +433,9 @@ internal object Both : CallAudio {
             }
             if (door == null) {
                 if (setting(WIRELESS) && !held) return "no_port" // it is allowed here
-                asked.failed(net, sure = byHand); return "wireless_debugging_did_not_start switch=${setting(WIRELESS)}"
+                unanswered(net, sure = byHand); return "wireless_debugging_did_not_start switch=${setting(WIRELESS)}"
             }
+            answered()
             Adb.shell(door, key()).use { sh ->
                 if (!sh.proves(app.getExternalFilesDir(null))) return "not_the_shell"
                 prepare(sh)
@@ -462,18 +466,18 @@ internal object Both : CallAudio {
 
     /**
      * The switch-on a reboot will need, tried while someone is there to answer: allowed for this Wi-Fi, and then once more without a question («permitir siempre»).
-     * shortcut: where the switch does not say that Android asked ([held]) a server up within some 4 s counts as «without a question»; the log has the real times, change it if a phone is slower.
+     * shortcut: where the switch does not say that Android asked ([held]) a server found within 8 s counts as «without a question»: room for two sweeps of the ports, as one start took 4.7 s. A second yes given in that time counts too.
      */
     private fun prove(): Boolean {
         val net = wifi()
         val ok = wirelessOn(25_000)?.close() != null && run {
             set(WIRELESS, 0)
             val end = SystemClock.elapsedRealtime() + 10_000
-            do Thread.sleep(1_000) while (knock(true)?.close() != null && SystemClock.elapsedRealtime() < end) // the server of before is no answer
-            wirelessOn(4_000, if (held) 2_500 else SERVER_MS)?.close() != null
+            do Thread.sleep(1_000) while (knock()?.close() != null && SystemClock.elapsedRealtime() < end) // the server of before is no answer
+            wirelessOn(4_000, if (held) 6_500 else SERVER_MS)?.close() != null
         }
         set(WIRELESS, 0)
-        if (ok) asked.clear() else asked.failed(net, sure = true)
+        if (ok) { asked.clear(); answered() } else unanswered(net, sure = true)
         diag("both: this Wi-Fi is always allowed=$ok")
         return ok
     }
@@ -502,7 +506,7 @@ internal object Both : CallAudio {
             val now = setting(WIRELESS)
             if (now && !on) end = maxOf(end, SystemClock.elapsedRealtime() + serverMs)
             on = now
-            if (on) knock(true)?.let { diag("both: wireless debugging answers after ${SystemClock.elapsedRealtime() - began} ms"); return it }
+            if (on) knock()?.let { diag("both: wireless debugging answers after ${SystemClock.elapsedRealtime() - began} ms"); return it }
         } while (SystemClock.elapsedRealtime() < end)
         return null
     }
@@ -520,10 +524,10 @@ internal object Both : CallAudio {
         sp.edit().putBoolean("granted", granted).putBoolean("refused", !granted).putBoolean("usb_data", secure && usbData(said(s, "usb"))).apply()
     }
 
-    /** adbd's wireless port, if it answers now. Its number is in a system property (AdbDebuggingManager reads it there), which a phone may hide from apps: then it is looked for, if [sweep]. The tests put their own phone here. */
-    @Volatile internal var knock: (sweep: Boolean) -> java.net.Socket? = { sweep ->
+    /** adbd's wireless port, if it answers now. Its number is in a system property (AdbDebuggingManager reads it there), which a phone may hide from apps: then it is looked for. The tests put their own phone here. */
+    @Volatile internal var knock: () -> java.net.Socket? = {
         val known = getprop("service.adb.tls.port")?.toIntOrNull()?.takeIf { it in 1..65535 }
-        (known?.let { Adb.hello(it, 500, 1_000) } ?: if (sweep) Adb.find() else null)?.also { diag("both: adbd found property=${known != null}") }
+        (known?.let { Adb.hello(it, 500, 1_000) } ?: Adb.find())?.also { diag("both: adbd found property=${known != null}") }
     }
 
     private const val SERVER_MS = 15_000L // it answers a few seconds after the switch
@@ -531,7 +535,7 @@ internal object Both : CallAudio {
     private fun adbd(): java.net.Socket? {
         val end = SystemClock.elapsedRealtime() + SERVER_MS
         while (true) {
-            knock(true)?.let { return it }
+            knock()?.let { return it }
             if (SystemClock.elapsedRealtime() > end) return null
             Thread.sleep(500)
         }
