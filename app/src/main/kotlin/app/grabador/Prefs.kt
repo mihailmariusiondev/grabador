@@ -84,9 +84,9 @@ class Prefs(private val c: Context) {
     /** `X-Device` of every upload. */
     val device: String get() = deviceName(android.os.Build.MODEL, installId)
 
-    /** Every setting as it is, for the log: of the secrets only whether they are there, the keys masked. A new secret has to be taken out here. */
-    fun all(): Map<String, Any?> = sp.all - setOf("token", "mgemini", "url") + mapOf(
-        "auto" to auto, "bubble" to bubble, "languages" to languages, "languages_chosen" to languagesChosen, "own_name" to ownName.isNotEmpty(), "gemini_keys" to geminiKeys.map(::mask), "server" to backup?.url?.removePrefix("https://"), "device" to device,
+    /** Every setting as it is, for the log: of what is stored as text only what is named here, so a key an old version left behind never shows. */
+    fun all(): Map<String, Any?> = sp.all.filterValues { it is Boolean || it is Number } + mapOf(
+        "auto" to auto, "bubble" to bubble, "languages" to languages, "languages_chosen" to languagesChosen, "own_name" to ownName.isNotEmpty(), "gemini_keys" to geminiKeys.map(::mask), "server" to backup?.url?.removePrefix("https://"), "device" to device, "refused" to refused,
     )
 
     /** Permissions the person refused at their last answer: a second refusal of one of them is the one that opens the app's settings. */

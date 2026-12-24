@@ -324,6 +324,16 @@ class AppLogTest {
         assertTrue(sent(t0 + LOG_EVERY_MS + 60_000)) // the connection is back a minute later
     }
 
+    @Test fun aSecretAnOldVersionLeftInTheSettingsNeverReachesTheLog() {
+        val left = mapOf("mcf" to "0123456789abcdef0123456789abcdef " + "t".repeat(40), "groq" to "gsk_" + "g".repeat(40), "invented" to "plain-secret-value")
+        c.getSharedPreferences("grabador", Context.MODE_PRIVATE).edit().apply { left.forEach { (k, v) -> putString(k, v) } }.putBoolean("auto", false).commit()
+        diagState(c, "test", force = true)
+        AppLog.flush(60)
+        val line = all().lines().last { "state (test)" in it }
+        assertTrue("\"settings\"" in line && "\"auto\":false" in line) // the settings are there
+        left.forEach { (k, v) -> assertFalse(k, k in line); v.split(' ').forEach { assertFalse(k, it in all()) } }
+    }
+
     @Test fun aStoppedLogUploadIsNotCountedAsTried() {
         val up = MapStore()
         diag("one")

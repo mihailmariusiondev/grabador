@@ -197,9 +197,9 @@ internal object Both : CallAudio {
 
     val on get() = flag("on")
 
-    /** Everything known about it, for the log: [facts], what they lead to and what is on disk but the process's password and the pairing key. A new secret has to be taken out here. */
+    /** Everything known about it, for the log: [facts], what they lead to and what is on disk; of what is stored as text only what is named here. */
     fun all(): Map<String, Any?> = facts().let { f ->
-        mapOf("state" to bothState(f), "step" to bothStep(f), "facts" to f.all(), "saved" to sp.all - setOf("token", "key"), "boot" to boots(), "fails" to fails, "gone_since" to gone, "asking" to asking, "pending" to pending)
+        mapOf("state" to bothState(f), "step" to bothStep(f), "facts" to f.all(), "saved" to sp.all.filterValues { it is Boolean || it is Number }, "own" to sp.getStringSet("own", null), "boot" to boots(), "fails" to fails, "gone_since" to gone, "asking" to asking, "pending" to pending)
     }
 
     private fun note(msg: String) = diag("both: $msg") { all() }
