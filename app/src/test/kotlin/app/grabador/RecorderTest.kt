@@ -158,7 +158,7 @@ class RecorderTest {
         var opened = 0
         refuse { opened++; false }
         val p = Process(Int.MAX_VALUE, 10_000)
-        val (r, runs) = record(p, inCall = false, net = true) { it.twoSided && it.route.micMs > 3_000 }
+        val (r, runs) = record(p, inCall = false, net = true) { it.twoSided && it.peakMax == mixed && it.route.micMs > 3_000 } // mixed, not only heard: this microphone runs far faster than the copy, which first saves up its spare
         assertEquals('F'.code, p.last); assertEquals(1, opened)
         assertTrue(runs.toString(), runs.map { it.first }.toSet().all { it == 257 || it == mixed } && runs.any { it.first == mixed })
         assertEquals(SOURCE_NET, r.source); assertTrue(r.otherHeard); assertFalse(r.broken || r.cut)
