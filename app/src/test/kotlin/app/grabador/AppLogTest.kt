@@ -108,6 +108,43 @@ class AppLogTest {
         assertTrue(requests > first)
     }
 
+    @Test fun theBeatIsSetAtStartFiresWhileThePhoneSleepsAndSetsTheNextOne() {
+        val am = org.robolectric.Shadows.shadowOf(c.getSystemService(android.app.AlarmManager::class.java))
+        fun left() = am.scheduledAlarms.single().triggerAtMs - android.os.SystemClock.elapsedRealtime()
+        val a = am.scheduledAlarms.single() // set by the app's own start
+        assertTrue(a.isAllowWhileIdle); assertEquals(android.app.AlarmManager.ELAPSED_REALTIME_WAKEUP, a.type)
+        assertEquals(0L, a.windowLengthMs) // exact
+        assertEquals("app.grabador.BeatReceiver", c.packageManager.getReceiverInfo(android.content.ComponentName(c, BeatReceiver::class.java), 0).name)
+        Beat.schedule(c, 60_000)
+        assertTrue(left() in 0..60_000) // one alarm, moved
+        c.registerReceiver(BeatReceiver(), android.content.IntentFilter("beat"), Context.RECEIVER_NOT_EXPORTED) // Robolectric does not deliver to a manifest receiver without a filter
+        c.sendBroadcast(android.content.Intent("beat").setPackage(c.packageName))
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertTrue(left() in LOG_EVERY_MS - 5_000..LOG_EVERY_MS)
+        val end = System.nanoTime() + 20_000_000_000
+        while ("beat" !in all() && System.nanoTime() < end) Thread.sleep(50)
+        assertTrue(all().lines().any { it.endsWith(" beat") }) // the server looks for this line
+    }
+
+    @Test fun aRestartedProcessDoesNotPutTheBeatOff() {
+        val now = 1_000_000_000_000L; val min = 60_000L
+        assertEquals(30 * min, Beat.wait(null, now))
+        assertEquals(10 * min, Beat.wait(now - 20 * min, now))
+        assertEquals(min, Beat.wait(now - 300 * min, now)) // long overdue
+        assertEquals(30 * min, Beat.wait(now + 300 * min, now)) // the clock was set back
+    }
+
+    @Test fun theLogGoesWithTheClockSetBackAtTheBeatsShorterIntervalAndAfterNoConnection() {
+        val url = "https://s.example"; val t0 = 1_000_000_000L
+        val up = MapStore(); var tries = 0; var down = false
+        val wire = Wire { r -> tries++; if (down) throw java.net.UnknownHostException("s.example"); if (r.method == "HEAD") Reply(404, "") else Reply(200, sha(r.open!!().use { it.readNBytes(r.len.toInt()) })) }
+        fun sent(at: Long, every: Long = LOG_EVERY_MS): Boolean { val n = tries; diag("line"); sendLogs(c, up, url, wire, "dev", { false }, { at }, every); return tries > n }
+        assertTrue(sent(t0)); assertFalse(sent(t0 + LOG_EVERY_MS / 2)); assertTrue(sent(t0 + LOG_EVERY_MS / 2, LOG_EVERY_MS / 2))
+        assertTrue(sent(t0 - 5 * 3_600_000L)) // the clock went back 5 h
+        down = true; assertTrue(sent(t0 + LOG_EVERY_MS)); down = false
+        assertTrue(sent(t0 + LOG_EVERY_MS + 60_000)) // the connection is back a minute later
+    }
+
     @Test fun aStoppedLogUploadIsNotCountedAsTried() {
         val up = MapStore()
         diag("one")

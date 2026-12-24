@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.2
+
+- **A sign of life every 30 minutes, also with the phone asleep.** The check that calls are being recorded, and the copy of the log to your server, now also run from an alarm Android lets through while it sleeps, with the app out of battery saving; before, some phones put them off for hours.
+
 ## 2.0.1
 
 - **A warning when calls are being recorded with your voice only.** With **Grabar los dos lados** on, a restart of the phone away from a Wi-Fi where wireless debugging is allowed leaves calls with the microphone alone, and nothing said so. Now the title of the main screen does, with the button that helps: the Wi-Fi settings, starting it now, or the step that is missing. One notification says it too, after at least two minutes without it, never during a call, and it goes away by itself.

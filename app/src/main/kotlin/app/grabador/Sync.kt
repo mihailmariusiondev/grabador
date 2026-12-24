@@ -1,10 +1,13 @@
 package app.grabador
 
 import android.app.*
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.work.*
 import java.net.HttpURLConnection
@@ -108,14 +111,15 @@ private const val LOG_AT = "~logat"
 
 /**
  * Copies the log files (a copy in memory: the file goes on growing while it is hashed and sent) to the receiver at [url], each replacing the receiver's copy of the same name, unless [ups] says they were offered to this
- * receiver less than [LOG_EVERY_MS] ago, whatever the answer was (an unchanged older file is skipped by the pass's hash check; a receiver that answers 400 is asked again only after the interval, so an update of it is picked up).
+ * receiver less than [every] ago, whatever the answer was, no connection apart (an unchanged older file is skipped by the pass's hash check; a receiver that answers 400 is asked again only after the interval, so an update of it is picked up).
  * How it ends never changes how the backup pass ended.
  */
-internal fun sendLogs(c: Context, ups: Store, url: String, wire: Wire, device: String?, stopped: () -> Boolean, now: () -> Long = System::currentTimeMillis) {
+internal fun sendLogs(c: Context, ups: Store, url: String, wire: Wire, device: String?, stopped: () -> Boolean, now: () -> Long = System::currentTimeMillis, every: Long = LOG_EVERY_MS) = synchronized(LOG_AT) { // the beat and a pass can meet
     val last = ups[LOG_AT]?.split(' ', limit = 2)?.takeIf { it.getOrNull(1) == url }?.get(0)?.toLongOrNull()
-    if (last != null && now() - last < LOG_EVERY_MS) return
+    if (last != null && now() - last in 0 until every) return // a clock set back must not silence it until the old time comes again
     val jobs = AppLog.files(c).mapNotNull { f -> runCatching { f.readBytes() }.getOrNull()?.let { b -> Job("~log:${f.name}", "log/${f.name}", replace = true) { b.inputStream() } } } // a file rotated away at this very moment is simply not sent this time
-    if (runPass(jobs, ups, url, wire, device, stopped = stopped, now = now) != null) ups[LOG_AT] = "${now()} $url"
+    val end = runPass(jobs, ups, url, wire, device, stopped = stopped, now = now)
+    if (end != null && end.last != "offline") ups[LOG_AT] = "${now()} $url"
 }
 
 /**
@@ -123,7 +127,12 @@ internal fun sendLogs(c: Context, ups: Store, url: String, wire: Wire, device: S
  * recorded" notification when the accessibility service, after having run, is switched off or not running.
  */
 class WatchWorker(private val c: Context, p: WorkerParameters) : Worker(c, p) {
-    override fun doWork(): Result = traced("watch") {
+    override fun doWork(): Result = traced("watch") { Watch.run(c); Result.success() }
+}
+
+/** What [WatchWorker] and [Beat] do; one at a time. */
+internal object Watch {
+    @Synchronized fun run(c: Context) {
         runCatching { Library.recoverOrphans(c) }.onFailure { diag("recovery in the watch failed", it) } // a raw file a full disk could not save is retried here, not only when the service restarts
         Sync.kick(c)
         Tx.kick(c)
@@ -134,7 +143,56 @@ class WatchWorker(private val c: Context, p: WorkerParameters) : Worker(c, p) {
         }
         diagState(c, "watch")
         Alert.check(c, accessibilityOn(c), running)
-        Result.success()
+    }
+}
+
+/**
+ * The sign of life: every 30 minutes the [Watch], then the log to the receiver, from an alarm. WorkManager alone does not keep its 15 minutes on every phone: with the screen off some
+ * delay it for hours (Doze runs no jobs), and only an "allow while idle" alarm fires then (https://developer.android.com/training/monitoring-device-state/doze-standby).
+ * The log goes out here and not through [SyncWorker], which would wait for the same delayed jobs. An app out of battery saving has network in Doze and may set exact alarms without a permission;
+ * any other gets the inexact kind, and maybe no network until the phone wakes. A phone that is off or without coverage sends nothing: the receiver's side has to notice the silence.
+ */
+internal object Beat {
+    private const val HOLD_MS = 180_000L
+    private const val BROADCAST_MS = 50_000L // Android ends the app when a background receiver takes 60 s; a slower upload goes on under the wake lock, while the call service keeps the process awake
+
+    /** Half an hour after the last log sent, at least a minute from now: a process that starts again and again does not put it off. */
+    fun wait(last: Long?, now: Long) = ((last ?: now) + LOG_EVERY_MS - now).coerceIn(60_000, LOG_EVERY_MS)
+
+    fun schedule(c: Context, inMs: Long = wait(Uploads(c)[LOG_AT]?.substringBefore(' ')?.toLongOrNull(), System.currentTimeMillis())) {
+        val at = SystemClock.elapsedRealtime() + inMs // not the wall clock: setting it back would put the alarm off
+        val am = c.getSystemService(AlarmManager::class.java)
+        val pi = PendingIntent.getBroadcast(c, 0, Intent(c, BeatReceiver::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        try {
+            am.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, at, pi)
+        } catch (e: SecurityException) { // still under battery saving, and no permission for exact alarms
+            am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, at, pi)
+        }
+    }
+
+    fun run(c: Context) {
+        diag("beat")
+        runCatching { Watch.run(c) }.onFailure { diag("beat: the watch failed", it) }
+        val prefs = Prefs(c)
+        val target = prefs.backup ?: return
+        sendLogs(c, Uploads(c), target.url, HttpWire(target.url, target.token), prefs.device, { prefs.backup != target }, every = LOG_EVERY_MS / 2) // not a second copy right after a pass sent one
+    }
+
+    fun fired(c: Context, r: BroadcastReceiver.PendingResult) {
+        val lock = c.getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "grabador:beat").apply { acquire(HOLD_MS) }
+        val work = Thread {
+            runCatching { run(c) }.onFailure { diag("beat failed", it) } // also an Error: it must not end the process that may be recording
+            if (lock.isHeld) lock.release()
+        }.apply { start() }
+        Thread { work.join(BROADCAST_MS); r.finish() }.start()
+    }
+}
+
+class BeatReceiver : BroadcastReceiver() {
+    override fun onReceive(c: Context, i: Intent) {
+        val app = c.applicationContext
+        Beat.schedule(app, LOG_EVERY_MS) // first, so that nothing below can break the chain
+        Beat.fired(app, goAsync())
     }
 }
 
