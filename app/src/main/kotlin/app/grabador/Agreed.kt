@@ -130,7 +130,7 @@ private val DAY = DateTimeFormatter.ofPattern("EEEE d/M/yyyy", Locale.forLanguag
 
 private fun me(name: String) = cleanName(name).ifEmpty { "the person who made the recording" }
 
-/** What Gemini is asked about a text recorded on [day] by [me] (empty = no name set). Proven on real calls: change the wording only with new proof. */
+/** What Gemini is asked about a text recorded on [day] by [me] (empty = no name set). Change the wording only with new proof. */
 internal fun agreedPrompt(day: LocalDate, me: String): String = """
 Below is the transcript of a phone call or voice note, one line each as [mm:ss] Speaker: text. It was recorded on ${DAY.format(day)}.
 List what was settled in it, for someone who will only read this list: appointments, dates, deadlines, amounts, reference numbers, and what each person said they will do or must do.
