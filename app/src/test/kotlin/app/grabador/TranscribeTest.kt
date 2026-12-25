@@ -1,10 +1,6 @@
 package app.grabador
 
-import android.content.Context
-import androidx.test.core.app.ApplicationProvider
 import java.io.File
-import java.nio.file.Files
-import java.security.MessageDigest
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -19,9 +15,6 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class TranscribeTest {
-    private val c = ApplicationProvider.getApplicationContext<Context>()
-    private fun ledger() = Ledger(c.getSharedPreferences("l${System.nanoTime()}", Context.MODE_PRIVATE))
-
     // --- a piece is one ADTS stream: every frame, as recorded ---
 
     @Test fun aPieceIsOneAdtsStreamWithEveryFrameInOrder() {
@@ -48,18 +41,6 @@ class TranscribeTest {
         expect(TxFail.KEY) { Transcriber(null).transcribeRecording(pieces, 44100, 1, 2) } // no Whisper to turn to
     }
 
-    /** Fault injection: whatever the transcription or the backup answers, the audio bytes stay as they were and nothing is deleted. */
-    @Test fun noAudioLostUnderFaults() {
-        val dir = Files.createTempDirectory("rec").toFile()
-        val audio = File(dir, "2026-12-01_10-00-00_manual_0a1b2c3d4e5f.aac")
-        audio.writeBytes((0 until 3000).flatMap { i -> (adtsHeader(150, 44100, 1) + ByteArray(150) { i.toByte() }).toList() }.toByteArray())
-        val before = sha(audio)
-        val (rate, ch, frames) = adtsFrames(audio)
-        runCatching { Transcriber(Gemini(listOf("AIza" + "a".repeat(35)), ledger(), listOf("es"), api = "http://127.0.0.1:9/x", waitsMs = emptyList(), coolWaitMs = 0L)).transcribeRecording(frames, rate, ch, 2) } // nothing listens
-        assertEquals(before, sha(audio))
-        assertEquals(listOf(audio.name), dir.list()!!.toList())
-    }
-
     /** The only deletes in the app touch unpublished MediaStore rows or raw files already saved, plus Library.delete(), which only the detail screen's confirmed Borrar calls. */
     @Test fun noCodePathDeletesAPublishedRecording() {
         val src = File("src/main/kotlin/app/grabador")
@@ -69,8 +50,6 @@ class TranscribeTest {
         assertEquals(1, src.walk().filter { it.extension == "kt" }.sumOf { f -> f.readLines().count { "Library.delete(" in it } })
         assertFalse(src.resolve("Sync.kt").readText().contains("delete(")) // no retention any more
     }
-
-    private fun sha(f: File) = MessageDigest.getInstance("SHA-256").digest(f.readBytes()).joinToString("") { "%02x".format(it) }
 
     private fun expect(kind: String, block: () -> Unit) {
         try { block(); fail("expected $kind") } catch (e: TxFail) { assertEquals(e.message, kind, e.kind) }

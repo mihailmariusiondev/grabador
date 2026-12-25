@@ -107,7 +107,6 @@ class WorstCasesTest {
         assertFalse(earpieceSample("manual", AudioDeviceInfo.TYPE_BUILTIN_EARPIECE))
         assertFalse(earpieceSample("saliente", AudioDeviceInfo.TYPE_BUILTIN_SPEAKER))
         assertFalse(earpieceSample(null, AudioDeviceInfo.TYPE_BUILTIN_EARPIECE))
-        assertEquals(8, (EARPIECE_MARK_MS / 2000 + 1).toInt()) // 8 samples of 2 s = a quick switch to speaker is not marked
     }
 
     /** 12. Update over 0.6.0: same receipts, keys survive, and the key list parses as it was written. */

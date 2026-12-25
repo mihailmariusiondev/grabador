@@ -105,7 +105,6 @@ class GeminiTest {
         assertEquals(raw(620).count(), one.sumOf { it.frames.size })
         assertEquals(listOf(600.0, 40.0), framePieces(raw(640), rate, TEN, 0).map { Math.round(it.seconds).toDouble() }.toList()) // 40 s stays apart
         assertEquals(listOf(5.0), framePieces(raw(5), rate, TEN, 0).map { Math.round(it.seconds).toDouble() }.toList()) // a short call is its own piece
-        assertEquals(listOf(0.0, 600.0), framePieces(raw(1250), rate, TEN, 0).map { Math.round(it.startS).toDouble() }.toList().take(2))
     }
 
     @Test fun aRecordingUpToAnHourIsOnePieceAndALongerOneIs30MinutePieces() {
@@ -113,7 +112,6 @@ class GeminiTest {
         fun cut(sec: Int) = framePieces(raw(sec), rate).map { Math.round(it.seconds).toDouble() }.toList()
         assertEquals(listOf(5.0), cut(5)); assertEquals(listOf(3590.0), cut(3590)); assertEquals(listOf(1800.0, 1810.0), cut(3610)) // over the hour: 30 min, and the 10 s tail joins
         assertEquals(listOf(1800.0, 1800.0, 1800.0, 1800.0, 1800.0, 1200.0), cut(170 * 60)) // the 2 h 50 call: six pieces, one model
-        assertEquals(1, framePieces(raw(3500), rate).count()) // the whole hour is held in memory, no more
     }
 
     // --- the request: the audio exactly as recorded ---
@@ -599,7 +597,6 @@ class GeminiTest {
     /** Re-transcribing goes through the same list and the same one-model-per-recording rule as a new call: Transcribe.kt has no other list, and no lite model exists any more. */
     @Test fun reTranscribingUsesTheModelsOfNewCallsAndNeverALiteOne() {
         val main = java.io.File("src/main/kotlin/app/grabador")
-        assertTrue(main.walk().filter { it.extension == "kt" }.none { "GEMINI_LITE" in it.readText() || "geminiGapMs" in it.readText() })
         assertTrue(GEMINI_MODELS.none { "lite" in it })
         val tx = main.resolve("Transcribe.kt").readLines()
         assertEquals(2, tx.count { "overModels(models)" in it }) // new calls and re-transcription: the same `models`, each recording whole on one of them

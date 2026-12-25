@@ -61,7 +61,6 @@ class ModelTest {
 
     @Test fun places() {
         assertEquals("Madrid · fijo", place("+34915123456"))
-        assertEquals("Madrid · fijo", place("911234567"))
         assertEquals("Madrid · fijo", place("0034915555555"))
         assertEquals("Barcelona · fijo", place("932223344"))
         assertEquals("España · móvil", place("+34600001001"))

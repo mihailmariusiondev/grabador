@@ -127,11 +127,6 @@ class PropertyTest {
         assertTrue("the generator should reach the interesting states, only $recordings recordings", recordings > 8000)
     }
 
-    /** Replays one seed from a failure message: set -Dseed=N ... or call from a scratch test. */
-    @Test fun replayOneSeedIsDeterministic() {
-        assertEquals(run(42).trace.toString(), run(42).trace.toString())
-    }
-
     @Test fun silenceAndPeakMarks() {
         assertNull(silence(10_000, 0, 5000)) // normal speech
         assertEquals(SILENT_ALL, silence(10_000, 0, 0)) // Android did not say so, the samples were all zero

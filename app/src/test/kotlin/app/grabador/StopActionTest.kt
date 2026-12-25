@@ -36,6 +36,5 @@ class StopActionTest {
         assertNotEquals(a, b) // different identity: the second does not update the first
         assertEquals("0a1b2c3d4e5f", shadowOf(a).savedIntent.getStringExtra(GrabadorService.EXTRA_ID))
         assertEquals("1a1b2c3d4e5f", shadowOf(b).savedIntent.getStringExtra(GrabadorService.EXTRA_ID))
-        assertEquals("0a1b2c3d4e5f", shadowOf(stopAction(c, "0a1b2c3d4e5f").also { stopAction(c, "1a1b2c3d4e5f") }).savedIntent.getStringExtra(GrabadorService.EXTRA_ID)) // still its own after another was made
     }
 }

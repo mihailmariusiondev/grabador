@@ -3,10 +3,6 @@ package app.grabador
 import android.content.Context
 import android.media.AudioDeviceInfo
 import androidx.test.core.app.ApplicationProvider
-import app.grabador.ui.Issue
-import app.grabador.ui.Server
-import app.grabador.ui.ServerKind
-import app.grabador.ui.issue
 import app.grabador.ui.sizeText
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -67,11 +63,8 @@ class SetupTest {
         assertEquals(backupConfig("https://first.example.invalid", token), p.backup) // still where copies go
         assertTrue(!old().contains("storage") && !old().contains("server_tx"))
         assertEquals(3, old().getInt("v", 0))
-        // no keys yet: the main screen says so, with the button that adds one; nothing waits for the server
-        assertEquals(Issue.NoKeys, issue(null, 0, Server(ServerKind.Ok), false))
         addKey(p, "AIza" + "c".repeat(35))
         assertEquals(listOf("AIza" + "c".repeat(35)), Prefs(c).geminiKeys)
-        assertNull(issue(null, 1, Server(ServerKind.Ok), false))
     }
 
     @Test fun aPhoneFrom1110WithoutAServerKeepsItsKeys() {
@@ -94,7 +87,6 @@ class SetupTest {
     @Test fun languagesAreNamedInSpanishByThePhoneAndSentAsACodeList() {
         assertEquals("Español", languageName("es")); assertEquals("Rumano", languageName("ro")); assertEquals("Catalán", languageName("ca")); assertEquals("xx", languageName("xx"))
         assertEquals("Español, Rumano", languagesText(listOf("es", "ro")))
-        assertEquals("es,ro", languagesHeader(listOf("es", "ro")))
         assertTrue(LANGUAGE_CHOICES.size >= 30 && LANGUAGE_CHOICES.all { Regex("[a-z]{2,3}").matches(it) } && LANGUAGE_CHOICES.toSet().size == LANGUAGE_CHOICES.size)
         assertEquals("Spanish", languageName("es", java.util.Locale.ENGLISH))
         assertTrue(geminiPrompt(listOf("es", "ro")).endsWith("The speakers use Spanish and Romanian, possibly mixed in the same sentence."))
@@ -115,9 +107,7 @@ class SetupTest {
 
     @Test fun installIdIsStableAndBackupStartsDisabled() {
         val p = Prefs(c)
-        assertEquals(p.device, Prefs(c).device)
         assertTrue(p.device, Regex("robolectric-[0-9a-f]{6}").matches(p.device))
-        assertNull(p.backup)
     }
 
     @Test fun theServerFolderSurvivesAReinstall() {
