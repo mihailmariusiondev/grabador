@@ -67,7 +67,11 @@ android {
     testOptions {
         unitTests.isIncludeAndroidResources = true
         // one JVM per test class: Robolectric Compose tests that share a JVM with a class run before them (a dialog left open, another device config) wait 60 s for an idle that never comes, depending on the order Gradle picks
-        unitTests.all { it.forkEvery = 1 }
+        unitTests.all {
+            it.forkEvery = 1
+            // those JVMs run side by side, one per core up to four, so CI does not pay them one after another
+            it.maxParallelForks = Runtime.getRuntime().availableProcessors().coerceAtMost(4)
+        }
     }
 }
 
