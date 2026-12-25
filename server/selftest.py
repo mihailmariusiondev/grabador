@@ -23,6 +23,13 @@ DEV = "dev0"
 AUDIO, TEXTO, INCOMING = Path(tmp.name, DEV, "audio"), Path(tmp.name, DEV, "texto"), Path(tmp.name, "incoming")
 
 
+def finish():
+    """Waits for the requests already answered: the receiver tidies up after its answer."""
+    for t in threading.enumerate():
+        if "process_request" in t.name:
+            t.join(5)
+
+
 def req(method, name, data=b"", sha=None, auth="Bearer t0k", headers=None):
     c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
     h = {"X-Sha256": sha or hashlib.sha256(data).hexdigest(), "X-Device": DEV, **({"Authorization": auth} if auth else {}), **(headers or {})}
@@ -115,12 +122,12 @@ for i in range(5):
     winners = [b for b, r in res if r[0] == 200]
     assert all((r[0] == 200 and r[1] == hashlib.sha256(stored).hexdigest()) or (r[0] == 409 and hashlib.sha256(stored).hexdigest() not in r[1]) for _, r in res), res
     assert winners and all(b == stored for b in winners) and (len(winners) == 3 if i % 2 else len(winners) == 1), res
-assert not list(INCOMING.iterdir())
+assert settle(lambda: not list(INCOMING.iterdir()))
 
 # leftovers of a crash are removed at start
 (INCOMING / "x.part").write_bytes(b"1")
 srv2 = receiver.serve("127.0.0.1:0")
-assert not list(INCOMING.iterdir())
+assert settle(lambda: not list(INCOMING.iterdir()))
 srv2.server_close()
 
 # --- texts: own folder, same rules; may arrive before or after their audio ---
@@ -203,7 +210,7 @@ assert put_part(cn, big, 0, 3, cut[0], cdev)[0] == 200 and have_of(cn, big, cdev
 assert put_part(cn, big, 1, 3, cut[1], cdev)[:2] == (200, bsha)  # the last one assembles: answer = whole sha256
 stored = Path(tmp.name, cdev, "audio", cn)
 assert stored.read_bytes() == big and oct(stored.stat().st_mode & 0o777) == "0o600"
-assert have_of(cn, big, cdev) == (200, None, bsha) and not list(PARTS.iterdir()) and not list(INCOMING.iterdir())  # staging cleaned
+assert have_of(cn, big, cdev) == (200, None, bsha) and not list(PARTS.iterdir()) and settle(lambda: not list(INCOMING.iterdir()))  # staging cleaned
 assert put_part(cn, big, 2, 3, cut[2], cdev)[:2] == (200, bsha) and not list(PARTS.iterdir())  # a late repeat of a published file's part: its answer, no staging
 # the file exists with other bytes: 409 with the stored hash at once, the stored file stays, nothing is staged
 other = os.urandom(300_000)
@@ -265,7 +272,7 @@ assert put_part(rn, rbig, 0, 2, rc[0])[0] == 200
 with ThreadPoolExecutor(4) as ex:
     res = list(ex.map(lambda _: put_part(rn, rbig, 1, 2, rc[1]), range(4)))
 assert all(r[0] in (200, 500) for r in res) and any(r[:2] == (200, hashlib.sha256(rbig).hexdigest()) for r in res), res
-assert (AUDIO / rn).read_bytes() == rbig and not list(INCOMING.iterdir())
+assert (AUDIO / rn).read_bytes() == rbig and settle(lambda: not list(INCOMING.iterdir()))
 # the same name and bytes under two phones stay apart
 assert put_part(rn, rbig, 0, 2, rc[0], "p-a")[0] == 200 and not (Path(tmp.name, "p-a", "audio", rn)).exists()
 assert put_part(rn, rbig, 1, 2, rc[1], "p-b")[0] == 200 and have_of(rn, rbig, "p-a")[1] == "0" and not Path(tmp.name, "p-b", "audio", rn).exists()
@@ -352,6 +359,7 @@ old_t = time.time() - 31 * 86400
 other = Path(tmp.name, "phone-u", "log"); other.mkdir(parents=True)
 stay = [LOG / f"grabador-{day_ago(1)}.log", LOG / f"grabador-{day_ago(29)}-2.log", LOG / "notes.txt", other / f"grabador-{day_ago(40)}.log", LOG.parent / "texto" / "2020-01-01_10-00-00_manual_0a1b2c3d4e5f.txt", LOG.parent / "grabador-2020-01-01.log"]
 gone = [LOG / f"grabador-{day_ago(32)}.log", LOG / f"grabador-{day_ago(40)}-3.log", LOG / f"grabador-{day_ago(2)}.log", LOG / "grabador.1.log"]
+finish()  # or the last log's clean-up deletes the files made here
 for p in stay + gone:
     p.write_bytes(b"x")
 for p in (LOG / "grabador.log", LOG / "notes.txt", LOG / f"grabador-{day_ago(2)}.log", LOG / "grabador.1.log", stay[4], stay[5]):
@@ -387,7 +395,7 @@ try:
 finally:
     os.fsync = real_fsync
 assert r1[0] == 507 and r2[0] == 507, (r1, r2)
-assert not (AUDIO / dn2).exists() and not list(INCOMING.iterdir()) and req("PUT", dn2, data)[:2] == (200, sha)  # the same upload works once there is room
+assert not (AUDIO / dn2).exists() and settle(lambda: not list(INCOMING.iterdir())) and req("PUT", dn2, data)[:2] == (200, sha)  # the same upload works once there is room
 
 # --- /config: bearer only, no keys ever, the same answer for every server (phones read the field to know a receiver) ---
 for a in (None, "Bearer no", "Bearer ñ", "t0k"):
