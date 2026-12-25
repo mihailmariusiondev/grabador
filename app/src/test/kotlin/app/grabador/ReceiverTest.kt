@@ -1,6 +1,5 @@
 package app.grabador
 
-import android.content.Context
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.IOException
@@ -18,7 +17,6 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 /** The phone's real upload code ([HttpWire], [runPass]) against the real server/receiver.py on 127.0.0.1: the wire format both sides agree on. Skipped without python3. */

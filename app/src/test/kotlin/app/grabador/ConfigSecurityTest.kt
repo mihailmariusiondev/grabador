@@ -29,7 +29,6 @@ class ConfigSecurityTest {
     @get:Rule val rule = createComposeRule()
     private val c = ApplicationProvider.getApplicationContext<Context>()
     private val g1 = "AIza" + "a".repeat(35)
-    private val acc = "0123456789abcdef".repeat(2)
     private val tok = "t".repeat(40)
     private val pw = "ab12cd34".repeat(4)
     private val here = backupConfig("https://first.example.invalid:8443", pw)!!

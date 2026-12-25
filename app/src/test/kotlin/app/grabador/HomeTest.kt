@@ -14,7 +14,6 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasText
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
-import org.robolectric.Shadows.shadowOf
 import org.robolectric.shadows.ShadowContentResolver
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule

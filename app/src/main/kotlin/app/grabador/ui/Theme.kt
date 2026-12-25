@@ -24,7 +24,6 @@ object Space {
     val m = 12.dp // screen gutter, and the padding inside a block
     val l = 16.dp
     val xl = 24.dp
-    val xxl = 32.dp
 }
 
 /** Fixed sizes. Rows are sized by their lines of text, so they grow with the font and stay equal. */

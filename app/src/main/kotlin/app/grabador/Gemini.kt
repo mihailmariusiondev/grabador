@@ -175,7 +175,6 @@ private const val MAX_COOL_WAIT_MS = 3 * 60_000L
  */
 class Gemini(keys: List<String>, private val ledger: Ledger, private val languages: List<String>, val models: List<String> = GEMINI_MODELS, private val api: String = GEMINI_API,
              private val gapMs: (String) -> Long = { GEMINI_GAP_MS }, private val waitsMs: List<Long> = listOf(30_000, 120_000), private val coolWaitMs: Long = MAX_COOL_WAIT_MS,
-             /** Why an attempt did not give a text, for the harness. */ private val onProblem: (String) -> Unit = {},
              /** «Tu nombre»: who made the recordings, told to the model for the speaker labels (empty = not told). */ private val ownName: String = "") {
 
     private val ks = keys.map { GKey(it) }
@@ -235,7 +234,7 @@ class Gemini(keys: List<String>, private val ledger: Ledger, private val languag
                 )
                 run?.sending(model, ks.indexOf(k) + 1, ks.size)
                 val (code, answer, header) = try { post(k, model, body, bytes, readMs) } catch (e: IOException) {
-                    why = e.toString(); onProblem(why); val ms = System.currentTimeMillis() - t0; diag("$line failed ms=$ms ${AppLog.why(e)}") { all(ms, "error" to AppLog.why(e)) }
+                    why = e.toString(); val ms = System.currentTimeMillis() - t0; diag("$line failed ms=$ms ${AppLog.why(e)}") { all(ms, "error" to AppLog.why(e)) }
                     run?.attempt(model, mask(k.token), System.currentTimeMillis() - t0, if (e is java.net.SocketTimeoutException) "timeout" else "lost"); break@turn
                 }
                 val took = System.currentTimeMillis() - t0
@@ -252,20 +251,19 @@ class Gemini(keys: List<String>, private val ledger: Ledger, private val languag
                         note(if (why == "empty") "empty" else "rejected")
                         diag("$line answer rejected: ${why.substringBefore(':')} chars=${r.text.length} finish=${r.finish}") // the tail of a "line repeated" reason is words of the call
                         bad = true
-                        onProblem(why)
                         if (why == "empty") return Gem.Empty(model) // STOP with nothing: silence or not, the caller decides
                         break@turn
                     }
-                    code == 429 -> { cool(k, model, answer, header); why = "HTTP 429"; onProblem(why); if (++limited >= ks.size * only.size) break@turn } // another key or model now; every pair limited once: next wait
-                    code == 401 || code == 403 || (code == 400 && "API_KEY_INVALID" in answer) -> { ledger.refuse(k, nextPacificMidnightMs(System.currentTimeMillis())); onProblem("HTTP $code") } // not retried today: 403 can be a project or billing state
-                    code == 404 -> { ledger.cool(k, model, nextPacificMidnightMs(System.currentTimeMillis())); onProblem("HTTP 404 $model") } // no such model for this key: the next one, and again tomorrow
+                    code == 429 -> { cool(k, model, answer, header); why = "HTTP 429"; if (++limited >= ks.size * only.size) break@turn } // another key or model now; every pair limited once: next wait
+                    code == 401 || code == 403 || (code == 400 && "API_KEY_INVALID" in answer) -> { ledger.refuse(k, nextPacificMidnightMs(System.currentTimeMillis())) } // not retried today: 403 can be a project or billing state
+                    code == 404 -> { ledger.cool(k, model, nextPacificMidnightMs(System.currentTimeMillis())) } // no such model for this key: the next one, and again tomorrow
                     code >= 500 -> { // 503 "high demand": the next key is asked at once (it answered in 12 s in a real log), the model order unchanged; every pair tried once: next wait
-                        busy += k to model; why = "HTTP $code"; onProblem("HTTP $code ${answer.take(200)}")
+                        busy += k to model; why = "HTTP $code"
                         // a 503 is the model's: after two keys it rests for every key and every pass, since each try uploads the audio again
                         if (fives.merge(model, 1, Int::plus)!! >= MAX_5XX_KEYS) ks.forEach { busy += it to model; ledger.cool(it, model, maxOf(ledger.coolUntil(it, model), System.currentTimeMillis() + BUSY_REST_MS)) }
                         if (++limited >= ks.size * only.size) break@turn
                     }
-                    else -> { why = "HTTP $code"; onProblem("HTTP $code ${answer.take(200)}"); break@turn }
+                    else -> { why = "HTTP $code"; break@turn }
                 }
             }
         }

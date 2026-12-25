@@ -610,7 +610,6 @@ class GrabadorService : AccessibilityService() {
                 return
             }
             // middle: pulsing red dot + elapsed time
-            paint.style = Paint.Style.FILL
             val mid = (width - h) / 2f + 4 * dp // centre of the part left of ■
             paint.color = if (t / 500 % 2 == 0L) RED else 0x66E5484D
             canvas.drawCircle(mid - 18 * dp, r, 4 * dp, paint)

@@ -60,7 +60,6 @@ class GeminiTest {
 
     private fun reply(text: String, finish: String = "STOP") = 200 to JSONObject().put("candidates", org.json.JSONArray().put(JSONObject().put("finishReason", finish)
         .put("content", JSONObject().put("parts", org.json.JSONArray().put(JSONObject().put("text", text)))))).toString()
-    private val isGemini = { r: Seen -> r.path.startsWith("/v1beta/") }
     private fun ledger(today: String = "2026-12-02") = Ledger(c.getSharedPreferences("l${System.nanoTime()}", Context.MODE_PRIVATE)) { today }
     private val rate = 44100
     private val frameUs = 1024L * 1_000_000 / rate
