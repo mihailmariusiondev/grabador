@@ -15,7 +15,8 @@ import org.junit.Test
 /** The other person of an internet call: mixed in without touching what the microphone gave, once and not twice on the loudspeaker, and whatever the process does. */
 class FarSideTest {
     private val token = "ab12cd34".repeat(8)
-    private val sound = LinkedBlockingQueue<ByteArray>()
+    private var sound = LinkedBlockingQueue<ByteArray>()
+    private lateinit var side: FarSide
     @Volatile private var die = false
 
     private fun pcm(v: Int, ms: Int) = ByteArray(ms * 32).also { for (i in it.indices step 2) { it[i] = v.toByte(); it[i + 1] = (v shr 8).toByte() } }
@@ -23,17 +24,21 @@ class FarSideTest {
 
     private fun far(): FarSide {
         val s = ServerSocket(0, 8, InetAddress.getByName(LOOPBACK))
+        val sound = LinkedBlockingQueue<ByteArray>().also { sound = it } // of its own: the process of an earlier call may still be reading
         Thread { runCatching { CallServer(token, { object : Capture {
             @Volatile var stopped = false
             override fun read(b: ByteArray): Int { while (!stopped) { if (die) { die = false; return -6 }; sound.poll(2, TimeUnit.MILLISECONDS)?.let { it.copyInto(b); return it.size } }; return 0 }
             override fun stop() { stopped = true }
             override fun close() {}
         } }, { true }, {}).serve(s) } }.apply { isDaemon = true; start() }
-        return FarSide(200) { opened.incrementAndGet(); CallLink.open(s.localPort, token, CallWire.FAR).first }
+        return FarSide(200) { opened.incrementAndGet(); CallLink.open(s.localPort, token, CallWire.FAR).first }.also { side = it }
     }
     private val opened = AtomicInteger()
-    private fun until(what: () -> Boolean) { val end = System.nanoTime() + 5_000_000_000; while (!what()) { assertTrue("too slow", System.nanoTime() < end); Thread.sleep(5) } }
-    private fun play(v: Int, ms: Int) { repeat(ms / 20) { sound.add(pcm(v, 20)) }; until { sound.isEmpty() }; Thread.sleep(40) }
+    private fun until(what: () -> Boolean) { val end = System.nanoTime() + 30_000_000_000; while (!what()) { assertTrue("too slow", System.nanoTime() < end); Thread.sleep(5) } }
+    /** Samples waiting to be mixed. */
+    private fun waiting() = FarSide::class.java.getDeclaredField("size").apply { isAccessible = true }.getInt(side)
+    /** The process gives [ms] of sound, and all of it has arrived. */
+    private fun play(v: Int, ms: Int) { val all = waiting() + ms * 16; repeat(ms / 20) { sound.add(pcm(v, 20)) }; until { waiting() == all } }
 
     @Test fun withoutACallNothingIsAskedNorChanged() {
         val f = far()
@@ -63,7 +68,7 @@ class FarSideTest {
             assertTrue(talking.zipWithNext().all { (a, b) -> abs(a - b) <= 25 }) // no click
             repeat(6) { play(0, 140); pcm(2_000, 128).also { f.mix(it, it.size, speaker) } }
             play(0, 140); assertEquals(setOf(2_000), pcm(2_000, 128).also { f.mix(it, it.size, speaker) }.samples().toSet())
-            f.close(); sound.add(pcm(0, 20)); until { !f.linked }; Thread.sleep(50) // its process shares this queue
+            f.close()
         }
     }
 

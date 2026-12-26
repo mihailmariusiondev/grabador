@@ -21,6 +21,11 @@ class SearchBench {
         "el código postal 28999" to "codigo postal 28999",
     )
 
+    /** Processor time of this thread, so a busy machine does not count; by name, because Android's own classes, which the tests compile against, have no such package. */
+    private val threads = Class.forName("java.lang.management.ManagementFactory").getMethod("getThreadMXBean").invoke(null)
+    private val cpuTime = Class.forName("java.lang.management.ThreadMXBean").getMethod("getCurrentThreadCpuTime")
+    private fun cpu() = cpuTime.invoke(threads) as Long
+
     @Test fun thousandTextsUnder50ms() {
         val rnd = Random(7)
         val targets = mutableMapOf<String, String>()
@@ -33,7 +38,7 @@ class SearchBench {
             }
             val queries = (1..300).map { listOf(words[rnd.nextInt(words.size)], words[rnd.nextInt(words.size)]).joinToString(" ") } + known.map { it.second }
             repeat(20) { idx.search(queries[it]) } // warm-up
-            val ms = queries.map { q -> val t = System.nanoTime(); idx.search(q); (System.nanoTime() - t) / 1e6 }.sorted()
+            val ms = queries.map { q -> val t = cpu(); idx.search(q); (cpu() - t) / 1e6 }.sorted()
             val p50 = ms[ms.size / 2]; val p95 = ms[(ms.size * 95) / 100]
             val lines = mutableListOf("texts=1000 queries=${ms.size} p50=%.2f ms p95=%.2f ms max=%.2f ms".format(p50, p95, ms.last()))
             for ((phrase, q) in known) {
