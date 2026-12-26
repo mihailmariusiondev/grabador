@@ -12,7 +12,7 @@ import org.junit.Test
  * After every step: never two recordings at once, the brain says "recording" exactly when the model holds a recorder,
  * a stop only ever names the current recording, a call that ended never leaves its recording running. At the end of every
  * sequence everything is closed: each recording that reached the microphone is saved or visibly failed, exactly once.
- * A failure prints the seed and the event trace, so it replays with [replay].
+ * A failure prints the seed and the event trace, so [run] replays it.
  */
 class PropertyTest {
     private enum class Phase { STARTING, LIVE, CLOSING }
@@ -134,5 +134,6 @@ class PropertyTest {
         assertNull(silence(10_000, 0, QUIET_PEAK + 1))
         assertNull(silence(2_000, 0, 0)) // too short to judge
         assertEquals(SILENT_PART, silence(10_000, 3_000, 4000))
+        assertEquals(SILENT_ALL, silence(10_000, 9_500))
     }
 }

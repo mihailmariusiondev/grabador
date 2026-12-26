@@ -139,10 +139,10 @@ fun callsFix(accessibility: Boolean, connected: Boolean, mic: Boolean, phone: Bo
 }
 
 /** [Stale]: a copy waiting over a day; [Unreachable]: the receiver not answering while online. */
-enum class ServerKind { Unset, Ok, Pending, Offline, Failed, Token, Stale, Unreachable }
+enum class ServerKind { Unset, Ok, Pending, Offline, Token, Stale, Unreachable }
 
-/** [n] = the copies it talks about (pending, or failed for [ServerKind.Failed]); [silent]: it did not answer the last time, with the phone online. */
-class Server(val kind: ServerKind, val n: Int = 0, val silent: Boolean = false)
+/** [silent]: it did not answer the last time, with the phone online. */
+class Server(val kind: ServerKind, val silent: Boolean = false)
 
 const val STALE_MS = 24L * 3600 * 1000
 
@@ -151,17 +151,15 @@ const val STALE_MS = 24L * 3600 * 1000
  * [ups] = every audio and text copy with the time it has existed (epoch ms).
  */
 fun serverState(hasToken: Boolean, online: Boolean, last: String?, ups: List<Pair<Up, Long>>, now: Long = System.currentTimeMillis()): Server {
-    val failed = ups.count { it.first is Up.Failed || it.first is Up.Conflict }
     val waiting = ups.filter { it.first !is Up.Done }
     return when {
         !hasToken -> Server(ServerKind.Unset)
-        last == "token" -> Server(ServerKind.Token, waiting.size)
+        last == "token" -> Server(ServerKind.Token)
         waiting.isEmpty() -> Server(ServerKind.Ok)
-        !online -> Server(ServerKind.Offline, waiting.size) // before Stale: with no network the receiver is not what is missing
-        waiting.any { now - it.second > STALE_MS } -> Server(ServerKind.Stale, waiting.size, last == "offline")
-        last == "offline" -> Server(ServerKind.Unreachable, waiting.size, true)
-        failed > 0 -> Server(ServerKind.Failed, failed)
-        else -> Server(ServerKind.Pending, waiting.size)
+        !online -> Server(ServerKind.Offline) // before Stale: with no network the receiver is not what is missing
+        waiting.any { now - it.second > STALE_MS } -> Server(ServerKind.Stale, last == "offline")
+        last == "offline" -> Server(ServerKind.Unreachable, true)
+        else -> Server(ServerKind.Pending)
     }
 }
 

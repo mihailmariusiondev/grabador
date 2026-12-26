@@ -79,23 +79,23 @@ class SetupFlowTest {
         assertEquals(Issue.LowSpace, status(low = true, side = Issue.SideWifi)); assertEquals(Issue.SideWifi, status(side = Issue.SideWifi, keys = 0)) // a text can be made later, a voice that was not recorded cannot
         assertEquals(Issue.NoKeys, status(keys = 0, refused = true, s = Server(ServerKind.Token)))
         assertEquals(Issue.KeyRefused, status(refused = true, s = Server(ServerKind.Token)))
-        assertEquals(Issue.Password, status(s = Server(ServerKind.Token, 2), chosen = false))
-        assertEquals(Issue.ServerSilent, status(s = Server(ServerKind.Stale, 3, silent = true)))
+        assertEquals(Issue.Password, status(s = Server(ServerKind.Token), chosen = false))
+        assertEquals(Issue.ServerSilent, status(s = Server(ServerKind.Stale, silent = true)))
         assertEquals(Issue.Languages, status(chosen = false)) // last, and only until they are chosen
     }
 
     /** What only takes time is no notice: there is nothing the person could press. */
     @Test fun whatIsTriedAgainByItselfIsNeverANotice() {
-        for (kind in listOf(ServerKind.Offline, ServerKind.Pending, ServerKind.Unreachable, ServerKind.Failed)) assertNull("$kind", status(s = Server(kind, 1)))
-        assertNull(status(s = Server(ServerKind.Stale, 1))) // a day without a copy with the server answering, or with the phone offline: the address is not at fault
+        for (kind in listOf(ServerKind.Offline, ServerKind.Pending, ServerKind.Unreachable)) assertNull("$kind", status(s = Server(kind)))
+        assertNull(status(s = Server(ServerKind.Stale))) // a day without a copy with the server answering, or with the phone offline: the address is not at fault
     }
 
     @Test fun theVerdictIsTheLastCheckOtherwiseWhatTheBackupPassesFound() {
         assertEquals(ServerResult.Ok, verdict(null, Server(ServerKind.Ok)))
-        assertEquals(ServerResult.Ok, verdict(null, Server(ServerKind.Stale, 3)))
-        assertEquals(ServerResult.Denied, verdict(null, Server(ServerKind.Token, 1)))
-        assertEquals(ServerResult.Offline, verdict(null, Server(ServerKind.Offline, 1)))
-        assertEquals(ServerResult.Unreachable, verdict(null, Server(ServerKind.Unreachable, 1)))
+        assertEquals(ServerResult.Ok, verdict(null, Server(ServerKind.Stale)))
+        assertEquals(ServerResult.Denied, verdict(null, Server(ServerKind.Token)))
+        assertEquals(ServerResult.Offline, verdict(null, Server(ServerKind.Offline)))
+        assertEquals(ServerResult.Unreachable, verdict(null, Server(ServerKind.Unreachable)))
         val old = listOf<Pair<Up, Long>>(Up.Pending to 0L)
         assertEquals(ServerResult.Unreachable, verdict(null, serverState(true, true, "offline", old, now = 2 * STALE_MS))) // waiting over a day and not answering
         assertEquals(ServerResult.Offline, verdict(null, serverState(true, false, "offline", old, now = 2 * STALE_MS)))

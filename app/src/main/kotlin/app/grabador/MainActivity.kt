@@ -115,7 +115,7 @@ private fun Context.openBoth(s: BothStep) {
 /** The share sheet for a [stream] (a content URI, read access granted to the app chosen) or a [text]. */
 private fun Context.share(mime: String, stream: Uri? = null, text: String? = null) = try {
     startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType(mime).apply { stream?.let { putExtra(Intent.EXTRA_STREAM, it) }; text?.let { putExtra(Intent.EXTRA_TEXT, it) } }, null).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
-} catch (_: Exception) {}
+} catch (e: Exception) { diag("share sheet not opened", e) }
 
 /** Android's own new-contact screen, filled in: the person looks at it and saves it, or not. */
 internal fun newContact(name: String?, number: String) = Intent(Intent.ACTION_INSERT, ContactsContract.Contacts.CONTENT_URI).putExtra(ContactsContract.Intents.Insert.NAME, name).putExtra(ContactsContract.Intents.Insert.PHONE, number)

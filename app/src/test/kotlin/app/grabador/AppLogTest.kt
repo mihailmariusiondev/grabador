@@ -351,18 +351,7 @@ class AppLogTest {
 
     /** One request to a Gemini that answers [code] with [json]. */
     private fun ask(code: Int, json: String) {
-        val server = java.net.ServerSocket(0, 5, java.net.InetAddress.getLoopbackAddress())
-        Thread {
-            runCatching {
-                server.accept().use { s ->
-                    val r = s.getInputStream().bufferedReader(); var len = 0
-                    while (true) { val l = r.readLine().orEmpty(); if (l.isEmpty()) break; if (l.startsWith("content-length", true)) len = l.substringAfter(':').trim().toInt() }
-                    r.skip(len.toLong())
-                    val body = json.toByteArray()
-                    s.getOutputStream().apply { write("HTTP/1.1 $code X\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n".toByteArray()); write(body); flush() }
-                }
-            }
-        }.apply { isDaemon = true; start() }
+        val server = fakeHttp { code to json }
         val g = Gemini(listOf(key), Ledger(c.getSharedPreferences("l", Context.MODE_PRIVATE)), listOf("es"), listOf("gemini-4-hydrogen"), "http://127.0.0.1:${server.localPort}/v1beta", { 0L }, emptyList(), 0L) // one try
         g.transcribe(ByteArray(10), 5.0)
         server.close()
@@ -387,6 +376,4 @@ class AppLogTest {
         val o = JSONObject("{" + text.lines().first { " http=403 " in it }.substringAfter(" {"))
         assertEquals(403, o.getInt("code")); assertEquals("AIza…pqrs", o.getString("key")); assertEquals("PERMISSION_DENIED", o.getJSONObject("answer").getJSONObject("error").getString("status")); assertEquals(5.0, o.getDouble("seconds"), 0.0); assertEquals(10, o.getInt("audio_bytes"))
     }
-
-    private fun sha(b: ByteArray) = java.security.MessageDigest.getInstance("SHA-256").digest(b).joinToString("") { "%02x".format(it) }
 }

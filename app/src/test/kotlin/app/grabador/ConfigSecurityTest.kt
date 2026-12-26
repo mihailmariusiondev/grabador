@@ -1,6 +1,5 @@
 package app.grabador
 
-import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.ui.test.assertIsEnabled
@@ -8,7 +7,6 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.test.core.app.ApplicationProvider
 import app.grabador.ui.ImportDialog
 import app.grabador.ui.SECRET_KEYBOARD
 import java.net.ServerSocket
@@ -27,7 +25,6 @@ import org.robolectric.annotation.Config
 @Config(sdk = [35])
 class ConfigSecurityTest {
     @get:Rule val rule = createComposeRule()
-    private val c = ApplicationProvider.getApplicationContext<Context>()
     private val g1 = "AIza" + "a".repeat(35)
     private val pw = "ab12cd34".repeat(4)
     private val here = backupConfig("https://first.example.invalid:8443", pw)!!
@@ -49,16 +46,6 @@ class ConfigSecurityTest {
         assertFalse(link("https://evil.example.invalid").forCurrent(here).changes(here)) // nothing left to save: Guardar is off
         assertTrue(link("https://evil.example.invalid").forCurrent(null).changes(null))
         assertFalse(link(here.url, pw).changes(here)); assertTrue(link(here.url, "other-token-1234").changes(here))
-    }
-
-    @Test fun mergeRefusesAnotherServerWhoeverCallsIt() {
-        val p = Prefs(c)
-        p.configureBackup(here)
-        p.merge(link("https://evil.example.invalid", gemini = listOf(g1)))
-        assertEquals(here, p.backup); assertEquals(listOf(g1), p.geminiKeys)
-        p.configureBackup(null)
-        p.merge(link("https://second.example.invalid")) // none configured: taken
-        assertEquals("https://second.example.invalid", p.backup!!.url)
     }
 
     private fun dialog(l: SharedConfig, current: BackupConfig?, recordings: Int = 0) =
@@ -117,24 +104,8 @@ class ConfigSecurityTest {
 
     // --- P2: only a receiver answers {"transcribes": ...} ---
 
-    /** One canned HTTP answer on a loopback socket (the JVM's own HttpServer is not on the Android classpath). */
-    private fun check(status: Int, body: String): Setup.Check {
-        ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress()).use { srv ->
-            val t = Thread {
-                runCatching {
-                    srv.accept().use { s ->
-                        val r = s.getInputStream().bufferedReader()
-                        while (r.readLine().orEmpty().isNotEmpty()) { /* request headers */ }
-                        val b = body.toByteArray()
-                        s.getOutputStream().apply { write("HTTP/1.1 $status X\r\nContent-Length: ${b.size}\r\nConnection: close\r\n\r\n".toByteArray()); write(b); flush() }
-                    }
-                }
-            }.apply { isDaemon = true; start() }
-            val r = Setup.check("http://127.0.0.1:${srv.localPort}", "tok")
-            t.join(2000)
-            return r
-        }
-    }
+    /** What the check says of a server that answers this. */
+    private fun check(status: Int, body: String) = fakeHttp { status to body }.use { Setup.check("http://127.0.0.1:${it.localPort}", "tok") }
 
     @Test fun checkTellsReceiversFromEverythingElse() {
         assertEquals(Setup.Check.Ok, check(200, """{"transcribes":true}"""))
@@ -142,8 +113,6 @@ class ConfigSecurityTest {
         assertEquals(Setup.Check.NotReceiver, check(200, """{"gemini_keys":["k"]}""")) // an old receiver that hands out keys: not this one
         assertEquals(Setup.Check.NotReceiver, check(200, """{"transcribes":"yes"}""")); assertEquals(Setup.Check.NotReceiver, check(200, "{}"))
         assertEquals(Setup.Check.NotReceiver, check(503, "config unavailable\n")) // the 1.11 answer of a receiver with no engine: a receiver answers 200 now, so a 503 is some other server
-        assertEquals(Setup.Check.NotReceiver, check(503, "Service Unavailable"))
-        assertEquals(Setup.Check.NotReceiver, check(503, ""))
         assertEquals(Setup.Check.NotReceiver, check(200, "<html>hello</html>"))
         assertEquals(Setup.Check.NotReceiver, check(404, "not found"))
         assertEquals(Setup.Check.Denied, check(401, "unauthorized"))

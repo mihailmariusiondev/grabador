@@ -154,11 +154,9 @@ class GrabadorService : AccessibilityService() {
         prefs.everConnected = true
         prefs.repairing = false // it runs: a switch-off from now on is the person's
         Alert.clear(this)
-        getSystemService(NotificationManager::class.java).apply {
-            deleteNotificationChannel("rec")
-            // MIN: no sound, no heads-up, no status-bar icon; Android still requires the notification for a mic foreground service.
-            createNotificationChannel(NotificationChannel(CHANNEL, getString(R.string.app_name), NotificationManager.IMPORTANCE_MIN).apply { setShowBadge(false) })
-        }
+        // MIN: no sound, no heads-up, no status-bar icon; Android still requires the notification for a mic foreground service.
+        getSystemService(NotificationManager::class.java)
+            .createNotificationChannel(NotificationChannel(CHANNEL, getString(R.string.app_name), NotificationManager.IMPORTANCE_MIN).apply { setShowBadge(false) })
         listenForVoip()
         Both.watch(); Both.kick("service") // after a boot this is the first the app hears
         recover()
@@ -287,7 +285,6 @@ class GrabadorService : AccessibilityService() {
      * then goes on on the main thread. A stop that arrives meanwhile ([cancelled]) closes the capture at once: nothing is kept, as before.
      */
     private fun open(a: Act.Start, fgs: String) {
-        if (cancelled == a.id) return abandon(a.id)
         Thread({
             val r = runCatching { getSystemService(AudioManager::class.java).let { am -> Recorder(this, File(Library.pendingDir(this), "${a.id}.aac"), am, wantedInput(am), phoneCall, Both, dialling = a.kind == "saliente") } }
             handler.post {

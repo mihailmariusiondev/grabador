@@ -359,12 +359,6 @@ class SessionTest {
         assertNull(confirmed(null, url))
     }
 
-    @Test fun silenceMarks() {
-        assertNull(silence(10_000, 0))
-        assertEquals(SILENT_ALL, silence(10_000, 9_500))
-        assertEquals(SILENT_PART, silence(10_000, 3_000))
-    }
-
     @Test fun adtsTrimsHalfWrittenFrame() {
         fun frame(len: Int) = ByteArray(len).also {
             it[0] = 0xFF.toByte(); it[1] = 0xF1.toByte(); it[2] = 0x50

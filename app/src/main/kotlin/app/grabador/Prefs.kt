@@ -50,8 +50,7 @@ class Prefs(private val c: Context) {
 
     private companion object { val BACKUP_LOCK = Any() }
 
-    /** The person's own transcription keys, typed in the app or taken from a configuration link; the phone always transcribes with them. Never in the APK or the repo. */
-    /** Stored one per line. */
+    /** The person's own transcription keys, typed in the app or taken from a configuration link; the phone always transcribes with them. Never in the APK or the repo. Stored one per line. */
     var geminiKeys: List<String>
         get() = lines(sp.getString("mgemini", ""))
         set(v) = sp.edit().putString("mgemini", v.joinToString("\n") { it.trim() }).apply()
@@ -60,7 +59,7 @@ class Prefs(private val c: Context) {
     /** The languages of the person's calls ([cleanLanguages]); the phone's language until they choose. */
     var languages: List<String>
         get() = cleanLanguages(sp.getString("languages", "").orEmpty().split(','))
-        set(v) = sp.edit().putString("languages", languagesHeader(cleanLanguages(v))).apply()
+        set(v) = sp.edit().putString("languages", cleanLanguages(v).joinToString(",")).apply()
     /** How the person who records is named in the transcripts («Tu nombre»): told to Gemini when set, empty by default ([cleanName]). */
     var ownName: String
         get() = sp.getString("own_name", "").orEmpty()
@@ -113,7 +112,7 @@ class Prefs(private val c: Context) {
 
 /**
  * Facts about a recording that its file name cannot hold, keyed by its id (names before 0.6: the first 19 characters, date and
- * time). [FAILED] holds "<epoch ms>|<kind>" of attempts that recorded nothing. shortcut: sets only grow, a few bytes per entry; prune if it ever matters.
+ * time). [FAILED] holds "<epoch ms>|<kind>|<why>" (no reason before it was stored) of attempts that recorded nothing. shortcut: sets only grow, a few bytes per entry; prune if it ever matters.
  */
 class Marks(c: Context) {
     private val sp = c.getSharedPreferences("marks", Context.MODE_PRIVATE)
@@ -212,9 +211,6 @@ fun cleanName(v: String) = v.replace(Regex("[\\p{Cntrl}\"«»\\[\\]{}<>]"), " ")
 
 /** "Español, Rumano". */
 fun languagesText(codes: List<String>) = codes.joinToString(", ") { languageName(it) }
-
-/** The stored form of the languages: "es,ro". */
-fun languagesHeader(codes: List<String>) = codes.joinToString(",")
 
 /** "Spanish and Romanian", "Spanish, Romanian and English": the names in English for the model. */
 private fun englishNames(codes: List<String>): String {

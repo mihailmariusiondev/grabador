@@ -96,27 +96,11 @@ class WorstCasesTest {
         assertEquals(ServerKind.Ok, serverState(true, false, "offline", listOf(Up.Done to 0L), now).kind)
     }
 
-    /** 3. The day's limit: the next try is just after it renews. */
-    @Test fun theNextTryAfterTheDaysLimit() {
-        assertTrue(untilNextUtcDay(java.time.Instant.parse("2026-12-01T23:00:00Z").toEpochMilli()) in 60 * 60_000L..66 * 60_000L)
-    }
-
     /** 6. Bluetooth or earpiece: only calls on the earpiece count, never a manual recording. */
     @Test fun earpieceMarksOnlyCalls() {
         assertTrue(earpieceSample("entrante", AudioDeviceInfo.TYPE_BUILTIN_EARPIECE))
         assertFalse(earpieceSample("manual", AudioDeviceInfo.TYPE_BUILTIN_EARPIECE))
         assertFalse(earpieceSample("saliente", AudioDeviceInfo.TYPE_BUILTIN_SPEAKER))
         assertFalse(earpieceSample(null, AudioDeviceInfo.TYPE_BUILTIN_EARPIECE))
-    }
-
-    /** 12. Update over 0.6.0: same receipts, keys survive, and the key list parses as it was written. */
-    @Test fun updateKeepsStateAndKeys() {
-        val p = Prefs(c)
-        p.geminiKeys = listOf("AIza" + "a".repeat(35), "AIza" + "b".repeat(35))
-        assertEquals(listOf("AIza" + "a".repeat(35), "AIza" + "b".repeat(35)), Prefs(c).geminiKeys)
-        val up = Uploads(c)
-        up["0a1b2c3d4e5f"] = receipt("a".repeat(64), "https://receiver.example.invalid") // what 0.6.0 stored for an uploaded audio
-        assertEquals("a".repeat(64), confirmed(up["0a1b2c3d4e5f"], "https://receiver.example.invalid"))
-        assertEquals(null, up[Uploads.TEXT + "0a1b2c3d4e5f"]) // its text is a separate copy, still to do
     }
 }

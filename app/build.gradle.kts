@@ -91,7 +91,6 @@ dependencies {
     testImplementation("org.robolectric:robolectric:4.14.1")
     testImplementation("org.conscrypt:conscrypt-openjdk-uber:2.5.2") // already there through Robolectric: a TLS exporter for the pairing tests, which the JDK has not
     testImplementation("androidx.test:core:1.6.1")
-    testImplementation(platform("androidx.compose:compose-bom:2024.10.01"))
     testImplementation("androidx.compose.ui:ui-test-junit4")
     testImplementation("io.github.takahirom.roborazzi:roborazzi:1.60.0")
     testImplementation("io.github.takahirom.roborazzi:roborazzi-compose:1.60.0")

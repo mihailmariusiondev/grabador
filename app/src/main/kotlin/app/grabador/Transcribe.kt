@@ -9,7 +9,6 @@ import androidx.work.*
 import java.io.File
 import java.nio.ByteBuffer
 import java.time.LocalDate
-import java.time.ZoneOffset
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.flow.MutableStateFlow
 
@@ -21,9 +20,6 @@ data class GKey(val token: String)
 
 /** One encoded AAC access unit and its presentation time. */
 class Frame(val data: ByteArray, val us: Long)
-
-/** ADTS bytes of one request and the audio seconds they hold. */
-class Chunk(val bytes: ByteArray, val seconds: Double)
 
 internal val ADTS_RATES = intArrayOf(96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350)
 
@@ -38,15 +34,14 @@ fun adtsHeader(payload: Int, sampleRate: Int, channels: Int, objectType: Int = 2
 }
 
 /** All [frames] (not empty) as one ADTS stream, the audio exactly as recorded. */
-fun adtsChunk(frames: List<Frame>, sampleRate: Int, channels: Int, objectType: Int = 2): Chunk {
-    val frameUs = 1024L * 1_000_000 / sampleRate
+fun adtsChunk(frames: List<Frame>, sampleRate: Int, channels: Int, objectType: Int = 2): ByteArray {
     val out = java.io.ByteArrayOutputStream()
     for (f in frames) { out.write(adtsHeader(f.data.size, sampleRate, channels, objectType)); out.write(f.data) }
-    return Chunk(out.toByteArray(), (frames.last().us + frameUs - frames.first().us) / 1e6)
+    return out.toByteArray()
 }
 
 /** Why a transcription did not happen; the recording stays pending and is retried. */
-class TxFail(val kind: String, msg: String, /** earlier retry than the next UTC day: Gemini is back at that moment */ val retryMs: Long? = null,
+class TxFail(val kind: String, msg: String, /** Gemini is back in this many ms */ val retryMs: Long? = null,
              /** BUSY because Gemini's answers fail the checks, not because it is unreachable: asking again today would give the same */ val bad: Boolean = false) : Exception(msg) {
     /** The message for the log: "line repeated: <words of the call>" keeps only its first two words. */
     val loggable: String get() = message.orEmpty().replace(Regex("line repeated:.*"), "line repeated")
@@ -60,7 +55,6 @@ class TxFail(val kind: String, msg: String, /** earlier retry than the next UTC 
     /** Why, as a short code the screen turns into words ([reasonOf]); never the message itself, which may hold words of the call. */
     val reason: String get() = reasonOf(kind, message.orEmpty())
     companion object {
-        const val OFFLINE = "offline"  // kept for the state an older version stored: no route to the provider, retried when the network is back
         const val QUOTA = "quota"      // every Gemini key is at its daily limit or refused: retried when Gemini is back
         const val KEY = "key"          // no key at all
         const val ERROR = "error"      // anything else (5xx, 429 busy, bad answer): retried with backoff
@@ -186,7 +180,7 @@ class Transcriber(private val gemini: Gemini? = null) {
             fun say(t: String) = diag("tx piece ${Math.round(p.startS)}s/${Math.round(p.seconds)}s $t")
             fun lost(): Nothing = throw TxFail(TxFail.BUSY, "Gemini: nothing said in ${p.seconds.toInt()} s", bad = true)
             val text = store[key]?.also { used += "gemini:$m" } ?: // a piece kept from an earlier pass: this model wrote it
-                when (val r = g.transcribe(adtsChunk(p.frames, rate, channels, objectType).bytes, p.seconds, listOf(m), before, run, other)) {
+                when (val r = g.transcribe(adtsChunk(p.frames, rate, channels, objectType), p.seconds, listOf(m), before, run, other)) {
                     is Gem.Text -> {
                         say("gemini ok $m"); used += "gemini:$m"; store[busyKey] = "0"
                         shiftStamps(tidy(r.text.trim()), p.startS).also { if (it.isBlank() && keepOld && p.seconds > 90) lost(); store[key] = it }
@@ -234,7 +228,8 @@ object Tx {
     /** The record of the recording being transcribed now: the pass hands it to the transcriber so the requests land in it. */
     @Volatile private var current: TxRun? = null
     /** A new recording wants a pass: the by-hand re-transcriptions and [Agreed] yield at their next recording. */
-    @Volatile private var urgent = false
+    @Volatile internal var urgent = false
+        private set
     /** Texts replaced by a re-transcription are kept here: filesDir/texto/old/<name>.<epoch ms>.txt (Search and the backup only read the .txt files directly in texto). */
     private const val OLD = "old"
     private const val REDO = "redo"
@@ -272,7 +267,7 @@ object Tx {
         }, Runnable::run)
     }
 
-    /** Queue a pass when the network is up; [delayMs] for the daily limit (next UTC day). */
+    /** Queue a pass when the network is up; [delayMs]: until Gemini is back, or at once after the pass that ends. */
     fun kick(c: Context, delayMs: Long = 0) = enqueue(c, delayMs, if (delayMs > 0) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP, expedited = false)
 
     private fun enqueue(c: Context, delayMs: Long, policy: ExistingWorkPolicy, expedited: Boolean) {
@@ -283,9 +278,6 @@ object Tx {
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 60, TimeUnit.SECONDS).build())
     }
-
-    /** A new recording arrived while a pass ran: the pass that ends queues the next one. */
-    internal fun pendingUrgent() = urgent
 
     /** The «Volver a transcribir» action: [name] is queued for Gemini whatever made its text. */
     fun redo(c: Context, name: String) {
@@ -315,16 +307,12 @@ object Tx {
         val engine = Transcriber(gemini)
         val models = gemini?.models ?: GEMINI_MODELS
         diag("tx pass: recordings=${recs.size} withText=${recs.count { file(c, it.name).isFile }} geminiKeys=${keys.size}")
-        val failed = transcribePending(c, recs, states, stopped) { r ->
-            overModels(models) { m -> Library.frames(c, r.uri) { rate, ch, obj, frames -> engine.transcribeRecording(frames, rate, ch, obj, FilePieces(pieces(c, r.key)), m, silent = soundless(c, r), run = current, other = other(r)) } } to info(engine)
-        }
+        fun write(r: Library.Rec, keepOld: Boolean = false) =
+            overModels(models) { m -> Library.frames(c, r.uri) { rate, ch, obj, frames -> engine.transcribeRecording(frames, rate, ch, obj, FilePieces(pieces(c, r.key)), m, keepOld = keepOld, silent = soundless(c, r), run = current, other = other(r)) } } to info(engine)
+        val failed = transcribePending(c, recs, states, stopped) { r -> write(r) }
         if (failed != null && !noModelLeft(failed)) return failed // Gemini itself is down or out: the same answer would come for the next recording
         if (gemini == null) return failed
-        val down = redoAll(c, recs, states, stopped) { r ->
-            val keepOld = text(c, r.name).orEmpty().isNotBlank()
-            val text = overModels(models) { m -> Library.frames(c, r.uri) { rate, ch, obj, frames -> engine.transcribeRecording(frames, rate, ch, obj, FilePieces(pieces(c, r.key)), m, keepOld = keepOld, silent = soundless(c, r), run = current, other = other(r)) } }
-            text to info(engine)
-        }
+        val down = redoAll(c, recs, states, stopped) { r -> write(r, keepOld = text(c, r.name).orEmpty().isNotBlank()) }
         if (down != null) return down
         Agreed.pass(c, recs, Agreed.gemini(keys, ledger, prefs.languages), ledger.pacificDay(), c.packageManager.getPackageInfo(c.packageName, 0).lastUpdateTime) { stopped() || urgent }
         return failed // a recording left without a usable model still asks for a later pass
@@ -360,7 +348,7 @@ object Tx {
                 states[r.key] = e.kind
                 Feed.add(Feed.TX_FAIL, e.reason)
                 if (noModelLeft(e)) { skipped = skipped ?: e; continue }
-                if (e.kind != TxFail.ERROR) return e
+                return e
             } catch (e: Exception) {
                 diag("tx ${tag(r.key)} error", e)
                 tx.end(c, null, e)
@@ -423,7 +411,7 @@ object Tx {
             if (e.retryMs == null) ruledOut = true
             last = e
         }
-        throw (last ?: TxFail(TxFail.KEY, "no model")).let { if (it.kind == TxFail.MODEL) it.final(ruledOut) else it }
+        throw last!!.final(ruledOut) // [models] is never empty
     }
 
     /** The loudest sample recorded for [r] never rose above the noise floor ([silence] says SILENT_ALL); an unknown peak (-1: made before 1.5.0) is not silence. */
@@ -463,10 +451,10 @@ class TxWorker(private val c: Context, p: WorkerParameters) : Worker(c, p) {
         Tx.listener = { p -> if (p != null && !refused && !isStopped) foreground(p) }
         val fail = try { Tx.runAll(c, ::isStopped) } finally { Tx.listener = null }
         TxNotice.waiting(c, fail)
-        if (Tx.pendingUrgent() && !isStopped) Tx.kick(c, 1) // a recording saved during this pass: the next pass starts as this one ends
+        if (Tx.urgent && !isStopped) Tx.kick(c, 1) // a recording saved during this pass: the next pass starts as this one ends
         when (fail?.kind) {
             null -> Result.success()
-            TxFail.QUOTA -> { Tx.kick(c, fail!!.retryMs ?: untilNextUtcDay()); Result.success() }
+            TxFail.QUOTA -> { Tx.kick(c, fail!!.retryMs!!); Result.success() }
             TxFail.KEY -> Result.success() // new keys, typed or from a configuration link, queue a pass
             else -> Result.retry()
         }
@@ -475,11 +463,6 @@ class TxWorker(private val c: Context, p: WorkerParameters) : Worker(c, p) {
     private fun foreground(p: TxProgress) {
         runCatching { setForegroundAsync(TxNotice.info(c, p)).get() }.onFailure { refused = true; diag("tx foreground refused, the pass goes on without it", it) }
     }
-}
-
-fun untilNextUtcDay(now: Long = System.currentTimeMillis()): Long {
-    val next = java.time.Instant.ofEpochMilli(now).atZone(ZoneOffset.UTC).toLocalDate().plusDays(1).atStartOfDay().toInstant(ZoneOffset.UTC).toEpochMilli()
-    return next - now + 5 * 60_000
 }
 
 /** AAC track of [uri] as frames, with MediaExtractor (https://developer.android.com/reference/android/media/MediaExtractor). */

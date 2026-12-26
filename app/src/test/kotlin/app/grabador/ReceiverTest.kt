@@ -6,7 +6,6 @@ import java.io.IOException
 import java.net.ServerSocket
 import java.net.Socket
 import java.nio.file.Files
-import java.security.MessageDigest
 import kotlin.random.Random
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -52,7 +51,6 @@ class ReceiverTest {
 
     @After fun stop() { procs.forEach { it.destroy(); it.waitFor() } }
 
-    private fun sha(b: ByteArray) = MessageDigest.getInstance("SHA-256").digest(b).joinToString("") { "%02x".format(it) }
     private fun job(name: String, b: ByteArray) = Job(name, "audio/$name.m4a") { ByteArrayInputStream(b) }
     private fun pass(jobs: List<Job>, up: Store, dev: String?, wire: Wire = HttpWire(url, "t0k")) = runPass(jobs, up, url, wire, dev, partBytes = 50_000, chunkFrom = 100_000)
     private fun data(u: String = url) = File(dir, "data" + u.substringAfterLast(':'))

@@ -11,7 +11,7 @@ import java.util.*
 /** What the service must do next. */
 sealed interface Act {
     data object None : Act
-    /** Open the microphone for recording [id]; [kind] (entrante | saliente | llamada | manual) and [number] are frozen here. */
+    /** Open the microphone for recording [id]; [kind] (entrante | saliente | llamada | voip | manual) and [number] are frozen here. */
     data class Start(val id: String, val kind: String, val number: String?, val auto: Boolean) : Act
     /** [by] says who ended it (the log and the saved record name it): button | bubble | notification | call_end | voip_end | phone_call (one answered over an internet call) | died | service_end. */
     data class Stop(val id: String, val by: String) : Act
@@ -264,7 +264,7 @@ fun confirmedAt(state: String?, url: String): Long? = fields(state, url)?.getOrN
 /** Notify only when recording broke: the service ran once and now is off in Settings or not running. */
 fun accessibilityAlert(everConnected: Boolean, enabled: Boolean, running: Boolean) = everConnected && !(enabled && running)
 
-/** Below 1 GB free the screen warns before the next recording (a 64 kbit/s hour is ~29 MB, a full disk cuts it short). */
+/** Below 1 GB free the screen warns before the next recording (a 24 kbit/s hour is ~11 MB, a full disk cuts it short). */
 const val LOW_SPACE = 1_000_000_000L
 
 /** One 2-second route sample counts towards [EARPIECE_MARK_MS]: a call (never a manual recording) on the earpiece. */

@@ -89,7 +89,6 @@ class SetupTest {
         assertEquals("Español, Rumano", languagesText(listOf("es", "ro")))
         assertTrue(LANGUAGE_CHOICES.size >= 30 && LANGUAGE_CHOICES.all { Regex("[a-z]{2,3}").matches(it) } && LANGUAGE_CHOICES.toSet().size == LANGUAGE_CHOICES.size)
         assertEquals("Spanish", languageName("es", java.util.Locale.ENGLISH))
-        assertTrue(geminiPrompt(listOf("es", "ro")).endsWith("The speakers use Spanish and Romanian, possibly mixed in the same sentence."))
     }
 
     @Test fun deviceNamesAreSafeReadableAndUnique() {

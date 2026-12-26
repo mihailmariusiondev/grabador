@@ -7,7 +7,6 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import app.grabador.ui.*
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -30,11 +29,6 @@ class PlayerTest {
 
     private fun button(says: String) = rule.onNode(hasContentDescription(says) and hasClickAction())
     private fun place() = rule.onNodeWithTag("dock").fetchSemanticsNode().boundsInRoot to rule.onNodeWithTag("main").fetchSemanticsNode().boundsInRoot
-
-    /** The poll writes a new PlayerUi every 200 ms while playing: an unchanged one must be equal, so the dock does not redraw for nothing. */
-    @Test fun anUnchangedPlayerStateIsEqual() {
-        assertEquals(PlayerUi(true, 42_000, 192_000), PlayerUi(true, 42_000, 192_000)); assertTrue(PlayerUi(true, 42_000, 192_000) != PlayerUi(false, 42_000, 192_000))
-    }
 
     @Test fun theThreeStatesTakeTheSamePlaceAndEachHasItsOneButton() {
         show()

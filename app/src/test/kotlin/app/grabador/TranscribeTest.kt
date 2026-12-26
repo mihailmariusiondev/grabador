@@ -22,10 +22,9 @@ class TranscribeTest {
         val frameUs = 1024L * 1_000_000 / rate
         val frames = (0 until 400).map { i -> Frame(ByteArray(180) { (i % 251).toByte() }, i * frameUs) }
         val c = adtsChunk(frames, rate, 1)
-        assertEquals(400 * 187, c.bytes.size)
-        assertEquals(400 * frameUs / 1e6, c.seconds, 1e-6)
+        assertEquals(400 * 187, c.size)
         val f = File.createTempFile("chunk", ".aac")
-        f.writeBytes(c.bytes); assertEquals(c.bytes.size.toLong(), adtsEnd(f)) // whole ADTS frames only
+        f.writeBytes(c); assertEquals(c.size.toLong(), adtsEnd(f)) // whole ADTS frames only
         val (r, ch, back) = adtsFrames(f)
         assertEquals(rate, r); assertEquals(1, ch)
         assertTrue(back.toList().zip(frames).all { (a, b) -> a.data.contentEquals(b.data) }) // the payloads untouched, in order
@@ -65,8 +64,7 @@ private fun adtsFrames(f: File): Triple<Int, Int, Sequence<Frame>> {
         var pos = 0; var i = 0L
         while (pos + 7 <= b.size) {
             val len = ((b[pos + 3].toInt() and 3) shl 11) or ((b[pos + 4].toInt() and 0xFF) shl 3) or ((b[pos + 5].toInt() and 0xE0) shr 5)
-            val head = if (b[pos + 1].toInt() and 1 == 1) 7 else 9
-            yield(Frame(b.copyOfRange(pos + head, pos + len), i * 1024 * 1_000_000 / rate))
+            yield(Frame(b.copyOfRange(pos + 7, pos + len), i * 1024 * 1_000_000 / rate))
             pos += len; i++
         }
     }

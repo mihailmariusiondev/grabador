@@ -53,10 +53,8 @@ class ModelTest {
         assertEquals(ServerKind.Ok, serverState(true, false, null, listOf(ok), now).kind)
         assertEquals(ServerKind.Offline, serverState(true, false, null, listOf(ok, wait, bad), now).kind)
         assertEquals(ServerKind.Token, serverState(true, true, "token", listOf(ok), now).kind)
-        assertEquals(ServerKind.Failed, serverState(true, true, "error", listOf(ok, wait, bad), now).kind)
-        assertEquals(1, serverState(true, true, "error", listOf(ok, wait, bad), now).n)
-        assertEquals(ServerKind.Failed, serverState(true, true, "ok", listOf(Up.Conflict to 0L), now).kind)
-        assertEquals(2, serverState(true, true, "ok", listOf(wait, wait), now).n)
+        assertEquals(ServerKind.Pending, serverState(true, true, "error", listOf(ok, wait, bad), now).kind)
+        assertEquals(ServerKind.Pending, serverState(true, true, "ok", listOf(Up.Conflict to 0L), now).kind)
     }
 
     @Test fun places() {

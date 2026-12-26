@@ -3,7 +3,6 @@ package app.grabador
 import android.content.Context
 import android.net.Uri
 import androidx.test.core.app.ApplicationProvider
-import java.net.InetAddress
 import java.net.ServerSocket
 import java.util.Collections
 import org.json.JSONArray
@@ -33,7 +32,7 @@ class AgreedTest {
 
     private var server: ServerSocket? = null
     private val bodies = Collections.synchronizedList(mutableListOf<JSONObject>())
-    private val heads = Collections.synchronizedList(mutableListOf<List<String>>())
+    private val seen = Collections.synchronizedList(mutableListOf<Seen>())
     private var answer: (Int) -> Pair<Int, String> = { 200 to good } // of the n-th request (0-based): status and the model's text
     private var finish = "STOP"
     private val updated = 1_000_000_000_000L // texts written before this are the old ones
@@ -41,19 +40,11 @@ class AgreedTest {
     private var ledger = Ledger(c.getSharedPreferences("l${System.nanoTime()}", Context.MODE_PRIVATE)) { day }
 
     @Before fun start() {
-        val s = ServerSocket(0, 50, InetAddress.getLoopbackAddress()); server = s
-        Thread {
-            while (!s.isClosed) (runCatching { s.accept() }.getOrNull() ?: break).use { k ->
-                val inp = java.io.DataInputStream(k.getInputStream().buffered())
-                fun line(): String { val sb = StringBuilder(); while (true) { val b = inp.read(); if (b < 0 || b == 10) return sb.toString().trimEnd('\r'); sb.append(b.toChar()) } }
-                val head = generateSequence { line() }.takeWhile { it.isNotEmpty() }.toList()
-                val body = ByteArray(head.first { it.startsWith("content-length", true) }.substringAfter(':').trim().toInt()).also(inp::readFully)
-                val (code, said) = answer(bodies.size)
-                heads += head; bodies += JSONObject(body.decodeToString())
-                val out = (if (code == 200) JSONObject().put("candidates", JSONArray().put(JSONObject().put("finishReason", finish).put("content", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", said)))))).toString() else said).toByteArray()
-                k.getOutputStream().write("HTTP/1.1 $code X\r\nContent-Length: ${out.size}\r\nConnection: close\r\n\r\n".toByteArray() + out)
-            }
-        }.apply { isDaemon = true }.start()
+        server = fakeHttp { r ->
+            val (code, said) = answer(bodies.size)
+            seen += r; bodies += JSONObject(r.body.decodeToString())
+            code to if (code == 200) JSONObject().put("candidates", JSONArray().put(JSONObject().put("finishReason", finish).put("content", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", said)))))).toString() else said
+        }
     }
     @After fun stop() { server?.close() }
 
@@ -70,8 +61,8 @@ class AgreedTest {
     @Test fun theRequestAsksTheLightestModelForAListWithTheKeyOnlyInItsHeader() {
         Prefs(c).ownName = "Ana"
         pass(listOf(rec(1)))
-        assertEquals("POST /v1beta/models/gemini-3.6-flash:generateContent HTTP/1.1", heads.single()[0]) // no key in the address
-        assertTrue(heads.single().any { it.equals("x-goog-api-key: key-one", true) })
+        assertEquals("POST /v1beta/models/gemini-3.6-flash:generateContent HTTP/1.1", seen.single().line) // no key in the address
+        assertEquals("key-one", seen.single().headers["x-goog-api-key"])
         val conf = bodies.single().getJSONObject("generationConfig")
         assertEquals("application/json", conf.getString("responseMimeType")); assertEquals("ARRAY", conf.getJSONObject("responseSchema").getJSONObject("properties").getJSONObject("points").getString("type")); assertEquals(0, conf.getInt("temperature"))
         val parts = bodies.single().getJSONArray("contents").getJSONObject(0).getJSONArray("parts")

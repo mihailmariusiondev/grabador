@@ -311,7 +311,7 @@ fun Block(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> 
 @Composable
 fun TextAction(text: String, enabled: Boolean = true, onClick: () -> Unit) = TextButton(pressed(text, onClick), Modifier.heightIn(min = Size.touch), enabled) { Text(text, style = Type.strong) }
 
-/** A question with what it changes, the one button that does it, and Cancelar. [no] null = only an answer to read. */
+/** A question with what it changes, the one button that does it, and Cancelar. Without [no], only an answer to read. */
 @Composable
 fun Ask(title: String, yes: String, close: () -> Unit, enabled: Boolean = true, no: Boolean = true, go: () -> Unit, content: @Composable ColumnScope.() -> Unit) = AlertDialog(
     onDismissRequest = pressed("$title: closed", close),
