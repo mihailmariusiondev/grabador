@@ -29,7 +29,6 @@ class ConfigSecurityTest {
     @get:Rule val rule = createComposeRule()
     private val c = ApplicationProvider.getApplicationContext<Context>()
     private val g1 = "AIza" + "a".repeat(35)
-    private val tok = "t".repeat(40)
     private val pw = "ab12cd34".repeat(4)
     private val here = backupConfig("https://first.example.invalid:8443", pw)!!
     private fun link(url: String, token: String = pw, gemini: List<String> = emptyList()) = SharedConfig(backupConfig(url, token), gemini)
@@ -72,7 +71,7 @@ class ConfigSecurityTest {
         rule.onNodeWithText("Se copiarán tus 3 grabaciones y sus textos a este servidor.").assertExists()
         rule.onNodeWithText("Claves de Gemini: ${mask(g1)}, ${mask(key2)}").assertExists()
         rule.onNodeWithText("Guardar").assertIsEnabled()
-        assertTrue(rule.onAllNodesWithTextCount(g1) == 0 && rule.onAllNodesWithTextCount(tok) == 0) // never the secrets
+        assertTrue(rule.onAllNodesWithTextCount(g1) == 0 && rule.onAllNodesWithTextCount(pw) == 0) // never the secrets
     }
 
     @Test fun theDialogRefusesAnotherServerAndKeepsTheKeys() {

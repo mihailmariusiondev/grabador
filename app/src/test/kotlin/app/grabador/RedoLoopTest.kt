@@ -77,6 +77,13 @@ class RedoLoopTest {
         states[a.key] = "redo"; pass(listOf(a)) { "good" }; assertEquals(false, told())
     }
 
+    @Test fun aRedoThatCannotReadItsFileIsToldAndNotAskedAgainByItself() {
+        val a = rec(3); val b = rec(2)
+        assertNull(pass(listOf(a, b)) { r -> if (r.key == a.key) throw NoSuchElementException("no AAC track") else "new" })
+        assertNull(states[a.key]); assertTrue(states[Tx.WHY + a.key]!!.startsWith("error|"))
+        assertEquals("old 3", Tx.text(c, a.name)); assertEquals("new", Tx.text(c, b.name))
+    }
+
     @Test fun anUnreachableGeminiEndsThePassAndTheRequestWaitsForTheNextOne() {
         val a = rec(3); val b = rec(2)
         val e = pass(listOf(a, b)) { throw TxFail(TxFail.BUSY, "Gemini: HTTP 503") }

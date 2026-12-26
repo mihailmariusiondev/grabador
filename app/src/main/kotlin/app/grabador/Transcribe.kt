@@ -50,8 +50,13 @@ class TxFail(val kind: String, msg: String, /** earlier retry than the next UTC 
              /** BUSY because Gemini's answers fail the checks, not because it is unreachable: asking again today would give the same */ val bad: Boolean = false) : Exception(msg) {
     /** The message for the log: "line repeated: <words of the call>" keeps only its first two words. */
     val loggable: String get() = message.orEmpty().replace(Regex("line repeated:.*"), "line repeated")
-    /** What the pass reports once no model is left: the day's limit when the model is out until [retryMs], else busy. */
-    fun final() = TxFail(if (retryMs != null) QUOTA else BUSY, message.orEmpty(), retryMs, bad)
+    /**
+     * What the pass reports once no model is left: the day's limit when the last model is out until [retryMs] and so were the others, else busy. [ruledOut]: another one gave up on this recording
+     * alone, so the day is not over for the rest.
+     */
+    fun final(ruledOut: Boolean = false) =
+        if (ruledOut && retryMs != null) TxFail(BUSY, "ruled out, and the rest are out: $message", retryMs, bad)
+        else TxFail(if (retryMs != null) QUOTA else BUSY, message.orEmpty(), retryMs, bad)
     /** Why, as a short code the screen turns into words ([reasonOf]); never the message itself, which may hold words of the call. */
     val reason: String get() = reasonOf(kind, message.orEmpty())
     companion object {
@@ -325,8 +330,8 @@ object Tx {
         return failed // a recording left without a usable model still asks for a later pass
     }
 
-    /** Every model of one recording was ruled out (bad answers, or busy for too long): this recording waits, the others in the pass go on. */
-    private fun noModelLeft(e: TxFail) = e.kind == TxFail.BUSY && e.bad
+    /** No model left for one recording (bad answers, or busy for too long, with or without the rest out for the day, see [TxFail.final]): this recording waits, the others in the pass go on. */
+    private fun noModelLeft(e: TxFail) = e.kind == TxFail.BUSY && (e.bad || e.retryMs != null)
 
     /**
      * Every published recording without a text, newest first, one at a time: [work] gives its text and who made it. Returns the failure that stopped the pass, or the first
@@ -391,11 +396,14 @@ object Tx {
                 // a by-hand redo keeps its REDO mark on busy or offline (that mark is what asks again on the next pass); the code says why it waits
                 states[WHY + r.key] = "${e.reason}|${System.currentTimeMillis()}"
                 if (e.bad) { states[r.key] = null; continue } // its answers fail the checks, asking again would give the same: once is enough, the rest go on
+                if (noModelLeft(e)) continue // no model left for this one today: it keeps its mark, the rest go on
                 return if (e.kind == TxFail.QUOTA || e.kind == TxFail.KEY) null else e // Gemini out for the day or no key: nothing to retry before tomorrow; busy or offline: a later pass
             } catch (e: Exception) {
                 diag("retx ${tag(r.key)} error", e)
                 tx.end(c, null, e)
-                continue // unreadable file: it keeps the text it has
+                states[WHY + r.key] = "error|${System.currentTimeMillis()}"
+                states[r.key] = null // unreadable file or failed write: it keeps the text it has, told once and not asked again by itself
+                continue
             } finally {
                 current = null
                 publish(null)
@@ -408,13 +416,14 @@ object Tx {
     /** [work] on each of [models] in order, the whole recording each time; a [TxFail.MODEL] (this model cannot finish) moves to the next model, any other failure ends the pass. When none is left, the last one's [TxFail.final]. */
     internal fun overModels(models: List<String>, work: (String) -> String): String {
         var last: TxFail? = null
+        var ruledOut = false
         for (m in models) try { return work(m) } catch (e: TxFail) {
             if (e.kind != TxFail.MODEL) throw e
             diag("tx model $m cannot finish (${e.loggable}): the whole recording starts again on the next one")
-            Feed.add(Feed.MODEL_NEXT, m)
+            if (e.retryMs == null) ruledOut = true
             last = e
         }
-        throw (last ?: TxFail(TxFail.KEY, "no model")).let { if (it.kind == TxFail.MODEL) it.final() else it }
+        throw (last ?: TxFail(TxFail.KEY, "no model")).let { if (it.kind == TxFail.MODEL) it.final(ruledOut) else it }
     }
 
     /** The loudest sample recorded for [r] never rose above the noise floor ([silence] says SILENT_ALL); an unknown peak (-1: made before 1.5.0) is not silence. */

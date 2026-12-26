@@ -245,7 +245,6 @@ object Feed {
     const val SAVED = "saved"
     const val TX_OK = "tx_ok"
     const val TX_FAIL = "tx_fail"
-    const val MODEL_NEXT = "model_next"
     const val SYNC = "sync"
 
     class Event(val at: Long, val what: String, val arg: String)

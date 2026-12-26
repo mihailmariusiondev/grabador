@@ -88,7 +88,7 @@ class WorstCasesTest {
         assertEquals(ServerKind.Pending, serverState(true, true, "ok", fresh, now).kind)
         val stale = serverState(true, true, "ok", listOf(Up.Pending to now - day - 1), now)
         assertEquals(ServerKind.Stale, stale.kind); assertFalse(stale.silent)
-        assertEquals(ServerKind.Stale, serverState(true, false, "offline", listOf(Up.Pending to now - 2 * day), now).kind) // even with no network
+        assertEquals(ServerKind.Offline, serverState(true, false, "offline", listOf(Up.Pending to now - 2 * day), now).kind) // no network: that, not the age of the copy
         val down = serverState(true, true, "offline", fresh, now)
         assertEquals(ServerKind.Unreachable, down.kind); assertTrue(down.silent)
         assertEquals(ServerKind.Offline, serverState(true, false, "offline", fresh, now).kind)

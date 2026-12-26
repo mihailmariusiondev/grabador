@@ -39,6 +39,7 @@ NAME = re.compile(r"^[0-9A-Za-z_+-][0-9A-Za-z_+.-]{0,119}$")  # no leading dot
 DEVICE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 RESERVED = {".", "..", "audio", "texto", "incoming", "state", "parts"}  # the root's own folders (the old legacy ones included) can never be a device
 HEX = re.compile(r"^[0-9a-f]{64}$")
+DIGITS = re.compile(r"[0-9]{1,18}")  # not isdigit(): it takes "²", which int() refuses
 RID = re.compile(r"_([0-9a-f]{12})\.(m4a|txt)$")
 SLOTS = threading.BoundedSemaphore(4)  # uploads at once; more get 503 and the phone retries
 PART_MAX, PARTS_MAX, PART_TTL, PARTS_BUDGET = 8 << 20, 64, 7 * 86400, 4 << 30  # one part (what the phone sends), parts per file (64 x 8 MiB covers MAX), staging lifetime, staging bytes in all
@@ -93,7 +94,14 @@ def have(d):
 
 
 def staged():
-    return sum(p.stat().st_size for p in PARTS.rglob("*") if p.is_file())
+    total = 0
+    for p in PARTS.rglob("*"):
+        try:
+            if p.is_file():
+                total += p.stat().st_size
+        except FileNotFoundError:  # another upload finished or replaced it meanwhile
+            pass
+    return total
 
 
 def archive_name(final):
@@ -196,10 +204,10 @@ class H(BaseHTTPRequestHandler):
             return self.reply(401, "unauthorized")
         final, want, length = self.target(), self.headers.get("X-Sha256", "").lower(), self.headers.get("Content-Length", "")
         lo, hi = {"texto": (0, TEXT_MAX), "log": (0, LOG_MAX)}.get(final.parent.name, (1, MAX)) if final else (1, MAX)  # a silent call's transcript is empty; audio never is
-        if not final or not HEX.match(want) or not length.isdigit() or self.headers.get("Transfer-Encoding") \
+        if not final or not HEX.match(want) or not DIGITS.fullmatch(length) or self.headers.get("Transfer-Encoding") \
                 or len(self.headers.get_all("Content-Length")) != 1 or not lo <= int(length) <= hi:
             self.close_connection = True  # the body was not read: do not parse it as the next request
-            return self.reply(400 if not length.isdigit() or int(length) <= hi else 413, "bad request")
+            return self.reply(400 if not DIGITS.fullmatch(length) or int(length) <= hi else 413, "bad request")
         part = self.part_header()
         replace = self.headers.get("X-Replace")
         if replace is not None and (replace != "1" or part or final.parent.name == "audio"):  # only a whole text or log can replace one
@@ -223,7 +231,7 @@ class H(BaseHTTPRequestHandler):
         i, n, ps = (self.headers.get(k) for k in ("X-Part", "X-Parts", "X-Part-Sha256"))
         if i is None and n is None and ps is None:
             return None
-        if not (i and n and i.isdigit() and n.isdigit() and ps and HEX.match(ps.lower())) or not 2 <= int(n) <= PARTS_MAX or int(i) >= int(n):
+        if not (i and n and DIGITS.fullmatch(i) and DIGITS.fullmatch(n) and ps and HEX.match(ps.lower())) or not 2 <= int(n) <= PARTS_MAX or int(i) >= int(n):
             return False
         return int(i), int(n), ps.lower()
 

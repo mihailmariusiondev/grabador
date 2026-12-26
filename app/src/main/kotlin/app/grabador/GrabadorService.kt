@@ -68,6 +68,8 @@ class GrabadorService : AccessibilityService() {
     private val brain = Brain()
     private var recorder: Recorder? = null
     private var cancelled: String? = null // a stop that arrived while the start was still waiting for Android's foreground answer
+    /** The recording whose second foreground try is queued ([promote]). */
+    private var waiting: String? = null
     @Volatile private var callState = TelephonyManager.CALL_STATE_IDLE
     private var numberListening = false
     private var listening = false
@@ -201,6 +203,7 @@ class GrabadorService : AccessibilityService() {
         connected = false
         handler.removeCallbacksAndMessages(null)
         brain.id?.let { act(brain.userStop(it, "service_end")) } // the file is closed and saved by its own thread
+        waiting?.let { waiting = null; abandon(it) } // its second foreground try left with the queue: nothing else would close that start
         if (modeListening) getSystemService(AudioManager::class.java).removeOnModeChangedListener(modeListener)
         modeListening = false
         if (listening) getSystemService(TelephonyManager::class.java).unregisterTelephonyCallback(callback)
@@ -265,6 +268,7 @@ class GrabadorService : AccessibilityService() {
      * The retry is kept until a phone shows whether it works: a success is recorded on the recording ([Fact.fgs] = "bubble"), a failure is its row.
      */
     private fun promote(a: Act.Start, retried: Boolean) {
+        if (retried) waiting = null
         if (cancelled == a.id) return abandon(a.id)
         val ok = try {
             startForeground(NOTIF_ID, notification(a.id), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE); true
@@ -273,7 +277,7 @@ class GrabadorService : AccessibilityService() {
         }
         when {
             ok -> open(a, if (retried) "bubble" else "direct")
-            !retried -> { forceBubble = true; syncBubble(); handler.postDelayed({ promote(a, retried = true) }, 500) } // the window needs a moment to count as visible
+            !retried -> { forceBubble = true; syncBubble(); waiting = a.id; handler.postDelayed({ promote(a, retried = true) }, 500) } // the window needs a moment to count as visible
             else -> fail(a, R.string.fgs_refused, "fgs")
         }
     }

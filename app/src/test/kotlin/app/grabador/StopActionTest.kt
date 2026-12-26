@@ -30,6 +30,17 @@ class StopActionTest {
         assertFalse(file.exists())
     }
 
+    /** Android refuses the foreground start and the service goes before the second try: that start is still closed. */
+    @Test @Config(shadows = [RefusedForeground::class]) fun aServiceThatEndsBeforeTheSecondTryClosesTheStart() {
+        shadowOf(c as android.app.Application).grantPermissions(Manifest.permission.RECORD_AUDIO)
+        Library.busy.clear()
+        val s = org.robolectric.Robolectric.buildService(GrabadorService::class.java).create().get()
+        s.userStart()
+        assertEquals(1, Library.busy.size) // waiting for the second try
+        s.onDestroy()
+        assertEquals(0, Library.busy.size)
+    }
+
     @Test fun eachRecordingHasItsOwnStopIntentCarryingItsOwnId() {
         val a = stopAction(c, "0a1b2c3d4e5f")
         val b = stopAction(c, "1a1b2c3d4e5f")
@@ -37,4 +48,10 @@ class StopActionTest {
         assertEquals("0a1b2c3d4e5f", shadowOf(a).savedIntent.getStringExtra(GrabadorService.EXTRA_ID))
         assertEquals("1a1b2c3d4e5f", shadowOf(b).savedIntent.getStringExtra(GrabadorService.EXTRA_ID))
     }
+}
+
+@org.robolectric.annotation.Implements(android.app.Service::class)
+class RefusedForeground : org.robolectric.shadows.ShadowService() {
+    @org.robolectric.annotation.Implementation
+    override fun startForeground(id: Int, notification: android.app.Notification?, type: Int): Unit = throw SecurityException("refused")
 }

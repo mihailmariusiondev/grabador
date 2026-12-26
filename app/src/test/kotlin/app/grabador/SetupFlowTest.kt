@@ -96,6 +96,9 @@ class SetupFlowTest {
         assertEquals(ServerResult.Denied, verdict(null, Server(ServerKind.Token, 1)))
         assertEquals(ServerResult.Offline, verdict(null, Server(ServerKind.Offline, 1)))
         assertEquals(ServerResult.Unreachable, verdict(null, Server(ServerKind.Unreachable, 1)))
+        val old = listOf<Pair<Up, Long>>(Up.Pending to 0L)
+        assertEquals(ServerResult.Unreachable, verdict(null, serverState(true, true, "offline", old, now = 2 * STALE_MS))) // waiting over a day and not answering
+        assertEquals(ServerResult.Offline, verdict(null, serverState(true, false, "offline", old, now = 2 * STALE_MS)))
         assertEquals(ServerResult.Denied, verdict(ServerResult.Denied, Server(ServerKind.Ok))) // an imported server that was just refused
     }
 

@@ -157,9 +157,9 @@ fun serverState(hasToken: Boolean, online: Boolean, last: String?, ups: List<Pai
         !hasToken -> Server(ServerKind.Unset)
         last == "token" -> Server(ServerKind.Token, waiting.size)
         waiting.isEmpty() -> Server(ServerKind.Ok)
-        waiting.any { now - it.second > STALE_MS } -> Server(ServerKind.Stale, waiting.size, online && last == "offline")
-        online && last == "offline" -> Server(ServerKind.Unreachable, waiting.size, true)
-        !online -> Server(ServerKind.Offline, waiting.size)
+        !online -> Server(ServerKind.Offline, waiting.size) // before Stale: with no network the receiver is not what is missing
+        waiting.any { now - it.second > STALE_MS } -> Server(ServerKind.Stale, waiting.size, last == "offline")
+        last == "offline" -> Server(ServerKind.Unreachable, waiting.size, true)
         failed > 0 -> Server(ServerKind.Failed, failed)
         else -> Server(ServerKind.Pending, waiting.size)
     }
@@ -264,6 +264,7 @@ fun verdict(check: ServerResult?, s: Server): ServerResult = check ?: when (s.ki
     ServerKind.Token -> ServerResult.Denied
     ServerKind.Offline -> ServerResult.Offline
     ServerKind.Unreachable -> ServerResult.Unreachable
+    ServerKind.Stale -> if (s.silent) ServerResult.Unreachable else ServerResult.Ok
     else -> ServerResult.Ok
 }
 

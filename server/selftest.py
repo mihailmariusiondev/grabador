@@ -47,7 +47,8 @@ def req(method, name, data=b"", sha=None, auth="Bearer t0k", headers=None):
 
 def raw(head_lines, body=b""):
     s = socket.create_connection(("127.0.0.1", port), timeout=10)
-    s.sendall(("\r\n".join(head_lines) + "\r\n\r\n").encode() + body)
+    head_lines = [head_lines[0], f"X-Device: {DEV}", *head_lines[1:]]
+    s.sendall(("\r\n".join(head_lines) + "\r\n\r\n").encode("latin-1") + body)
     return s
 
 
@@ -96,7 +97,7 @@ c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
 c.request("HEAD", f"/audio/{n}", headers={"Authorization": "Bearer t0k", "X-Device": DEV})  # no X-Sha256 at all
 r = c.getresponse(); assert r.status == 409 and r.getheader("X-Sha256") is None; c.close()
 
-for cl in ("abc", "-5", "0", "1e3"):  # bad Content-Length
+for cl in ("abc", "-5", "0", "1e3", "\xb2", "9" * 5000):  # bad Content-Length
     s = raw([f"PUT /audio/{n} HTTP/1.1", "Host: x", "Authorization: Bearer t0k", f"X-Sha256: {sha}", f"Content-Length: {cl}"])
     assert status(s) == 400, cl
 s = raw([f"PUT /audio/b{n} HTTP/1.1", "Host: x", "Authorization: Bearer t0k", f"X-Sha256: {sha}"])  # missing
@@ -105,6 +106,21 @@ s = raw([f"PUT /audio/b{n} HTTP/1.1", "Host: x", "Authorization: Bearer t0k", f"
 assert status(s) == 400
 s = raw([f"PUT /audio/b{n} HTTP/1.1", "Host: x", "Authorization: Bearer t0k", f"X-Sha256: {sha}", f"Content-Length: {receiver.MAX + 1}"])
 assert status(s) == 413
+
+# a part removed by another upload between the listing and the look at it: not counted, no error
+class Gone:
+    def is_file(self):
+        return True
+
+    def stat(self):
+        raise FileNotFoundError
+
+
+real_parts, receiver.PARTS = receiver.PARTS, type("Tree", (), {"rglob": lambda self, pattern: [Gone()]})()
+try:
+    assert receiver.staged() == 0
+finally:
+    receiver.PARTS = real_parts
 
 # interrupted body: the client sends a tenth and disappears; nothing is published, the temp file is gone
 s = raw([f"PUT /audio/cut{n} HTTP/1.1", "Host: x", "Authorization: Bearer t0k", f"X-Sha256: {sha}", f"Content-Length: {len(data)}"], data[:10_000])
