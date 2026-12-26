@@ -162,9 +162,9 @@ class H(BaseHTTPRequestHandler):
         got = self.headers.get("Authorization", "").encode()
         return any([hmac.compare_digest(got, ("Bearer " + t).encode()) for t in tokens()])  # a list, not a generator: every password is compared
 
-    def target(self, texto=False):
+    def target(self):
         m = re.fullmatch(r"/(audio|texto|log)/([^/]+)\.(m4a|txt|log)", self.path)
-        if not m or EXT[m[1]] != m[3] or not NAME.match(m[2]) or (texto and m[1] != "texto"):
+        if not m or EXT[m[1]] != m[3] or not NAME.match(m[2]):
             return None
         dev = self.headers.get("X-Device", "")
         if not DEVICE.fullmatch(dev) or dev.lower() in RESERVED:
@@ -184,8 +184,8 @@ class H(BaseHTTPRequestHandler):
         final = self.target()
         if not final:
             return self.reply(400, "bad request")
+        want = self.headers.get("X-Sha256", "").lower()
         if not final.is_file():
-            want = self.headers.get("X-Sha256", "").lower()
             if HEX.match(want):  # a chunked upload asks which parts are already here
                 self.send_response(404)
                 self.send_header("X-Have", ",".join(map(str, have(stage(final, want)))))
@@ -193,7 +193,6 @@ class H(BaseHTTPRequestHandler):
                 self.end_headers()
                 return
             return self.reply(404, "missing")
-        want = self.headers.get("X-Sha256", "").lower()
         if HEX.match(want) and hmac.compare_digest(sha_file(final).encode(), want.encode()):
             return self.reply(200, want, sha=want)
         self.reply(409, "conflict")  # other bytes, or a caller that did not say which it holds: no hash either way

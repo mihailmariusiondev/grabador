@@ -3,7 +3,7 @@
 Ephemeral port, temp dir; audio and text uploads, races, cut bodies, headers, 401, HEAD, X-Device folders, /config, chunked uploads,
 the tokens file, add-phone and the phone's log files (replaced in place, never archived or read back, kept 30 days). The receiver never transcribes and serves no text or audio.
 Every request carries X-Device (the phone always sends it) unless a test passes {"X-Device": None}."""
-import base64, hashlib, http.client, io, json, os, re, shutil, socket, subprocess, sys, tempfile, threading, time
+import base64, hashlib, http.client, json, os, re, socket, subprocess, sys, tempfile, threading, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -228,13 +228,11 @@ stored = Path(tmp.name, cdev, "audio", cn)
 assert stored.read_bytes() == big and oct(stored.stat().st_mode & 0o777) == "0o600"
 assert have_of(cn, big, cdev) == (200, None, bsha) and not list(PARTS.iterdir()) and settle(lambda: not list(INCOMING.iterdir()))  # staging cleaned
 assert put_part(cn, big, 2, 3, cut[2], cdev)[:2] == (200, bsha) and not list(PARTS.iterdir())  # a late repeat of a published file's part: its answer, no staging
-# the file exists with other bytes: 409 with the stored hash at once, the stored file stays, nothing is staged
+# the file exists with other bytes: 409 at once and no hash, the stored file stays, nothing is staged
 other = os.urandom(300_000)
 ocut = [other[i:i + 150_000] for i in range(0, len(other), 150_000)]
 r = put_part(cn, other, 0, 2, ocut[0], cdev)
 assert r[0] == 409 and bsha not in r[1] and stored.read_bytes() == big and not list(PARTS.iterdir())
-# same bytes again after publishing = 200 with the stored hash
-assert put_part(cn, big, 0, 3, cut[0], cdev)[:2] == (200, bsha) and stored.read_bytes() == big and not list(PARTS.iterdir())
 # the file appears while parts of another version wait (assembly meets it): 409, staging dropped
 tn = "2026-03-05_10-00-00_manual_0123456789c5.m4a"
 assert put_part(tn, other, 0, 2, ocut[0], cdev)[0] == 200
