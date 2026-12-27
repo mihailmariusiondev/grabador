@@ -68,7 +68,7 @@ class AdvancedActions(
     val removeKey: (Int) -> Unit = {},
     /** Stops copying to the server; nothing is deleted anywhere. */
     val removeServer: () -> Unit = {},
-    /** Turns the copy of the notifications on or off, or opens Android's screen for the access it lacks. */
+    /** Turns the copy of the notifications on or off; on, it opens Android's screen for the access if it lacks it. */
     val notices: () -> Unit = {},
     /** Reads the clipboard and asks the person to confirm the configuration link it holds. */
     val paste: () -> Unit = {},

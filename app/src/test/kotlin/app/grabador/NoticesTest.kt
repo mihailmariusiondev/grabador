@@ -120,6 +120,38 @@ class NoticesTest {
         assertEquals(1, c.packageManager.getPackageInfo(c.packageName, android.content.pm.PackageManager.GET_SERVICES).services!!.count { it.permission == "android.permission.BIND_NOTIFICATION_LISTENER_SERVICE" && !it.exported })
     }
 
+    @Test fun whatTheOldRulesLeftReadable() {
+        fun m(s: String) = Mask.item("com.example.chat", "", s, emptyList()).text
+        assertEquals("cuenta [IBAN]", m("cuenta es91 2100 0418 4502 0005 1332"))
+        assertTrue("melon" !in m("Tu contraseña temporal es melon"))
+        assertTrue("abcdef" !in m("Enlace: HTTPS://example.com?t=abcdef"))
+        assertEquals("código a las 10:15", m("código\u0000b\u0000 a las 10:15").replace("b ", " "))
+    }
+
+    @Test fun aNameTakenOnTheServerDoesNotHoldTheRest() {
+        val q = NoticeQueue(Files.createTempDirectory("notices").toFile())
+        q.add(JSONObject().put("n", 1))
+        val name = q.cut().single().name
+        val wire = Wire { r -> if (r.path == "avisos/$name") Reply(409, "conflict") else if (r.method == "HEAD") Reply(404, "") else Reply(200, r.headers["X-Sha256"]!!) }
+        assertFalse(Notices.send(q.cut(), wire, "phone-1"))
+        assertTrue(Notices.send(q.cut(), wire, "phone-1"))
+        assertEquals(0, q.cut().size)
+    }
+
+    @Test fun oneAlertWhenAndroidStopsTelling() {
+        val nm = c.getSystemService(NotificationManager::class.java)
+        org.robolectric.Shadows.shadowOf(c as android.app.Application).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        fun alerts() = nm.activeNotifications.size
+        Notices.check(c, 0); assertEquals("off", 0, alerts())
+        Prefs(c).notices = true; Prefs(c).configureBackup(backupConfig("https://receiver.example.invalid", "ab12cd34".repeat(4)))
+        Notices.check(c, 0); assertEquals(1, alerts()); assertTrue(Prefs(c).noticesAlerted)
+        nm.cancelAll(); Notices.check(c, 0); assertEquals("told once", 0, alerts())
+        org.robolectric.Shadows.shadowOf(nm).setNotificationListenerAccessGranted(Notices.component(c), true)
+        val s = Robolectric.buildService(NoticeService::class.java).create().get()
+        s.onListenerConnected(); Notices.check(c, 0); assertFalse(Prefs(c).noticesAlerted)
+        s.onListenerDisconnected(); Notices.check(c, 0); assertEquals(1, alerts())
+    }
+
     private object HandlerLooper {
         fun of(s: NoticeService): Looper = (NoticeService::class.java.getDeclaredField("work").apply { isAccessible = true }.get(s) as android.os.Handler).looper
     }

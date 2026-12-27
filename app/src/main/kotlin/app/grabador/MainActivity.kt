@@ -357,8 +357,7 @@ private fun App(link: Uri?, playback: Playback, clearLink: () -> Unit) {
                         { i -> uiLog("key removed ${keys.getOrNull(i)?.label}"); prefs.geminiKeys = prefs.geminiKeys.filterIndexed { j, _ -> j != i }; tick++ },
                         { applyServer(null) },
                         {
-                            val lacks = prefs.notices && !Notices.allowed(ctx)
-                            if (!lacks) prefs.notices = !prefs.notices
+                            prefs.notices = !prefs.notices
                             uiLog("setting notices=${prefs.notices}")
                             if (prefs.notices && !Notices.allowed(ctx)) ctx.noticeAccess()
                             tick++

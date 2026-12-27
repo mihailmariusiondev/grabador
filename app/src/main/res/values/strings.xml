@@ -182,7 +182,7 @@
     <string name="notices">Notificaciones</string>
     <string name="notices_off">No se copian</string>
     <string name="notices_on">Se copian al llegar</string>
-    <string name="notices_no_access">Falta el permiso: toca</string>
+    <string name="notices_no_access">Falta el permiso</string>
     <string name="server_disconnect">Desconectar</string>
     <string name="server_disconnect_what">Dejar de copiar allí</string>
     <string name="v_checking">Comprobando la conexión…</string>

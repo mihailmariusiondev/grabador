@@ -19,6 +19,7 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -62,7 +63,7 @@ internal class NoticeBook(private val own: String) {
     }
 
     /** Everything that left the screen while nobody listened. */
-    fun gone(present: Set<String>) { shown.keys.retainAll(present) }
+    fun gone(present: Set<String>) { shown.keys.retainAll(present); if (present.isEmpty()) children.clear() }
 
     private fun why(reason: Int) = when (reason) {
         NotificationListenerService.REASON_CLICK -> "opened"
@@ -108,21 +109,23 @@ internal object Mask {
         "sign.?in|log.?in|inicia(?:r)? sesi|iniciar? sesi|enlace|reset|restablec|magic link|acceso")
     private val LONE_CODE = rx("(?<![\\d.,:/€$-])\\b\\d{6,8}\\b(?![.,:/]\\d)", false) // six to eight digits alone: always a likely code
     private val CARD = rx("\\b(?:\\d[ -]?){12,18}\\d\\b", false)
-    private val IBAN = rx("\\b[A-Z]{2}\\d{2}(?:[ -]?[A-Z0-9]{4}){3,7}(?:[ -]?[A-Z0-9]{1,4})?\\b", false)
-    private val URL = rx("https?://\\S+|\\b\\S+\\.\\S+/\\S+", false)
+    private val IBAN = rx("\\b[A-Z]{2}\\d{2}(?:[ -]?[A-Z0-9]{4}){3,7}(?:[ -]?[A-Z0-9]{1,4})?\\b")
+    private val URL = rx("https?://\\S+|\\b\\S+\\.\\S+/\\S+")
     private val CODE_TOKEN = rx("\\b[\\w-]*\\d[\\w-]*\\b", false)
     private val KEEP = rx("(?:[€$]\\s?)\\d[\\d.,]*|\\d[\\d.,]*\\s?(?:€|eur\\b|euros?\\b|ron\\b|lei\\b|\\$|usd\\b)|\\b\\d{1,2}:\\d{2}\\b|\\b\\d{1,2}/\\d{1,2}(?:/\\d{2,4})?\\b")
     private const val SECRET = "password|contraseña|contrasena|parola|clave|pin|token"
     private val SECRET_AFTER = rx("((?:$SECRET)\\s*(?:[:=]|\\b(?:es|is|este|e)\\b)?\\s*)\\S+")
+    private val SECRET_IS = rx("((?:$SECRET)\\b[^:=\\n]{1,30}\\b(?:es|is|este|e)\\b\\s*)\\S+") // «la contraseña temporal es X»
     private val SECRET_LINE = rx("((?:$SECRET)\\b[^:=\\n]{0,30}[:=]\\s*)[^\\n]+") // «contraseña temporal: X»
     private val KEPT = Regex("\u0000([a-j]+)\u0000")
 
     fun text(s: String, full: Boolean = false): String {
-        val out = LONE_CODE.replace(CARD.replace(IBAN.replace(s, "[IBAN]"), "[tarjeta]"), "[código]")
+        val out = LONE_CODE.replace(CARD.replace(IBAN.replace(s.replace("\u0000", ""), // the mark of [KEPT]
+            "[IBAN]"), "[tarjeta]"), "[código]")
         if (!full && !CODE_TALK.containsMatchIn(out)) return out
         val kept = mutableListOf<String>()
         val held = KEEP.replace(out) { kept += it.value; "\u0000${(kept.size - 1).toString().map { d -> 'a' + (d - '0') }.joinToString("")}\u0000" } // letters, so CODE_TOKEN leaves them
-        val covered = CODE_TOKEN.replace(URL.replace(SECRET_AFTER.replace(SECRET_LINE.replace(held, "$1[oculto]"), "$1[oculto]"), "[enlace]"), "[código]")
+        val covered = CODE_TOKEN.replace(URL.replace(SECRET_AFTER.replace(SECRET_IS.replace(SECRET_LINE.replace(held, "$1[oculto]"), "$1[oculto]"), "$1[oculto]"), "[enlace]"), "[código]")
         return KEPT.replace(covered) { kept[it.groupValues[1].map { c -> '0' + (c - 'a') }.joinToString("").toInt()] }
     }
 
@@ -185,6 +188,7 @@ internal object Notices {
             try {
                 val d = digest(f::inputStream)
                 val (code, body) = upload(wire, "avisos/${f.name}", device, d, f::inputStream)
+                if (code == 409) { f.renameTo(File(f.parentFile, "${f.name.removeSuffix(".jsonl")}-${d.sha.take(8)}.jsonl")); diag("notices: that name was taken on the server, sent again under another"); return false } // a clock set back
                 if (classify(code, body, d.sha) != Outcome.Ok) { diag("notices not taken HTTP $code waiting=${files.size - i}"); return false }
                 f.delete()
             } catch (e: IOException) { diag("notices not sent ${AppLog.why(e)} waiting=${files.size - i}"); return false }
@@ -222,12 +226,16 @@ class NoticeService : NotificationListenerService() {
     private val book by lazy { NoticeBook(packageName) }
     private val net = Executors.newSingleThreadExecutor()
     private val sending = Runnable {
-        net.execute { // not on [work]: a slow server must not keep the next notification from being written
-            runCatching { if (!Notices.send(this)) Sync.kick(this) }.onFailure { diag("sending the notices failed", it) } // the backup pass waits for a network and takes them along
-            if (lock.isHeld && !waiting) lock.release()
-        }
         waiting = false
+        busy.incrementAndGet()
+        runCatching {
+            net.execute { // not on [work]: a slow server must not keep the next notification from being written
+                runCatching { if (!Notices.send(this)) Sync.kick(this) }.onFailure { diag("sending the notices failed", it) } // the backup pass waits for a network and takes them along
+                if (busy.decrementAndGet() == 0 && !waiting && lock.isHeld) lock.release()
+            }
+        }.onFailure { diag("the notices wait for the next pass", it) } // the service is closing
     }
+    private val busy = AtomicInteger()
     @Volatile private var waiting = false
     private val lock by lazy { getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "grabador:notices").apply { setReferenceCounted(false) } }
 
@@ -258,7 +266,7 @@ class NoticeService : NotificationListenerService() {
 
     /** [f] on the service's thread, when the copy is on; a failure costs one line of the copy, never the service. */
     private fun on(delay: Long = 0, f: () -> Unit) {
-        work.postDelayed({ runCatching { if (Notices.on(Prefs(this))) f() }.onFailure { diag("a notification could not be kept", it) } }, delay)
+        work.postDelayed({ runCatching { if (Notices.on(Prefs(this))) f() else book.gone(emptySet()) }.onFailure { diag("a notification could not be kept", it) } }, delay)
     }
 
     private fun keep(row: JSONObject?) {
@@ -275,7 +283,7 @@ class NoticeService : NotificationListenerService() {
         val flags = n.notification.flags
         return Shown(
             n.packageName, n.key, n.groupKey.takeIf { n.isGroup }, words(Notification.EXTRA_TITLE), words(Notification.EXTRA_BIG_TEXT).ifEmpty { words(Notification.EXTRA_TEXT) },
-            x.getCharSequenceArray(Notification.EXTRA_TEXT_LINES).orEmpty().filterNotNull().map { it.toString().take(MAX) }, n.notification.`when`.takeIf { it > 0 } ?: n.postTime,
+            x.getCharSequenceArray(Notification.EXTRA_TEXT_LINES).orEmpty().filterNotNull().take(50).map { it.toString().take(MAX) }, n.notification.`when`.takeIf { it > 0 } ?: n.postTime,
             summary = flags and Notification.FLAG_GROUP_SUMMARY != 0, ongoing = n.isOngoing, progress = x.getInt(Notification.EXTRA_PROGRESS_MAX) > 0 || x.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE),
         )
     }
