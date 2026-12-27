@@ -353,6 +353,16 @@ for i in range(2):
     t = Path(tmp.name, "incoming", f"dup{i}.part"); t.write_bytes(b"new d")
     receiver.H.supersede(None, t, dupf); t.unlink(missing_ok=True)
 assert dupf.read_bytes() == b"new d" and [p.read_bytes() for p in OLD.iterdir() if p.name.startswith(tn + "d.")] == [b"old d"]
+# notifications: JSON lines in their own folder, stored once, never replaced, in parts or served back
+nd = {"Authorization": "Bearer t0k", "X-Device": "phone-n"}
+row = b'{"type": "notification"}\n'
+def notice(body, name="/avisos/1800000000000.jsonl", **h):
+    k = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    k.request("PUT", name, body=body, headers={**nd, "X-Sha256": hashlib.sha256(body).hexdigest(), **h})
+    return k.getresponse().status
+assert notice(row) == 200 and notice(row) == 200 and Path(tmp.name, "phone-n", "avisos", "1800000000000.jsonl").read_bytes() == row
+assert notice(b"other") == 409 and notice(b"other", **{"X-Replace": "1"}) == 400 and notice(b"") == 400 and notice(row, "/avisos/1.txt") == 400
+assert get("/avisos/1800000000000.jsonl")[0] == 404
 # a text is one request (the phone sends it whole): parts could add up past TEXT_MAX
 assert req("PUT", tn + "m.txt", b"x", headers={**PT, "X-Part": "0", "X-Parts": "2", "X-Part-Sha256": hashlib.sha256(b"x").hexdigest()})[0] == 400
 

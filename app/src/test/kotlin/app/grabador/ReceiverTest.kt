@@ -56,6 +56,15 @@ class ReceiverTest {
     private fun data(u: String = url) = File(dir, "data" + u.substringAfterLast(':'))
     private fun stored(dev: String?, name: String) = File(data(), (dev?.let { "$it/" } ?: "") + "audio/$name.m4a")
 
+    @Test fun notificationsLandInTheirOwnFolder() {
+        val q = NoticeQueue(File(dir, "phone"))
+        q.add(org.json.JSONObject().put("type", "notification"))
+        val f = q.cut().single()
+        assertTrue(Notices.send(listOf(f), HttpWire(url, "t0k"), "phone-1"))
+        assertEquals("{\"type\":\"notification\"}\n", File(data(), "phone-1/avisos/${f.name}").readText())
+        assertTrue(!f.exists())
+    }
+
     @Test fun smallAndPartedFilesLandWithTheSameHash() {
         val small = Random(1).nextBytes(10_000)
         val big = Random(2).nextBytes(230_000) // 5 parts of 50,000 bytes, the last 30,000

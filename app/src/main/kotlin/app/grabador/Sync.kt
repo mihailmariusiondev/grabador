@@ -85,6 +85,7 @@ class SyncWorker(private val c: Context, p: WorkerParameters) : Worker(c, p) {
         val prefs = Prefs(c)
         val target = prefs.backup ?: return@traced Result.success()
         val url = target.url
+        Notices.send(c) { isStopped }
         val up = Uploads(c)
         val recs = Library.list(c, 100_000)
         val jobs = recs.flatMap { r ->
@@ -151,6 +152,7 @@ internal object Watch {
             running = serviceWithin(10_000) || (Repair.run(c) && serviceWithin(10_000))
         }
         diagState(c, "watch")
+        runCatching { Notices.check(c) }.onFailure { diag("notices check failed", it) }
         Alert.check(c, accessibilityOn(c), running)
     }
 }
@@ -180,10 +182,11 @@ internal object Beat {
     }
 
     fun run(c: Context) {
-        diag("beat") { mapOf("device" to device(c), "accessibility_service" to accessibilityOn(c), "service" to tried { GrabadorService.instance?.all() }, "both" to tried { Both.all() }, "log_sent" to Uploads(c)[LOG_AT]?.substringBefore(' ')?.toLongOrNull()) }
+        diag("beat") { mapOf("device" to device(c), "accessibility_service" to accessibilityOn(c), "service" to tried { GrabadorService.instance?.all() }, "both" to tried { Both.all() }, "notices" to tried { mapOf("on" to Notices.on(Prefs(c)), "access" to Notices.allowed(c), "listening" to (NoticeService.instance != null)) }, "log_sent" to Uploads(c)[LOG_AT]?.substringBefore(' ')?.toLongOrNull()) }
         runCatching { Watch.run(c) }.onFailure { diag("beat: the watch failed", it) }
         val prefs = Prefs(c)
         val target = prefs.backup ?: return
+        Notices.send(c)
         sendLogs(c, Uploads(c), target.url, HttpWire(target.url, target.token), prefs.device, { prefs.backup != target }, every = LOG_EVERY_MS / 2) // not a second copy right after a pass sent one
     }
 

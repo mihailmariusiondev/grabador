@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.1.0
+
+- **Copy the phone's notifications to your server** (**Avanzado › Notificaciones**; off until you switch it on, and Android asks for the access). Each one is written on the phone the moment it appears, and again when it goes away, also with the screen off; without network they wait. Codes, passwords, links next to them, cards and account numbers are covered before anything is written, and every number in bank, wallet and password apps. The copy of a group's summary, a progress bar that moves on and a repeated notification are left out. If Android stops telling the app, one notification says so.
+- Server: `receiver.py` takes them at `PUT /avisos/<time>.jsonl` and files them in the phone's `avisos` folder, one JSON object a line. Update it before you switch the copy on.
+
 ## 2.0.3
 
 - **Xiaomi phones**: opening the camera with little memory free ended the app, sometimes for minutes. It now declares what those phones ask of an accessibility app to leave it alone. Nothing vibrates.

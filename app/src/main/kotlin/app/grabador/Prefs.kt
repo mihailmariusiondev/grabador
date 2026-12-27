@@ -100,6 +100,14 @@ class Prefs(private val c: Context) {
     var alerted: Boolean
         get() = sp.getBoolean("alerted", false)
         set(v) = sp.edit().putBoolean("alerted", v).apply()
+    /** Copy the phone's notifications to the server ([NoticeService]); never on by itself, and not part of a shared configuration. */
+    var notices: Boolean
+        get() = sp.getBoolean("notices", false)
+        set(v) = sp.edit().putBoolean("notices", v).apply()
+    /** The one "notifications are not being copied" notification is out. */
+    var noticesAlerted: Boolean
+        get() = sp.getBoolean("notices_alerted", false)
+        set(v) = sp.edit().putBoolean("notices_alerted", v).apply()
     /** [Repair] took the service out of the enabled list and has not put it back yet. On disk before the list changes: the process may be killed in between. */
     var repairing: Boolean
         get() = sp.getBoolean("repairing", false)

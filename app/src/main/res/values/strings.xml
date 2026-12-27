@@ -179,6 +179,10 @@
     <string name="sync_title">Copias en un servidor</string>
     <string name="type_server">Conectar un servidor</string>
     <string name="type_server_what">Opcional: guarda allí copias</string>
+    <string name="notices">Notificaciones</string>
+    <string name="notices_off">No se copian</string>
+    <string name="notices_on">Se copian al llegar</string>
+    <string name="notices_no_access">Falta el permiso: toca</string>
     <string name="server_disconnect">Desconectar</string>
     <string name="server_disconnect_what">Dejar de copiar allí</string>
     <string name="v_checking">Comprobando la conexión…</string>
@@ -259,6 +263,8 @@
     <string name="save_failed">No se pudo guardar la última grabación. El audio sigue en el móvil y se reintenta solo.</string>
     <string name="need_mic">Falta el permiso de micrófono: ábrelo en la app</string>
     <string name="alert_channel">Avisos</string>
+    <string name="notices_alert_title">Las notificaciones NO se están copiando</string>
+    <string name="notices_alert_body">Toca y apaga y enciende el acceso de Grabador.</string>
     <string name="alert_title">Las llamadas NO se están grabando</string>
     <string name="alert_body">Android apagó la accesibilidad de Grabador. Toca para volver a activarla.</string>
     <string name="side_wifi">Conéctate a la wifi de casa o toca para ver qué falta.</string>

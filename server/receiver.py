@@ -10,6 +10,7 @@ GET /config (same token) answers {"transcribes": false} (what a phone checks to 
 A text may be empty (a silent call) and at most TEXT_MAX; audio is 1 byte to MAX.
 A re-transcribed text replaces the stored one only with `X-Replace: 1` on a plain PUT of a /texto path: the stored text first gets a second name, <device>/texto/old/<name>.<UTC time>.txt
 (a hard link, then the new bytes take the name atomically), so no version is ever lost and `old/` is not reachable through any route.
+PUT /avisos/<time>.jsonl holds notifications of a phone whose owner switched that copy on: JSON lines, 1 byte to TEXT_MAX, never replaced; what reads them may take the file away (the phone sends each one once).
 Long recordings (Cloudflare's Free plan caps a request body at 100 MB) go in parts of at most PART_MAX: PUT with `X-Part: i`, `X-Parts: n`, `X-Part-Sha256` (this part) and
 `X-Sha256` (the whole file). Parts wait in <GRABADOR_DIR>/parts/<key>/ (survives a restart, swept after 7 days, at most PARTS_BUDGET bytes in all); the request that completes the set
 assembles them in incoming/, verifies the whole sha256 and publishes with link() like any other upload. `HEAD` with the whole `X-Sha256` answers 404 plus
@@ -32,7 +33,7 @@ BIND = os.environ.get("GRABADOR_BIND", "127.0.0.1:8080")
 DATA = Path(os.environ.get("XDG_DATA_HOME") or HOME / ".local/share")
 ROOT = Path(os.environ.get("GRABADOR_DIR") or DATA / "grabador")
 INCOMING, PARTS = ROOT / "incoming", ROOT / "parts"
-EXT = {"audio": "m4a", "texto": "txt", "log": "log"}
+EXT = {"audio": "m4a", "texto": "txt", "log": "log", "avisos": "jsonl"}
 MAX, TEXT_MAX, LOG_MAX = 500 * 1024 * 1024, 1 << 20, 8 << 20
 LOG_DAYS, LOG_DAY = 30, re.compile(r"grabador-(\d{4}-\d\d-\d\d)(-\d+)?\.log")
 NAME = re.compile(r"^[0-9A-Za-z_+-][0-9A-Za-z_+.-]{0,119}$")  # no leading dot
@@ -163,7 +164,7 @@ class H(BaseHTTPRequestHandler):
         return any([hmac.compare_digest(got, ("Bearer " + t).encode()) for t in tokens()])  # a list, not a generator: every password is compared
 
     def target(self):
-        m = re.fullmatch(r"/(audio|texto|log)/([^/]+)\.(m4a|txt|log)", self.path)
+        m = re.fullmatch(r"/(audio|texto|log|avisos)/([^/]+)\.(m4a|txt|log|jsonl)", self.path)
         if not m or EXT[m[1]] != m[3] or not NAME.match(m[2]):
             return None
         dev = self.headers.get("X-Device", "")
@@ -202,14 +203,14 @@ class H(BaseHTTPRequestHandler):
             self.close_connection = True  # the body was not read: do not parse it as the next request
             return self.reply(401, "unauthorized")
         final, want, length = self.target(), self.headers.get("X-Sha256", "").lower(), self.headers.get("Content-Length", "")
-        lo, hi = {"texto": (0, TEXT_MAX), "log": (0, LOG_MAX)}.get(final.parent.name, (1, MAX)) if final else (1, MAX)  # a silent call's transcript is empty; audio never is
+        lo, hi = {"texto": (0, TEXT_MAX), "log": (0, LOG_MAX), "avisos": (1, TEXT_MAX)}.get(final.parent.name, (1, MAX)) if final else (1, MAX)  # a silent call's transcript is empty; audio never is
         if not final or not HEX.match(want) or not DIGITS.fullmatch(length) or self.headers.get("Transfer-Encoding") \
                 or len(self.headers.get_all("Content-Length")) != 1 or not lo <= int(length) <= hi:
             self.close_connection = True  # the body was not read: do not parse it as the next request
             return self.reply(400 if not DIGITS.fullmatch(length) or int(length) <= hi else 413, "bad request")
         part = self.part_header()
         replace = self.headers.get("X-Replace")
-        if replace is not None and (replace != "1" or part or final.parent.name == "audio"):  # only a whole text or log can replace one
+        if replace is not None and (replace != "1" or part or final.parent.name not in ("texto", "log")):  # only a whole text or log can replace one
             self.close_connection = True
             return self.reply(400, "bad request")
         if part is False or (part and (final.parent.name != "audio" or not 0 < int(length) <= PART_MAX)):  # a text or a log is one request: parts could add up past TEXT_MAX / LOG_MAX

@@ -186,13 +186,16 @@ class SetupFlowTest {
     @Test fun theServerIsOptionalAndIsNeverDroppedByOneTap() {
         val did = mutableListOf<String>()
         var s by mutableStateOf<ServerView?>(null)
-        rule.setContent { AppTheme(false) { AdvancedScreen(all, BothView(BothState.Off), emptyList(), s, AdvancedActions(removeServer = { did += "removed" }, open = { did += "$it" })) } }
-        assertEquals(1, rule.count("Opcional", sub = true)); press("Conectar un servidor")
+        var notices by mutableStateOf(NoticesView.Off)
+        rule.setContent { AppTheme(false) { AdvancedScreen(all, BothView(BothState.Off), emptyList(), s, AdvancedActions(removeServer = { did += "removed" }, notices = { did += "notices" }, open = { did += "$it" }), notices) } }
+        assertEquals(1, rule.count("Opcional", sub = true)); assertEquals(0, rule.count("Notificaciones")); press("Conectar un servidor")
         s = server; rule.waitForIdle()
         assertEquals(1, rule.count("receiver.example.invalid")); assertEquals(0, rule.count("Opcional", sub = true))
         press("Desconectar"); assertEquals(1, rule.count("¿Desconectar del servidor?")); assertEquals(listOf("Server"), did)
         rule.onNode(hasText("Desconectar").and(hasAnyAncestor(isDialog()))).performClick()
         assertEquals(listOf("Server", "removed"), did)
+        press("Notificaciones"); assertEquals("notices", did.last())
+        notices = NoticesView.NoAccess; rule.waitForIdle(); assertEquals(1, rule.count("Falta el permiso", sub = true))
         s = ServerView(server.origin, ServerResult.Denied); rule.waitForIdle(); assertEquals(1, rule.count("No acepta la contraseña"))
     }
 

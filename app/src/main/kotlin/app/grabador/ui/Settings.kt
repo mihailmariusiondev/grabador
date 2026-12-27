@@ -68,6 +68,8 @@ class AdvancedActions(
     val removeKey: (Int) -> Unit = {},
     /** Stops copying to the server; nothing is deleted anywhere. */
     val removeServer: () -> Unit = {},
+    /** Turns the copy of the notifications on or off, or opens Android's screen for the access it lacks. */
+    val notices: () -> Unit = {},
     /** Reads the clipboard and asks the person to confirm the configuration link it holds. */
     val paste: () -> Unit = {},
     val guide: () -> Unit = {},
@@ -76,9 +78,12 @@ class AdvancedActions(
     val open: (Panel) -> Unit = {},
 )
 
+/** The copy of the notifications: off, on, or on without the access Android asks the person for. */
+enum class NoticesView(val now: Int) { Off(R.string.notices_off), On(R.string.notices_on), NoAccess(R.string.notices_no_access) }
+
 /** Everything technical, in plain words. [server] null = none saved. */
 @Composable
-fun AdvancedScreen(perms: Perms, both: BothView, keys: List<KeyRow>, server: ServerView?, a: AdvancedActions) = Page {
+fun AdvancedScreen(perms: Perms, both: BothView, keys: List<KeyRow>, server: ServerView?, a: AdvancedActions, notices: NoticesView = NoticesView.Off) = Page {
     var removing by rememberSaveable { mutableStateOf<Int?>(null) }
     var disconnecting by rememberSaveable { mutableStateOf(false) }
     removing?.let { i -> Ask(stringResource(R.string.key_remove_title), stringResource(R.string.key_remove), { removing = null }, go = { removing = null; a.removeKey(i) }) { Text(stringResource(R.string.key_remove_body)) } }
@@ -109,6 +114,7 @@ fun AdvancedScreen(perms: Perms, both: BothView, keys: List<KeyRow>, server: Ser
             if (server == null) listOf(Option(Icons.Outlined.Dns, stringResource(R.string.type_server), stringResource(R.string.type_server_what)) { a.open(Panel.Server) })
             else listOf(
                 Option(Icons.Outlined.Dns, java.net.URI(server.origin).rawAuthority, serverText(server), alert = !server.checking && server.verdict.needsPerson) { a.open(Panel.Server) },
+                Option(Icons.Outlined.Notifications, stringResource(R.string.notices), stringResource(notices.now), notices != NoticesView.Off, alert = notices == NoticesView.NoAccess, go = a.notices),
                 Option(Icons.Outlined.LinkOff, stringResource(R.string.server_disconnect), stringResource(R.string.server_disconnect_what)) { disconnecting = true },
             ),
         )

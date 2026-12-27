@@ -93,6 +93,12 @@ private fun Context.appSettings() { uiLog("app settings"); open(Intent(Settings.
 /** The system's one-tap "let Grabador run in the background" dialog (REQUEST_IGNORE_BATTERY_OPTIMIZATIONS); the app's settings page if the ROM has no such dialog. */
 private fun Context.batteryExemption() { if (!open(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))) appSettings() }
 
+/** Android's screen with this app's access to notifications, or the list of all apps where the phone has no screen of one. */
+private fun Context.noticeAccess() {
+    val own = Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS).putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME, Notices.component(this).flattenToString())
+    if (!open(own)) open(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+}
+
 /** Xiaomi/HyperOS autostart list; falls back to the app's own settings page on other ROMs. */
 private fun Context.autostart() { if (!open(Intent().setComponent(ComponentName("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity")))) appSettings() }
 
@@ -349,12 +355,21 @@ private fun App(link: Uri?, playback: Playback, clearLink: () -> Unit) {
                         back, askPerm, { uiLog("autostart"); ctx.autostart() }, ctx::appSettings,
                         bothActions { if (it == BothStep.Perms) askPerm(if (perms.accessibility) Perm.Notifications else Perm.Accessibility) else { Both.look("step"); ctx.openBoth(it) } },
                         { i -> uiLog("key removed ${keys.getOrNull(i)?.label}"); prefs.geminiKeys = prefs.geminiKeys.filterIndexed { j, _ -> j != i }; tick++ },
-                        { applyServer(null) }, paste, { screens.go(screen, SETUP) },
+                        { applyServer(null) },
+                        {
+                            val lacks = prefs.notices && !Notices.allowed(ctx)
+                            if (!lacks) prefs.notices = !prefs.notices
+                            uiLog("setting notices=${prefs.notices}")
+                            if (prefs.notices && !Notices.allowed(ctx)) ctx.noticeAccess()
+                            tick++
+                        },
+                        paste, { screens.go(screen, SETUP) },
                         {
                             uiLog("share log")
                             scope.launch { withContext(Dispatchers.IO) { runCatching { FileProvider.getUriForFile(ctx, "${ctx.packageName}.logs", AppLog.combined(ctx)) }.onFailure { diag("log share failed", it) }.getOrNull() }?.let { ctx.share("text/plain", stream = it) } }
                         },
                     ) { panel = it },
+                    when { !prefs.notices -> NoticesView.Off; Notices.allowed(ctx) -> NoticesView.On; else -> NoticesView.NoAccess },
                 )
                 else -> HomeScreen(items, query, found, issue, today, prefs.ownName, { dock(issue != null && query.isBlank()) }, { query = it }, { screens.go(screen, SETTINGS) }, solve, open) { r, m ->
                     uiLog("hit ${tag(r.name)}", "ms" to m.ms)
