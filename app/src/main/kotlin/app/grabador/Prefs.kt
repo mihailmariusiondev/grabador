@@ -104,6 +104,12 @@ class Prefs(private val c: Context) {
     var notices: Boolean
         get() = sp.getBoolean("notices", false)
         set(v) = sp.edit().putBoolean("notices", v).apply()
+    /** The switch of each kind of [Copy]; off until the person turns it on, and never part of a shared configuration. */
+    fun copies(k: Copy) = if (k == Copy.Notices) notices else sp.getBoolean("copy_${k.name.lowercase()}", false)
+    fun copy(k: Copy, on: Boolean) { if (k == Copy.Notices) notices = on else sp.edit().putBoolean("copy_${k.name.lowercase()}", on).apply() }
+    /** Android's number of the last SMS or call already told. */
+    fun lastRow(k: Copy) = sp.getLong("row_${k.name.lowercase()}", 0)
+    fun lastRow(k: Copy, id: Long) = sp.edit().putLong("row_${k.name.lowercase()}", id).apply()
     /** The one "notifications are not being copied" notification is out. */
     var noticesAlerted: Boolean
         get() = sp.getBoolean("notices_alerted", false)

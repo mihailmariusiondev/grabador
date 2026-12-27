@@ -8,6 +8,10 @@
     <!-- after a reinstall the old recordings are another owner's rows: reading them back needs this (13+: READ_MEDIA_AUDIO, 12: READ_EXTERNAL_STORAGE) -->
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+    <!-- the copy of files and SMS to the person's own server (Avanzado): asked only when they switch it on -->
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" tools:ignore="ScopedStorage" />
+    <uses-permission android:name="android.permission.READ_SMS" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <!-- the transcription pass runs as a foreground worker with a quiet progress notification while it works (WorkManager's SystemForegroundService below) -->

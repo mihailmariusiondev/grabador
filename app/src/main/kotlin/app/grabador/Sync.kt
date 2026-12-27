@@ -85,7 +85,7 @@ class SyncWorker(private val c: Context, p: WorkerParameters) : Worker(c, p) {
         val prefs = Prefs(c)
         val target = prefs.backup ?: return@traced Result.success()
         val url = target.url
-        Notices.send(c) { isStopped }
+        PhoneCopy.pass(c) { isStopped }
         val up = Uploads(c)
         val recs = Library.list(c, 100_000)
         val jobs = recs.flatMap { r ->
@@ -152,6 +152,7 @@ internal object Watch {
             running = serviceWithin(10_000) || (Repair.run(c) && serviceWithin(10_000))
         }
         diagState(c, "watch")
+        PhoneCopy.watch(c)
         runCatching { Notices.check(c) }.onFailure { diag("notices check failed", it) }
         Alert.check(c, accessibilityOn(c), running)
     }
@@ -186,7 +187,8 @@ internal object Beat {
         runCatching { Watch.run(c) }.onFailure { diag("beat: the watch failed", it) }
         val prefs = Prefs(c)
         val target = prefs.backup ?: return
-        Notices.send(c)
+        runCatching { PhoneCopy.state(c) }.onFailure { diag("the state of the copy could not be told", it) }
+        PhoneCopy.pass(c)
         sendLogs(c, Uploads(c), target.url, HttpWire(target.url, target.token), prefs.device, { prefs.backup != target }, every = LOG_EVERY_MS / 2) // not a second copy right after a pass sent one
     }
 

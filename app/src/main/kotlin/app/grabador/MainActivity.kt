@@ -99,6 +99,9 @@ private fun Context.noticeAccess() {
     if (!open(own)) open(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
 }
 
+/** Android's screen that lets this app read every file, or the list of all apps where the phone has no screen of one. */
+private fun Context.fileAccess() { if (!open(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName")))) open(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)) }
+
 /** Xiaomi/HyperOS autostart list; falls back to the app's own settings page on other ROMs. */
 private fun Context.autostart() { if (!open(Intent().setComponent(ComponentName("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity")))) appSettings() }
 
@@ -215,6 +218,7 @@ private fun App(link: Uri?, playback: Playback, clearLink: () -> Unit) {
     }
     var check by remember { mutableStateOf<ServerResult?>(null) } // the latest server check, until the server or the app state changes
     LifecycleResumeEffect(Unit) {
+        if (Copy.entries.any { it != Copy.Notices && PhoneCopy.on(prefs, it) }) { PhoneCopy.watch(ctx); PhoneCopy.soon(ctx) } // back from Android's screen with the access it lacked
         tick++
         check = null // what was true before leaving is not known to still be
         GrabadorService.instance?.refresh()
@@ -356,10 +360,16 @@ private fun App(link: Uri?, playback: Playback, clearLink: () -> Unit) {
                         bothActions { if (it == BothStep.Perms) askPerm(if (perms.accessibility) Perm.Notifications else Perm.Accessibility) else { Both.look("step"); ctx.openBoth(it) } },
                         { i -> uiLog("key removed ${keys.getOrNull(i)?.label}"); prefs.geminiKeys = prefs.geminiKeys.filterIndexed { j, _ -> j != i }; tick++ },
                         { applyServer(null) },
-                        {
-                            prefs.notices = !prefs.notices
-                            uiLog("setting notices=${prefs.notices}")
-                            if (prefs.notices && !Notices.allowed(ctx)) ctx.noticeAccess()
+                        { k ->
+                            val on = !prefs.copies(k)
+                            uiLog("setting copy ${k.name}=$on")
+                            PhoneCopy.set(ctx, k, on)
+                            if (on && !PhoneCopy.allowed(ctx, k)) when (k) {
+                                Copy.Notices -> ctx.noticeAccess()
+                                Copy.Sms -> ask.launch(arrayOf(Manifest.permission.READ_SMS))
+                                Copy.Calls -> askPerm(Perm.CallLog)
+                                else -> ctx.fileAccess()
+                            }
                             tick++
                         },
                         paste, { screens.go(screen, SETUP) },
@@ -368,7 +378,7 @@ private fun App(link: Uri?, playback: Playback, clearLink: () -> Unit) {
                             scope.launch { withContext(Dispatchers.IO) { runCatching { FileProvider.getUriForFile(ctx, "${ctx.packageName}.logs", AppLog.combined(ctx)) }.onFailure { diag("log share failed", it) }.getOrNull() }?.let { ctx.share("text/plain", stream = it) } }
                         },
                     ) { panel = it },
-                    when { !prefs.notices -> NoticesView.Off; Notices.allowed(ctx) -> NoticesView.On; else -> NoticesView.NoAccess },
+                    remember(tick) { Copy.entries.associateWith { when { !prefs.copies(it) -> CopyView.Off; PhoneCopy.allowed(ctx, it) -> CopyView.On; else -> CopyView.NoAccess } } },
                 )
                 else -> HomeScreen(items, query, found, issue, today, prefs.ownName, { dock(issue != null && query.isBlank()) }, { query = it }, { screens.go(screen, SETTINGS) }, solve, open) { r, m ->
                     uiLog("hit ${tag(r.name)}", "ms" to m.ms)

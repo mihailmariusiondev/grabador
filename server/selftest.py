@@ -363,6 +363,12 @@ def notice(body, name="/avisos/1800000000000.jsonl", **h):
 assert notice(row) == 200 and notice(row) == 200 and Path(tmp.name, "phone-n", "avisos", "1800000000000.jsonl").read_bytes() == row
 assert notice(b"other") == 409 and notice(b"other", **{"X-Replace": "1"}) == 400 and notice(b"") == 400 and notice(row, "/avisos/1.txt") == 400
 assert get("/avisos/1800000000000.jsonl")[0] == 404
+# a copied file: stored once, whole or in parts, never served back
+assert notice(b"photo", "/archivos/ab12.bin") == 200 and Path(tmp.name, "phone-n", "archivos", "ab12.bin").read_bytes() == b"photo" and get("/archivos/ab12.bin")[0] == 404
+for i, piece in enumerate((b"one", b"two")):
+    code = notice(piece, "/archivos/cd34.bin", **{"X-Sha256": hashlib.sha256(b"onetwo").hexdigest(), "X-Part": str(i), "X-Parts": "2", "X-Part-Sha256": hashlib.sha256(piece).hexdigest()})
+    assert code == 200, code
+assert Path(tmp.name, "phone-n", "archivos", "cd34.bin").read_bytes() == b"onetwo"
 # a text is one request (the phone sends it whole): parts could add up past TEXT_MAX
 assert req("PUT", tn + "m.txt", b"x", headers={**PT, "X-Part": "0", "X-Parts": "2", "X-Part-Sha256": hashlib.sha256(b"x").hexdigest()})[0] == 400
 

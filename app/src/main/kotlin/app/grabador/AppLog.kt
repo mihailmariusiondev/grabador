@@ -232,6 +232,7 @@ class GrabadorApp : Application() {
         diagState(this, "start", force = true)
         runCatching { logExits(this) }.onFailure { diag("reading the process ends failed", it) }
         Repair.resume(this)
+        runCatching { PhoneCopy.watch(this) }.onFailure { diag("the phone's changes cannot be listened to", it) }
         runCatching { Beat.schedule(this) }.onFailure { diag("the beat could not be set", it) }
     }
 }

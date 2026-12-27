@@ -68,8 +68,8 @@ class AdvancedActions(
     val removeKey: (Int) -> Unit = {},
     /** Stops copying to the server; nothing is deleted anywhere. */
     val removeServer: () -> Unit = {},
-    /** Turns the copy of the notifications on or off; on, it opens Android's screen for the access if it lacks it. */
-    val notices: () -> Unit = {},
+    /** Turns one kind of copy on or off; on, it asks Android for the access if it lacks it. */
+    val copy: (Copy) -> Unit = {},
     /** Reads the clipboard and asks the person to confirm the configuration link it holds. */
     val paste: () -> Unit = {},
     val guide: () -> Unit = {},
@@ -78,12 +78,12 @@ class AdvancedActions(
     val open: (Panel) -> Unit = {},
 )
 
-/** The copy of the notifications: off, on, or on without the access Android asks the person for. */
-enum class NoticesView(val now: Int) { Off(R.string.notices_off), On(R.string.notices_on), NoAccess(R.string.notices_no_access) }
+/** A kind of copy: off, on, or on without the access Android asks the person for. */
+enum class CopyView(val now: Int) { Off(R.string.copy_off), On(R.string.copy_on), NoAccess(R.string.copy_no_access) }
 
 /** Everything technical, in plain words. [server] null = none saved. */
 @Composable
-fun AdvancedScreen(perms: Perms, both: BothView, keys: List<KeyRow>, server: ServerView?, a: AdvancedActions, notices: NoticesView = NoticesView.Off) = Page {
+fun AdvancedScreen(perms: Perms, both: BothView, keys: List<KeyRow>, server: ServerView?, a: AdvancedActions, copies: Map<Copy, CopyView> = emptyMap()) = Page {
     var removing by rememberSaveable { mutableStateOf<Int?>(null) }
     var disconnecting by rememberSaveable { mutableStateOf(false) }
     removing?.let { i -> Ask(stringResource(R.string.key_remove_title), stringResource(R.string.key_remove), { removing = null }, go = { removing = null; a.removeKey(i) }) { Text(stringResource(R.string.key_remove_body)) } }
@@ -114,10 +114,14 @@ fun AdvancedScreen(perms: Perms, both: BothView, keys: List<KeyRow>, server: Ser
             if (server == null) listOf(Option(Icons.Outlined.Dns, stringResource(R.string.type_server), stringResource(R.string.type_server_what)) { a.open(Panel.Server) })
             else listOf(
                 Option(Icons.Outlined.Dns, java.net.URI(server.origin).rawAuthority, serverText(server), alert = !server.checking && server.verdict.needsPerson) { a.open(Panel.Server) },
-                Option(Icons.Outlined.Notifications, stringResource(R.string.notices), stringResource(notices.now), notices != NoticesView.Off, alert = notices == NoticesView.NoAccess, go = a.notices),
                 Option(Icons.Outlined.LinkOff, stringResource(R.string.server_disconnect), stringResource(R.string.server_disconnect_what)) { disconnecting = true },
             ),
         )
+
+        if (server != null) Section(R.string.copy_title, Copy.entries.map { k ->
+            val v = copies[k] ?: CopyView.Off
+            Option(k.glyph, stringResource(k.title), stringResource(v.now), v != CopyView.Off, alert = v == CopyView.NoAccess) { a.copy(k) }
+        })
 
         Section(R.string.cfg_title, listOfNotNull(
             Option(Icons.Outlined.Share, stringResource(R.string.cfg_share), stringResource(R.string.cfg_share_what)) { a.open(Panel.ShareConfig) }.takeIf { server != null || keys.isNotEmpty() },
@@ -130,6 +134,11 @@ fun AdvancedScreen(perms: Perms, both: BothView, keys: List<KeyRow>, server: Ser
             Option(Icons.Outlined.Description, stringResource(R.string.log_share), stringResource(R.string.log_what), go = a.shareLog),
         ))
     }
+}
+
+private val Copy.glyph get() = when (this) {
+    Copy.Notices -> Icons.Outlined.Notifications; Copy.Shots -> Icons.Outlined.Screenshot; Copy.Photos -> Icons.Outlined.PhotoCamera
+    Copy.Downloads -> Icons.Outlined.Download; Copy.Sms -> Icons.Outlined.Sms; Copy.Calls -> Icons.Outlined.History
 }
 
 @Composable

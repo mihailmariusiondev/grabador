@@ -73,7 +73,6 @@ internal class NoticeBook(private val own: String) {
     }
 
     private fun local(ms: Long) = Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault())
-    private fun sha(s: String) = java.security.MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }
 
     companion object {
         val NOISE = setOf("android", "com.android.systemui")
@@ -128,6 +127,9 @@ internal object Mask {
         val covered = CODE_TOKEN.replace(URL.replace(SECRET_AFTER.replace(SECRET_IS.replace(SECRET_LINE.replace(held, "$1[oculto]"), "$1[oculto]"), "$1[oculto]"), "[enlace]"), "[código]")
         return KEPT.replace(covered) { kept[it.groupValues[1].map { c -> '0' + (c - 'a') }.joinToString("").toInt()] }
     }
+
+    /** An SMS: everything of a bank's is covered, and of the rest what looks like a code. */
+    fun sms(from: String, body: String) = text(body, BANK.containsMatchIn(from))
 
     fun item(app: String, title: String, text: String, lines: List<String>): Item {
         val full = SENSITIVE.containsMatchIn(app) || (app == SMS && BANK.containsMatchIn(title)) || CODE_TALK.containsMatchIn((listOf(title, text) + lines).joinToString(" "))
