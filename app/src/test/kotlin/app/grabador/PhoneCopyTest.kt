@@ -68,9 +68,35 @@ class PhoneCopyTest {
         assertEquals("[código] es el codigo", s["text"])
         assertEquals("ref [código]", PhoneCopy.sms("8", 1, "Revolut", "ref 77", 1)!!["text"])
         assertNull(PhoneCopy.sms("9", 6, "600", "hola", System.currentTimeMillis())) // on its way out
-        assertEquals(0, PhoneCopy.sms("9", 3, "600", "draft", 1)!!.length())
+        assertNull(PhoneCopy.sms("9", 3, "600", "draft", 1))
         val c = PhoneCopy.call(2, "", "600", 1_800_000_000_000, 3_725)
         assertEquals("OUTGOING 01:02:05", "${c["kind"]} ${c["duration"]}"); assertEquals("00:07", PhoneCopy.call(1, "", "600", 1, 7)["duration"])
+    }
+
+    @Test fun smsAreToldOnceAndADraftHoldsNothingBack() {
+        val c = ApplicationProvider.getApplicationContext<Context>()
+        val rows = mutableListOf(arrayOf<Any>(5L, 1, "600", "antes", 1L))
+        org.robolectric.Robolectric.setupContentProvider(Texts::class.java, "sms").rows = rows
+        org.robolectric.Shadows.shadowOf(c as android.app.Application).grantPermissions(android.Manifest.permission.READ_SMS)
+        Prefs(c).configureBackup(backupConfig("https://receiver.example.invalid", "ab12cd34".repeat(4))); Prefs(c).copy(Copy.Sms, true)
+        fun told(): List<String> { PhoneCopy.pass(c); return Notices.queue(c).cut().flatMap { f -> f.readLines().also { f.delete() } }.map { JSONObject(it).getString("text") } }
+        assertEquals(emptyList<String>(), told())
+        rows += arrayOf(6L, 3, "600", "borrador", 2L); rows += arrayOf(7L, 1, "600", "hola", 3L)
+        assertEquals(listOf("hola"), told()); assertEquals(emptyList<String>(), told())
+        rows[1] = arrayOf(6L, 2, "600", "ya enviado", 4L); rows += arrayOf(8L, 1, "600", "otro", 5L)
+        assertEquals(listOf("ya enviado", "otro"), told()); assertEquals(emptyList<String>(), told())
+    }
+
+    class Texts : android.content.ContentProvider() {
+        var rows: List<Array<Any>> = emptyList()
+        override fun onCreate() = true
+        override fun query(u: android.net.Uri, p: Array<String>?, s: String?, a: Array<String>?, o: String?) = android.database.MatrixCursor(arrayOf("_id", "type", "address", "body", "date")).apply {
+            rows.filter { (it[0] as Long) > (a?.get(0)?.toLong() ?: 0) }.let { if (o == "_id DESC") it.reversed() else it }.forEach(::addRow)
+        }
+        override fun getType(u: android.net.Uri) = null
+        override fun insert(u: android.net.Uri, v: android.content.ContentValues?) = null
+        override fun delete(u: android.net.Uri, s: String?, a: Array<String>?) = 0
+        override fun update(u: android.net.Uri, v: android.content.ContentValues?, s: String?, a: Array<String>?) = 0
     }
 
     @Test fun nothingIsReadUntilItIsSwitchedOn() {

@@ -22,6 +22,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -46,17 +47,17 @@ internal fun sha(s: String) = java.security.MessageDigest.getInstance("SHA-256")
 
 /** Where each kind of file lives under [root] and which of them go. */
 internal class Folders(private val root: File) {
-    private val shots = File(root, "DCIM/Screenshots")
+    private val shots = listOf("DCIM/Screenshots", "Pictures/Screenshots").map { File(root, it) } // where each maker puts them
     private val camera = File(root, "DCIM/Camera")
 
     fun list(k: Copy): List<PhoneFile> = when (k) {
-        Copy.Shots -> files(shots, "capturas")
+        Copy.Shots -> shots.flatMap { files(it, "capturas") }
         Copy.Photos -> files(camera, "capturas") + listOf("DCIM", "Pictures", "Movies").flatMap { tree(it, "galeria") }
         Copy.Downloads -> listOf("Download", "Documents", "Music").flatMap { tree(it, "descargas") }
         else -> emptyList()
     }
 
-    private fun tree(top: String, folder: String) = File(root, top).walkTopDown().onEnter { !it.name.startsWith(".") && it != shots && it != camera }.filter { it.isDirectory }.flatMap { files(it, folder) }.toList()
+    private fun tree(top: String, folder: String) = File(root, top).walkTopDown().onEnter { !it.name.startsWith(".") && it !in shots && it != camera }.filter { it.isDirectory }.flatMap { files(it, folder) }.toList()
 
     /** Unfinished and hidden ones stay out (`.pending-…`, `.trashed-…`, `….crdownload`). */
     private fun files(d: File, folder: String) = d.listFiles().orEmpty().filter { it.isFile && !it.name.startsWith(".") && PARTIAL.none { p -> it.name.endsWith(p, ignoreCase = true) } }.map { PhoneFile(it, folder, it.length(), it.lastModified()) }
@@ -91,7 +92,8 @@ internal object PhoneCopy {
     private val fails = HashMap<String, Int>()
     private val told = HashSet<String>()
     private var watching: ContentObserver? = null
-    @Volatile private var queued = false
+    private val queued = AtomicBoolean()
+    private val passing = Any() // not [watch]'s own lock: the screen calls that one, and a pass may upload for minutes
 
     private fun stamp(f: DateTimeFormatter, ms: Long) = f.format(Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()))
     private fun sent(c: Context, k: Copy) = Sent(File(c.filesDir, "copied/${k.name.lowercase()}"))
@@ -110,8 +112,8 @@ internal object PhoneCopy {
     /** Switches [k] on or off; switched on again, what came meanwhile is past too. */
     fun set(c: Context, k: Copy, on: Boolean) {
         Prefs(c).copy(k, on)
-        if (k != Copy.Notices) sent(c, k).forget()
         watch(c)
+        io.execute { runCatching { if (k != Copy.Notices) synchronized(passing) { sent(c, k).forget() } }.onFailure { diag("the past of a copy could not be forgotten", it) } } // a pass that runs now ends first
         soon(c)
     }
 
@@ -127,32 +129,34 @@ internal object PhoneCopy {
         )
         if (uris.isEmpty()) return
         val o = object : ContentObserver(Handler(Looper.getMainLooper())) { override fun onChange(self: Boolean, uri: Uri?) = soon(app) }
-        runCatching { uris.forEach { app.contentResolver.registerContentObserver(it, true, o) }; watching = o }.onFailure { diag("the phone's changes cannot be listened to", it) }
+        watching = o
+        runCatching { uris.forEach { app.contentResolver.registerContentObserver(it, true, o) } }.onFailure { diag("the phone's changes cannot be listened to", it) }
     }
 
     /** A pass in [ms]; a burst of changes makes one. */
     fun soon(c: Context, ms: Long = 1_500) {
-        if (queued) return
-        queued = true
+        if (!queued.compareAndSet(false, true)) return
         val app = c.applicationContext
         val lock = app.getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "grabador:copy").apply { acquire(10 * 60_000L) }
         io.schedule({
-            queued = false
+            queued.set(false)
             try { runCatching { if (!pass(app)) Sync.kick(app) }.onFailure { diag("copying the phone failed", it) } } finally { if (lock.isHeld) lock.release() }
         }, ms, TimeUnit.MILLISECONDS)
     }
 
     /** Everything new, of every kind that is on, and the lines that wait; false when the server did not answer. */
-    @Synchronized fun pass(c: Context, stopped: () -> Boolean = { false }): Boolean {
+    fun pass(c: Context, stopped: () -> Boolean = { false }): Boolean = synchronized(passing) {
         val p = Prefs(c)
         val target = p.backup ?: return true
         val wire = HttpWire(target.url, target.token)
         val gone = { stopped() || p.backup != target }
         var ok = true
         for (k in Copy.entries) if (k != Copy.Notices && on(p, k) && allowed(c, k) && !gone()) runCatching {
-            if (k.files) { if (ok) ok = files(k, Folders(Environment.getExternalStorageDirectory()), sent(c, k), Notices.queue(c), wire, p.device, { wifi(c) }, gone) { soon(c, 5_000) } } else lines(c, k)
+            val s = sent(c, k)
+            if (!k.files) lines(c, k)
+            else if (ok || !s.started) ok = files(k, Folders(Environment.getExternalStorageDirectory()), s, Notices.queue(c), wire, p.device, { wifi(c) }, { gone() || !p.copies(k) }) { soon(c, 5_000) } && ok // without network the past of a kind just switched on is noted all the same
         }.onFailure { diag("copying ${k.name} failed", it) }
-        return Notices.send(c, gone) && ok
+        return@synchronized Notices.send(c, gone) && ok
     }
 
     /** The new files of [k]: one line each once the server has it. False when the server did not answer: the rest waits for the next pass. */
@@ -198,19 +202,21 @@ internal object PhoneCopy {
             return
         }
         c.contentResolver.query(uri, null, "_id > ?", arrayOf(p.lastRow(k).toString()), "_id ASC")?.use { q ->
+            var whole = true // everything up to here is told: the next look starts after it
             fun text(n: String) = q.getColumnIndex(n).takeIf { it >= 0 }?.let(q::getString).orEmpty()
             while (q.moveToNext()) {
-                val row = if (k == Copy.Sms) sms(text("_id"), text("type").toIntOrNull() ?: 0, text("address"), text("body"), text("date").toLongOrNull() ?: 0) ?: return
+                val id = text("_id")
+                val row = if (id in sent) null else if (k == Copy.Sms) sms(id, text("type").toIntOrNull() ?: 0, text("address"), text("body"), text("date").toLongOrNull() ?: 0).also { if (it == null) whole = false }
                 else call(text("type").toIntOrNull() ?: 0, text("name"), text("number"), text("date").toLongOrNull() ?: 0, text("duration").toLongOrNull() ?: 0)
-                if (row.length() > 0) Notices.queue(c).add(row)
-                p.lastRow(k, text("_id").toLong())
+                if (row != null) { Notices.queue(c).add(row); sent.add(listOf(id)) }
+                if (whole) p.lastRow(k, id.toLong())
             }
         }
     }
 
-    /** The line of an SMS; empty for a draft, null for one that is on its way out now: it is told when Android says how it went. */
+    /** The line of an SMS, null for a draft or one on its way out now: a later look tells it when it is sent, and what came after does not wait for it. */
     internal fun sms(id: String, type: Int, from: String, body: String, at: Long, now: Long = System.currentTimeMillis()): JSONObject? {
-        val dir = when (type) { 1 -> "inbox"; 2 -> "sent"; 5 -> "failed"; 4, 6 -> if (now - at < 600_000) return null else "outbox"; else -> return JSONObject() }
+        val dir = when (type) { 1 -> "inbox"; 2 -> "sent"; 5 -> "failed"; 4, 6 -> if (now - at < 600_000) return null else "outbox"; else -> return null }
         val text = Mask.sms(from, body)
         return JSONObject().put("type", "sms").put("dir", dir).put("from", from).put("number", from).put("text", text).put("when", stamp(WHEN, at)).apply { if (text != body) put("redacted", true) }
             .put("seen", stamp(SEEN, now)).put("id", sha(listOf("s", id, from, at, text).joinToString("\u001f")).take(16))

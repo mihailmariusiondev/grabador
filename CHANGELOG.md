@@ -2,7 +2,7 @@
 
 ## 2.2.0
 
-- **Copy more than recordings to your server** (**Avanzado › Copiar también**): notifications, screenshots, photos and videos, downloads, SMS and the call log, each with its own switch, off until you turn it on, when Android asks for the access. What is on the phone at that moment is never sent; each new thing goes once, within seconds. Videos of the camera and files over 10 MB wait for the Wi-Fi. Without network everything waits on the phone.
+- **Copy more than recordings to your server** (**Avanzado › Copiar también**): notifications, screenshots, photos and videos, downloads, SMS and the call log, each with its own switch, off until you turn it on, when Android asks for the access. What is on the phone at that moment is never sent; each new thing goes once, within seconds. Videos of the camera, and files over 10 MB of the other folders, wait for the Wi-Fi. Without network everything waits on the phone.
 - A notification is written the moment it appears, and again when it goes away, also with the screen off. Codes, passwords, cards and account numbers of notifications and SMS are covered before anything is written. If Android stops telling the app, one notification says so.
 - Server: `receiver.py` takes lines at `PUT /avisos/<time>.jsonl` and files at `PUT /archivos/<id>.bin`. Update it before you turn a switch on.
 
