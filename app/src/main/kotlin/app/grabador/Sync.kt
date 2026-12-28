@@ -85,7 +85,7 @@ class SyncWorker(private val c: Context, p: WorkerParameters) : Worker(c, p) {
         val prefs = Prefs(c)
         val target = prefs.backup ?: return@traced Result.success()
         val url = target.url
-        PhoneCopy.pass(c) { isStopped }
+        val copied = PhoneCopy.pass(c) { isStopped } // false: the server did not answer although Android says there is a network, so this pass asks for a retry
         val up = Uploads(c)
         val recs = Library.list(c, 100_000)
         val jobs = recs.flatMap { r ->
@@ -103,7 +103,7 @@ class SyncWorker(private val c: Context, p: WorkerParameters) : Worker(c, p) {
         up[Uploads.LAST] = "${end.last} $url"
         Feed.add(Feed.SYNC, end.last)
         if (end.last == "ok" || end.last == "error") sendLogs(c, up, url, wire, prefs.device, stop)
-        if (end.retry) Result.retry() else Result.success()
+        if (end.retry || !copied) Result.retry() else Result.success()
     }
 }
 
