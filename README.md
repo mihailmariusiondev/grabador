@@ -12,11 +12,9 @@ Use JDK 17 or newer, the Android SDK with platform 36, and Python 3 for the loca
 
 The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`. On a fresh machine, Gradle downloads the wrapper and dependencies. Use `--offline` once they are cached.
 
-<!-- gradle-tasks:start -->
 - `./gradlew :app:assembleDebug` — Assembles main output for variant debug
 - `./gradlew :app:testDebugUnitTest` — Run unit tests for the debug build.
 - `./gradlew :app:lintDebug` — Print text output from the corresponding lint report task
-<!-- gradle-tasks:end -->
 
 ## Recording on Android
 
@@ -79,6 +77,6 @@ Run the receiver contract tests with `python3 server/selftest.py`. They use synt
 
 ## Development
 
-Run `python3 scripts/command-inventory.py --check` to verify the generated Gradle task list. Run it without `--check` to regenerate the block. Before publishing, `python3 server/e2e.py` uploads a small synthetic audio and a text to a real receiver as a test device and checks that HEAD confirms the stored SHA-256 (settings in `~/.config/grabador/e2e`, see the script's header; `GRABADOR_E2E=0` skips it). Run it on publication, never on a timer. `GRABADOR_ADB=<adb> ./gradlew :app:testDebugUnitTest --tests app.grabador.AdbTest.realAdbPairs` pairs the real adb client with a made-up phone on loopback, to check the pairing after a change. The [changelog](CHANGELOG.md) records the release configuration changes. See [SECURITY.md](SECURITY.md) for private vulnerability reporting.
+Before publishing, `python3 server/e2e.py` uploads a small synthetic audio and a text to a real receiver as a test device and checks that HEAD confirms the stored SHA-256 (settings in `~/.config/grabador/e2e`, see the script's header; `GRABADOR_E2E=0` skips it). Run it on publication, never on a timer. `GRABADOR_ADB=<adb> ./gradlew :app:testDebugUnitTest --tests app.grabador.AdbTest.realAdbPairs` pairs the real adb client with a made-up phone on loopback, to check the pairing after a change. The [changelog](CHANGELOG.md) records the release configuration changes. See [SECURITY.md](SECURITY.md) for private vulnerability reporting.
 
 App and receiver code are available under the [MIT license](LICENSE); parts adapted from other projects are listed in [the third-party notices](app/src/main/assets/THIRD_PARTY_NOTICES.md).

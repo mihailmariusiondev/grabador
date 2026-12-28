@@ -8,7 +8,6 @@ Skill: `skill/SKILL.md`
 | Build, test, lint | `./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug` |
 | Test one | `./gradlew :app:testDebugUnitTest --tests 'app.grabador.GeminiTest'` |
 | Receiver self-test | `python3 server/selftest.py` |
-| Command inventory | `python3 scripts/command-inventory.py` (refreshes the README Gradle task list; CI runs it with `--check`) |
 
 ## Runtime
 - JDK 21 and the Android SDK (platform 36, build-tools 36.0.0; `sdk.dir` in `local.properties`), Python 3 for `server/`.

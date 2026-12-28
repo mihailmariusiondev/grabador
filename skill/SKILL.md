@@ -3,7 +3,7 @@ name: grabador-android
 description: Build and verify Grabador, its offline tests and optional Python receiver.
 ---
 
-From a checkout with the Android SDK and JDK configured, run `./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug`. Run `python3 server/selftest.py` for the synthetic loopback receiver tests. Use `python3 scripts/command-inventory.py --check` to validate the README task list.
+From a checkout with the Android SDK and JDK configured, run `./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug`. Run `python3 server/selftest.py` for the synthetic loopback receiver tests.
 
 Transcription is Gemini only on the phone: one model per recording (hydrogen, then 3.8, then 3.6), the whole recording in one request up to an hour, 30-minute pieces on the same model beyond that; Whisper never runs on its own and a text never mixes models.
 
