@@ -43,7 +43,7 @@ fun adtsChunk(frames: List<Frame>, sampleRate: Int, channels: Int, objectType: I
 /** Why a transcription did not happen; the recording stays pending and is retried. */
 class TxFail(val kind: String, msg: String, /** Gemini is back in this many ms */ val retryMs: Long? = null,
              /** BUSY because Gemini's answers fail the checks, not because it is unreachable: asking again today would give the same */ val bad: Boolean = false,
-             /** A model was only busy: a later pass may get it there */ val again: Boolean = false) : Exception(msg) {
+             /** A model was only busy, or had a single try: a later pass may get it there */ val again: Boolean = false) : Exception(msg) {
     /** The message for the log: "line repeated: <words of the call>" keeps only its first two words. */
     val loggable: String get() = message.orEmpty().replace(Regex("line repeated:.*"), "line repeated")
     /**
@@ -77,7 +77,7 @@ fun reasonOf(kind: String, message: String): String = when {
     "HTTP 429" in message -> "limit"
     "cooling" in message -> "cooling"
     "ruled out" in message -> "ruled_out"
-    "SocketTimeoutException" in message -> "timeout"
+    "SocketTimeoutException" in message && !Regex("(?i)connect|handshake").containsMatchIn(message) -> "timeout" // Gemini was never reached: network
     "Exception" in message -> "network"
     listOf("nothing said", "finishReason", "stops at", "no stamps", "past the end", "empty").any { it in message } -> "rejected"
     else -> "error"
@@ -155,7 +155,7 @@ class Transcriber(private val gemini: Gemini? = null) {
      * A piece already in [store] is not asked again. A piece Gemini cannot give is never sent anywhere else:
      * it ends with [TxFail.MODEL] (busy, out for the day, or answers that fail the checks: only then the store remembers it as `gone_<model>` for [GONE_MS] and later passes skip that model),
      * and [Tx.overModels] restarts the WHOLE recording on the next model, so one text never mixes models. The pieces done are kept: a later pass goes on from them on the same model.
-     * Without a Gemini key it is [TxFail.KEY]. An empty piece is Gemini's answer, unless the old text had words ([keepOld]) and the piece is over 90 s: that is a failed answer ([TxFail.bad]), the old text stays.
+     * Without a Gemini key it is [TxFail.KEY]. An empty piece is this model's answer ([Tx.overModels] asks another when the whole text is empty), unless the old text had words ([keepOld]) and the piece is over 90 s: that is a failed answer ([TxFail.bad]) and rules the model out for [GONE_MS].
      * A [silent] recording is not sent anywhere: its text is empty. shortcut: only a whole recording is judged (its peak, see [soundless]); a silent stretch inside a long call goes to Gemini and only the prompt guards it.
      */
     fun transcribeRecording(
@@ -175,22 +175,27 @@ class Transcriber(private val gemini: Gemini? = null) {
         var before = ""
         for ((i, p) in framePieces(frames, rate, maxUs, wholeUs).withIndex()) {
             run?.piece = i
-            val key = "${m}_${Math.round(p.startS)}_${Math.round(p.seconds)}"
+            fun key(model: String) = "${model}_${Math.round(p.startS)}_${Math.round(p.seconds)}"
+            val key = key(m)
             fun say(t: String) = diag("tx piece ${Math.round(p.startS)}s/${Math.round(p.seconds)}s $t")
-            fun lost(): Nothing = throw TxFail(TxFail.BUSY, "Gemini: nothing said in ${p.seconds.toInt()} s", bad = true)
-            val next = p.startS + p.seconds <= QUICK_S && g.models.dropWhile { it != m }.drop(1).any { !gone(it) && g.free(it) }
+            fun lost(): Nothing {
+                store["gone_$m"] = System.currentTimeMillis().toString() // or every pass that waits for the others would ask this model again
+                throw TxFail(TxFail.MODEL, "Gemini $m: nothing said in ${p.seconds.toInt()} s", bad = true)
+            }
+            val next = p.startS + p.seconds <= QUICK_S && g.models.dropWhile { it != m }.drop(1).any { !gone(it) && g.free(it) && store[key(it)] != "" } // one that heard nothing has given its answer
             val text = store[key]?.also { used += "gemini:$m" } ?: // a piece kept from an earlier pass: this model wrote it
                 when (val r = g.transcribe(adtsChunk(p.frames, rate, channels, objectType), p.seconds, listOf(m), before, run, other, next)) {
                     is Gem.Text -> {
                         say("gemini ok $m"); used += "gemini:$m"
                         shiftStamps(tidy(r.text.trim()), p.startS).also { if (it.isBlank() && keepOld && p.seconds > 90) lost(); store[key] = it }
                     }
-                    is Gem.Empty -> { say("gemini empty"); if (keepOld && p.seconds > 90) lost(); used += "gemini:$m"; store[key] = ""; "" } // STOP with nothing: the answer, silence or not
+                    is Gem.Empty -> { say("gemini empty"); if (keepOld && p.seconds > 90) lost(); used += "gemini:$m"; store[key] = ""; "" } // STOP with nothing: kept, so a later pass does not ask this model again
                     is Gem.Out -> { say("gemini out until=${r.untilMs}"); throw if (r.untilMs > 0) TxFail(TxFail.MODEL, "Gemini $m out", r.untilMs - System.currentTimeMillis()) else TxFail(TxFail.KEY, "Gemini out") }
                     is Gem.Later -> { // the reason without its tail: "line repeated: <text>" carries words of the call
                         say("gemini later (${r.why.substringBefore(':')}), next model")
-                        if (r.bad && (!next || r.why.startsWith("HTTP"))) store["gone_$m"] = System.currentTimeMillis().toString() // a busy one is asked again on the next pass, and so is one that had a single try: its next answer may be good (measured)
-                        throw TxFail(TxFail.MODEL, "Gemini $m: ${r.why}", bad = r.bad)
+                        val over = r.bad && (!next || r.why.startsWith("HTTP"))
+                        if (over) store["gone_$m"] = System.currentTimeMillis().toString() // a busy one is asked again on the next pass, and so is one that had a single try: its next answer may be good (measured)
+                        throw TxFail(TxFail.MODEL, "Gemini $m: ${r.why}", bad = r.bad, again = !over)
                     }
                 }
             parts += text
@@ -305,7 +310,7 @@ object Tx {
         val models = gemini?.models ?: GEMINI_MODELS
         diag("tx pass: recordings=${recs.size} withText=${recs.count { file(c, it.name).isFile }} geminiKeys=${keys.size}")
         fun write(r: Library.Rec, keepOld: Boolean = false) =
-            overModels(models) { m -> Library.frames(c, r.uri) { rate, ch, obj, frames -> engine.transcribeRecording(frames, rate, ch, obj, FilePieces(pieces(c, r.key)), m, keepOld = keepOld, silent = soundless(c, r), run = current, other = other(r)) } } to info(engine)
+            overModels(models, FilePieces(pieces(c, r.key))) { m -> Library.frames(c, r.uri) { rate, ch, obj, frames -> engine.transcribeRecording(frames, rate, ch, obj, FilePieces(pieces(c, r.key)), m, keepOld = keepOld, silent = soundless(c, r), run = current, other = other(r)) } } to info(engine)
         val failed = transcribePending(c, recs, states, stopped) { r -> write(r) }
         if (failed != null && !noModelLeft(failed)) return failed // Gemini itself is down or out: the same answer would come for the next recording
         if (gemini == null) return failed
@@ -399,17 +404,31 @@ object Tx {
         return skipped
     }
 
-    /** [work] on each of [models] in order, the whole recording each time; a [TxFail.MODEL] (this model cannot finish) moves to the next model, any other failure ends the pass. When none is left: the first that was only busy, for a later pass may get it there, else the last one's [TxFail.final]. */
-    internal fun overModels(models: List<String>, work: (String) -> String): String {
+    /**
+     * [work] on each of [models] in order, the whole recording each time; a [TxFail.MODEL] (this model cannot finish) moves to the next model, any other failure ends the pass. When none is left: the first that a later pass may get there ([TxFail.again]), else the last one's [TxFail.final].
+     * A text without words moves on too: a model that hears none may be wrong (measured). It is the text when a second model says the same, when no other can answer today, or a day ([GONE_MS]) after the first one said it ([store] remembers when, and its answer), never on a pass that reached no other.
+     */
+    internal fun overModels(models: List<String>, store: PieceStore = MemPieces(), work: (String) -> String): String {
         var last: TxFail? = null
         var ruledOut = false
         var busy: TxFail? = null
-        for (m in models) try { return work(m) } catch (e: TxFail) {
+        var empty: String? = null // the model that heard no words
+        var reached = false // another model was asked or is out: not only a lost connection
+        for (m in models) try {
+            val text = work(m)
+            if (text.isNotBlank() || empty != null) return text
+            empty = m
+            ruledOut = true
+            if (store["empty"]?.toLongOrNull() == null) store["empty"] = System.currentTimeMillis().toString()
+        } catch (e: TxFail) {
             if (e.kind != TxFail.MODEL) throw e
             diag("tx model $m cannot finish (${e.loggable}): the whole recording starts again on the next one")
-            if (e.bad) ruledOut = true else if (e.retryMs == null) busy = busy ?: e
+            if (e.bad) ruledOut = true
+            if (e.again) busy = busy ?: e
+            if (e.reason != "network") reached = true
             last = e
         }
+        if (empty != null && (busy == null || reached && System.currentTimeMillis() - store["empty"]!!.toLong() > GONE_MS)) return work(empty) // its pieces are kept: no request
         throw busy?.let { TxFail(TxFail.BUSY, it.message.orEmpty(), bad = ruledOut, again = true) } ?: last!!.final(ruledOut) // [models] is never empty
     }
 

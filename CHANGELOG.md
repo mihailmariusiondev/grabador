@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.5.1
+
+- **A call with words no longer ends with an empty text because one model heard none.** An empty answer for a recording that has sound goes to the next model; a second one that hears nothing, or no other model left that day, makes it the text. A day of busy models does too, but never a try without a connection. Recordings without sound are still not sent.
+- **A text asked for again is not given up after one hurried try.** A model whose single try failed is asked again on the next pass, also when the last model failed or is out for the day; one that already heard nothing no longer hurries the model before it.
+
 ## 2.5.0
 
 - **The text of a call comes sooner.** A model that fails, or gives no answer in three minutes, hands the recording over at once while another model is free. The last one free, and recordings over 20 minutes, keep three tries and five minutes, so no text is lost to the hurry; one bad answer in a hurry does not rule a model out for the day, three do. A busy model rests five minutes, not ten.

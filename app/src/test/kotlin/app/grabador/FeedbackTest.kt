@@ -26,6 +26,7 @@ class FeedbackTest {
         assertEquals("cooling", reasonOf(TxFail.BUSY, "Gemini gemini-4-hydrogen: cooling 458 s"))
         assertEquals("timeout", reasonOf(TxFail.BUSY, "Gemini gemini-4-hydrogen: java.net.SocketTimeoutException: timeout"))
         assertEquals("network", reasonOf(TxFail.BUSY, "Gemini gemini-4-hydrogen: java.net.UnknownHostException: no host"))
+        for (m in listOf("failed to connect to host (port 443) after 15000ms", "Connect timed out", "SSL handshake timed out")) assertEquals("network", reasonOf(TxFail.BUSY, "Gemini gemini-4-hydrogen: java.net.SocketTimeoutException: $m"))
         assertEquals("repeated", reasonOf(TxFail.BUSY, "Gemini gemini-4-hydrogen: line repeated: hola que tal estas tu"))
         assertEquals("rejected", reasonOf(TxFail.BUSY, "Gemini: nothing said in 120 s"))
         assertEquals("ruled_out", reasonOf(TxFail.BUSY, "Gemini gemini-4-hydrogen was ruled out for this recording"))
@@ -45,12 +46,12 @@ class FeedbackTest {
         val first = rec("0a0a0a0a0a05"); val second = rec("0a0a0a0a0a06")
         val states = TxStates(c)
         var asked = 0
-        val failed = Tx.transcribePending(c, listOf(first, second), states) { r -> asked++; (if (r === first) Tx.overModels(models, mine) else "hola") to TxInfo(listOf("gemini:a"), null, 0) }
+        val failed = Tx.transcribePending(c, listOf(first, second), states) { r -> asked++; (if (r === first) Tx.overModels(models, work = mine) else "hola") to TxInfo(listOf("gemini:a"), null, 0) }
         assertEquals(2, asked); assertEquals("hola", Tx.text(c, second.name))
         assertEquals(TxFail.BUSY, failed!!.kind); assertTrue(states[Tx.WHY + first.key]!!.startsWith("ruled_out|"))
         Tx.file(c, first.name).writeText("old"); Tx.file(c, second.name).writeText("old")
         states[first.key] = "redo"; states[second.key] = "redo"
-        assertNull(Tx.redoAll(c, listOf(first, second), states, { false }, kick = false) { r -> (if (r === first) Tx.overModels(models, mine) else "new") to TxInfo(listOf("gemini:a"), null, 0) })
+        assertNull(Tx.redoAll(c, listOf(first, second), states, { false }, kick = false) { r -> (if (r === first) Tx.overModels(models, work = mine) else "new") to TxInfo(listOf("gemini:a"), null, 0) })
         assertEquals("new", Tx.text(c, second.name)); assertEquals("redo", states[first.key]) // asked again when the day's limit renews
     }
 

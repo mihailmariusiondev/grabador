@@ -87,7 +87,7 @@ class RedoLoopTest {
 
     /** One model was only busy, the other is out for today or its answer was no good: the recording waits for the busy one, so the pass asks for another and says busy. */
     @Test fun aModelThatWasOnlyBusyIsWhatTheRecordingWaitsFor() {
-        val busy = TxFail(TxFail.MODEL, "Gemini m1: HTTP 503"); val out = TxFail(TxFail.MODEL, "Gemini m2 out", 9 * 3_600_000L); val bad = TxFail(TxFail.MODEL, "Gemini m2: empty", bad = true)
+        val busy = TxFail(TxFail.MODEL, "Gemini m1: HTTP 503", again = true); val out = TxFail(TxFail.MODEL, "Gemini m2 out", 9 * 3_600_000L); val bad = TxFail(TxFail.MODEL, "Gemini m2: empty", bad = true)
         val a = rec(3); val b = rec(2)
         fun redo(vararg fails: TxFail): TxFail? { asked.clear(); for (r in listOf(a, b)) { Tx.file(c, r.name).writeText("old"); states[r.key] = "redo" }; return pass(listOf(a, b)) { r -> if (r.key == a.key) Tx.overModels(fails.indices.map { "$it" }) { m -> throw fails[m.toInt()] } else "ok" } }
         fun new(vararg fails: TxFail): TxFail? { asked.clear(); for (r in listOf(a, b)) Tx.file(c, r.name).delete(); return Tx.transcribePending(c, listOf(a, b), states) { r -> asked += r.key; (if (r.key == a.key) Tx.overModels(fails.indices.map { "$it" }) { m -> throw fails[m.toInt()] } else "ok") to gem } }
