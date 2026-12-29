@@ -130,7 +130,7 @@ class DictationsTest {
         PhoneCopy.watch(c); assertEquals(0, shadowOf(c.contentResolver).getContentObservers(uri).size)
     }
 
-    /** Told by the address of all the texts, or by the one of its own. */
+    /** Told by the address of all the texts, or by the one of its own; the pass is of dictations alone. */
     @Test fun aNewTextStartsAPass() {
         WorkManager.initialize(c, Configuration.Builder().setExecutor(Executors.newFixedThreadPool(2)).build())
         install("aa")
@@ -142,10 +142,10 @@ class DictationsTest {
         for (told in listOf(uri, Uri.withAppendedPath(uri, "1760000000000"))) {
             c.contentResolver.notifyChange(told, null)
             val end = System.nanoTime() + 10_000_000_000
-            fun passes() = work.getWorkInfosForUniqueWork("sync").get().count { !it.state.isFinished }
+            fun passes() = work.getWorkInfosForUniqueWork("dictations").get().count { !it.state.isFinished }
             while (passes() == 0 && System.nanoTime() < end) { ShadowLooper.idleMainLooper(); Thread.sleep(10) }
             assertEquals("$told", 1, passes())
-            work.cancelUniqueWork("sync").result.get()
+            work.cancelUniqueWork("dictations").result.get()
         }
     }
 

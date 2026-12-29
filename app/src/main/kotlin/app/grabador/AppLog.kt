@@ -24,8 +24,8 @@ import org.json.JSONObject
 object AppLog {
     const val NAME = "grabador.log"
     private const val SHARED = "grabador-registro.txt"
-    /** The receiver takes 8 MiB a file. */
-    internal const val PART = 4_000_000L
+    /** The file that grows is sent whole every half hour, a full one once more and never again: small ones cost the data plan less (the receiver takes 8 MiB a file). */
+    internal const val PART = 256_000L
     internal const val CAP = 60_000_000L
     internal const val DAYS = 30L
     /** Characters of one text of an object. */

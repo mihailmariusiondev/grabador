@@ -278,6 +278,21 @@ class GeminiTest {
         assertNull(store["gone_m-top"]) // the next pass asks it again
     }
 
+    /** 29/12/2026: a text began with a sentence of the model's own. Only that goes: a line with a stamp, one without the word, and a text without stamps are what was said. */
+    @Test fun whatTheModelSaysAboutItsOwnTextStaysOut() {
+        var answer = ""
+        val api = fake { reply(answer) }
+        fun text(a: String): String { answer = a; return Transcriber(gem(api, ledger())).transcribeRecording(frames(0, 58), rate, 1, 2) }
+        val said = "[00:00] Ana: Muchas gracias.\n[00:02] Mujer 1: mándame la transcripción"
+        assertEquals(said, text("The following transcript has been compiled through careful listening to each section of the video recording.\n$said"))
+        assertEquals(said, text("Aquí tienes la transcripción de la llamada:\n\n$said"))
+        assertEquals("Hola, buenas.\n$said", text("Hola, buenas.\n$said"))
+        assertEquals("te paso la transcripción mañana", text("te paso la transcripción mañana"))
+        // said before the first stamp: speech that only names a transcript stays
+        for (spoken in listOf("Hi, this call will be recorded and transcribed.", "esta llamada se graba y se transcribe para mejorar el servicio", "¿Me mandas la transcripción del juzgado?"))
+            assertEquals("$spoken\n$said", text("$spoken\n$said"))
+    }
+
     /** Waiting is for the last one that can write it: the others may be out for today, or their answers were no good for this recording. */
     @Test fun aModelIsHurriedOnlyWhileAnotherIsFree() {
         var out = emptySet<String>()

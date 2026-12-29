@@ -129,7 +129,7 @@ internal object PhoneCopy {
             Dictations.URI.takeIf { p.backup != null && Dictations.there(app) },
         )
         if (uris.isEmpty()) return
-        val o = object : ContentObserver(Handler(Looper.getMainLooper())) { override fun onChange(self: Boolean, uri: Uri?) = if (uri?.authority == Dictations.URI.authority) Sync.kick(app) else soon(app) }
+        val o = object : ContentObserver(Handler(Looper.getMainLooper())) { override fun onChange(self: Boolean, uri: Uri?) = if (uri?.authority == Dictations.URI.authority) Sync.kick(app, Sync.DICTATIONS) else soon(app) }
         watching = o
         runCatching { uris.forEach { app.contentResolver.registerContentObserver(it, true, o) } }.onFailure { diag("the phone's changes cannot be listened to", it) }
     }

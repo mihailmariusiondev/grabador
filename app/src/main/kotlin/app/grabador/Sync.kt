@@ -53,18 +53,21 @@ object Sync {
      * At most one pass runs and one waits: a waiting pass (also one backing off after a failed try) lists everything when it starts, so another one adds nothing and,
      * appended again and again during an outage, would only grow the chain.
      */
-    fun kick(c: Context) {
+    fun kick(c: Context, work: String = "sync") {
         val wm = WorkManager.getInstance(c)
         if (Prefs(c).backup != null) {
-            val states = wm.getWorkInfosForUniqueWork("sync")
+            val states = wm.getWorkInfosForUniqueWork(work)
             states.addListener({ // shortcut: two kicks at the same instant can both queue one; the next kick sees them and adds none
-                if (needsPass(states.get().map { it.state })) wm.enqueueUniqueWork("sync", ExistingWorkPolicy.APPEND_OR_REPLACE, request())
+                if (needsPass(states.get().map { it.state })) wm.enqueueUniqueWork(work, ExistingWorkPolicy.APPEND_OR_REPLACE, request(work))
             }, Runnable::run)
         }
         wm.enqueueUniquePeriodicWork("watch", ExistingPeriodicWorkPolicy.KEEP, PeriodicWorkRequestBuilder<WatchWorker>(15, TimeUnit.MINUTES).build())
     }
 
-    internal fun request() = OneTimeWorkRequestBuilder<SyncWorker>().setConstraints(net).setBackoffCriteria(BackoffPolicy.LINEAR, 30, TimeUnit.SECONDS).build() // doubled, a fault of hours left a gap of two hours after its end
+    /** The work, and tag, of a pass that sends the dictations alone: a take changes nothing else, and there are hundreds a day. */
+    const val DICTATIONS = "dictations"
+
+    internal fun request(tag: String = "sync") = OneTimeWorkRequestBuilder<SyncWorker>().addTag(tag).setConstraints(net).setBackoffCriteria(BackoffPolicy.LINEAR, 30, TimeUnit.SECONDS).build() // doubled, a fault of hours left a gap of two hours after its end
 
     /** A new pass is queued unless one is already waiting: ENQUEUED (also where a pass that asked for a retry sits) or BLOCKED (queued behind the one running). */
     internal fun needsPass(states: List<WorkInfo.State>) = states.none { it == WorkInfo.State.ENQUEUED || it == WorkInfo.State.BLOCKED }
@@ -75,6 +78,7 @@ object Sync {
  * `PUT <url>/texto/<name>.txt`, whole or in parts, with `X-Sha256` and `X-Device`. The receiver never replaces a stored file
  * (200 same bytes, 409 other bytes), so a repeat is harmless; the one exception is a text: the phone's text is the current one (it transcribes, the server never does for it), so it is always sent with `X-Replace: 1` and
  * becomes the newest version while any other text the server holds under that name (a transcription command of an older setup, an earlier version) is kept in its texto/old. The sync never deletes anything on the phone. A server only receives: it never transcribes for the phone, and a failing sync never holds a text back.
+ * A pass tagged [Sync.DICTATIONS] has the dictations alone: nothing of the phone's copy, no recording, no log.
  * After the pass the app's log files go too (`PUT <url>/log/<name>`, the server's copy is replaced by the phone's); how that ends does not change how the pass ended.
  */
 class SyncWorker(private val c: Context, p: WorkerParameters) : Worker(c, p) {
@@ -86,9 +90,10 @@ class SyncWorker(private val c: Context, p: WorkerParameters) : Worker(c, p) {
         val prefs = Prefs(c)
         val target = prefs.backup ?: return@traced Result.success()
         val url = target.url
-        val copied = PhoneCopy.pass(c) { isStopped } // false: the server did not answer although Android says there is a network, so this pass asks for a retry
+        val only = Sync.DICTATIONS in tags
+        val copied = only || PhoneCopy.pass(c) { isStopped } // false: the server did not answer although Android says there is a network, so this pass asks for a retry
         val up = Uploads(c)
-        val recs = Library.list(c, 100_000)
+        val recs = if (only) emptyList() else Library.list(c, 100_000)
         val jobs = Dictations.jobs(c, up) + recs.flatMap { r ->
             val text = Tx.file(c, r.name)
             listOfNotNull(
@@ -101,10 +106,11 @@ class SyncWorker(private val c: Context, p: WorkerParameters) : Worker(c, p) {
         diag("sync pass start host=${url.removePrefix("https://")} recordings=${recs.size}")
         val end = runPass(jobs, up, url, wire, prefs.device, stopped = stop) ?: return@traced Result.retry()
         diag("sync pass jobs=${jobs.size} end=${end.last} retry=${end.retry}")
-        up[Uploads.LAST] = "${end.last} $url"
+        // the server line speaks for everything: a pass of dictations alone does not write it, and one that fails hands over to a whole pass, which does and is then the one that retries
+        if (!only) up[Uploads.LAST] = "${end.last} $url" else if (end.last != "ok") Sync.kick(c)
         Feed.add(Feed.SYNC, end.last)
-        if (end.last == "ok" || end.last == "error") sendLogs(c, up, url, wire, prefs.device, stop)
-        if (end.retry || !copied) Result.retry() else Result.success()
+        if (!only && (end.last == "ok" || end.last == "error")) sendLogs(c, up, url, wire, prefs.device, stop)
+        if (end.retry && !only || !copied) Result.retry() else Result.success()
     }
 }
 

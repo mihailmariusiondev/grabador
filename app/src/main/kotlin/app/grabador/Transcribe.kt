@@ -35,9 +35,9 @@ fun adtsHeader(payload: Int, sampleRate: Int, channels: Int, objectType: Int = 2
 
 /** All [frames] (not empty) as one ADTS stream, the audio exactly as recorded. */
 fun adtsChunk(frames: List<Frame>, sampleRate: Int, channels: Int, objectType: Int = 2): ByteArray {
-    val out = java.io.ByteArrayOutputStream()
-    for (f in frames) { out.write(adtsHeader(f.data.size, sampleRate, channels, objectType)); out.write(f.data) }
-    return out.toByteArray()
+    val out = ByteBuffer.allocate(frames.sumOf { it.data.size + 7 }) // its size at once: a growing stream held up to three copies
+    for (f in frames) out.put(adtsHeader(f.data.size, sampleRate, channels, objectType)).put(f.data)
+    return out.array()
 }
 
 /** Why a transcription did not happen; the recording stays pending and is retried. */
@@ -187,7 +187,7 @@ class Transcriber(private val gemini: Gemini? = null) {
                 when (val r = g.transcribe(adtsChunk(p.frames, rate, channels, objectType), p.seconds, listOf(m), before, run, other, next)) {
                     is Gem.Text -> {
                         say("gemini ok $m"); used += "gemini:$m"
-                        shiftStamps(tidy(r.text.trim()), p.startS).also { if (it.isBlank() && keepOld && p.seconds > 90) lost(); store[key] = it }
+                        shiftStamps(tidy(withoutPreamble(r.text).trim()), p.startS).also { if (it.isBlank() && keepOld && p.seconds > 90) lost(); store[key] = it }
                     }
                     is Gem.Empty -> { say("gemini empty"); if (keepOld && p.seconds > 90) lost(); used += "gemini:$m"; store[key] = ""; "" } // STOP with nothing: kept, so a later pass does not ask this model again
                     is Gem.Out -> { say("gemini out until=${r.untilMs}"); throw if (r.untilMs > 0) TxFail(TxFail.MODEL, "Gemini $m out", r.untilMs - System.currentTimeMillis()) else TxFail(TxFail.KEY, "Gemini out") }
@@ -304,7 +304,7 @@ object Tx {
         val ledger = Ledger(c.getSharedPreferences("ledger", Context.MODE_PRIVATE))
         val keys = prefs.geminiKeys
         val gemini = keys.takeIf { it.isNotEmpty() }?.let { Gemini(it, ledger, prefs.languages, ownName = prefs.ownName) }
-        val names = Library.contactNames(c) // the call log's own cache of contact names: READ_CALL_LOG, which recording asks for anyway, not the contacts permission
+        val names by lazy { Library.contactNames(c) } // the call log's own cache of contact names: READ_CALL_LOG, which recording asks for anyway, not the contacts permission
         fun other(r: Library.Rec) = app.grabador.ui.parseName(r.name, r.added).number?.let { names[numberKey(it)] }
         val engine = Transcriber(gemini)
         val models = gemini?.models ?: GEMINI_MODELS

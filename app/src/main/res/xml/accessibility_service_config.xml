@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- feedbackHaptic, though nothing vibrates: when the camera opens with little memory free, Xiaomi ends the accessibility apps that declare only a generic feedback («camera boost») -->
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
-    android:accessibilityEventTypes="typeWindowStateChanged|typeWindowsChanged|typeNotificationStateChanged"
+    android:accessibilityEventTypes="typeNotificationStateChanged"
     android:accessibilityFeedbackType="feedbackGeneric|feedbackHaptic"
     android:notificationTimeout="100"
     android:settingsActivity="app.grabador.MainActivity"

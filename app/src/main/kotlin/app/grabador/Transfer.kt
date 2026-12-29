@@ -60,11 +60,13 @@ fun digest(open: () -> InputStream, partBytes: Long = PART_BYTES): Digest {
  * answer to the part that completes the set carries the whole sha256, which is the only thing that counts as done.
  * [replace] (a re-transcribed text, always one PUT: texts are at most 1 MiB) sends `X-Replace: 1`: where HEAD says the receiver holds other bytes, the PUT makes them the
  * newest version and the receiver keeps the old ones in its own folder (see receiver.py); where it holds none, a plain upload.
+ * [ask] = false: no HEAD, the PUT alone (receiver.py answers it 200 or 409 just the same): for a small file that is new almost every time.
  */
 fun upload(
-    wire: Wire, path: String, device: String?, d: Digest, open: () -> InputStream, partBytes: Long = PART_BYTES, chunkFrom: Long = CHUNK_FROM, replace: Boolean = false,
+    wire: Wire, path: String, device: String?, d: Digest, open: () -> InputStream, partBytes: Long = PART_BYTES, chunkFrom: Long = CHUNK_FROM, replace: Boolean = false, ask: Boolean = true,
 ): Pair<Int, String> {
     val base = buildMap { put("X-Sha256", d.sha); device?.let { put("X-Device", it) }; if (replace) put("X-Replace", "1") }
+    if (!ask) return wire.send(Req("PUT", path, base, open, 0, d.size)).let { it.code to it.body }
     val head = wire.send(Req("HEAD", path, base))
     if (replace && head.code == 409) return wire.send(Req("PUT", path, base, open, 0, d.size)).let { it.code to it.body } // other text stored: it moves aside (the receiver never deletes it)
     if (head.code != 404) return head.code to head.body

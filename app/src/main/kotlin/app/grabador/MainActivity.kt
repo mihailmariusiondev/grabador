@@ -289,7 +289,7 @@ private fun App(link: Uri?, playback: Playback, clearLink: () -> Unit) {
         prefs.configureBackup(target)
         uploads.forgetFailures() // failures and conflicts belong to the server that said them
         check = null
-        WorkManager.getInstance(ctx).cancelUniqueWork("sync")
+        for (work in listOf("sync", Sync.DICTATIONS)) WorkManager.getInstance(ctx).cancelUniqueWork(work)
         tick++
         if (target != null) Sync.kick(ctx)
     }

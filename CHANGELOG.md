@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.5.2
+
+- **Less battery and data.** The floating button redraws twice a second while recording, not up to every frame. A dictated text goes to your server alone, without going over every recording and file. The log is cut in files of 256 KB, so only the small current one is sent again, and each batch of notifications is one request. An hour of audio is no longer held twice in memory while Gemini answers. The app asks Android for notification events alone. No server update is needed.
+- A text no longer begins with a sentence of the model about its own work («The following transcript has been compiled…»).
+
 ## 2.5.1
 
 - **A call with words no longer ends with an empty text because one model heard none.** An empty answer for a recording that has sound goes to the next model; a second one that hears nothing, or no other model left that day, makes it the text. A day of busy models does too, but never a try without a connection. Recordings without sound are still not sent.

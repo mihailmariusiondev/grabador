@@ -1,6 +1,7 @@
 package app.grabador
 
 import java.io.IOException
+import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.time.ZoneId
@@ -85,8 +86,10 @@ fun withoutStamps(text: String) = STAMP.replace(text, "")
 /** What was said, for the list preview and search snippets: no stamps, no non-speech tags. */
 fun spoken(text: String) = withoutStamps(NON_SPEECH.replace(text, ""))
 
+private val SPACES = Regex("[ \\t]{2,}")
+
 /** The text as it is stored and shown: stamps as [mm:ss], no non-speech tags, no line left with nothing but stamps. Words are never touched. */
-fun tidy(text: String) = shiftStamps(NON_SPEECH.replace(text, ""), 0.0).lines().map { it.replace(Regex("[ \\t]{2,}"), " ").trim() }.filter { withoutStamps(it).isNotBlank() }.joinToString("\n")
+fun tidy(text: String) = shiftStamps(NON_SPEECH.replace(text, ""), 0.0).lines().map { it.replace(SPACES, " ").trim() }.filter { withoutStamps(it).isNotBlank() }.joinToString("\n")
 
 /** A stamp without brackets at the start of a line (`00:05 Hola`), as gemini-3.6-flash writes them (07/12/2026): read as `[00:05]`, else a good answer fails «no stamps». */
 private val BARE_STAMP = Regex("(?m)^[ \\t]*((?:\\d{1,2}:)?\\d{1,3}:[0-5]\\d)(?=[ \\t]|$)")
@@ -100,6 +103,18 @@ fun parseGemini(body: String): GeminiReply = runCatching {
     val text = (0 until (parts?.length() ?: 0)).map { parts!!.getJSONObject(it) }.filter { !it.optBoolean("thought") }.joinToString("") { it.optString("text") }
     GeminiReply(if (STAMP.containsMatchIn(text)) text else BARE_STAMP.replace(text, "[$1]"), c.optString("finishReason").ifEmpty { null })
 }.getOrDefault(GeminiReply("", null))
+
+private val PREAMBLE = Regex("(?i)^\\s*(?:the following|here(?:'s| is)|below is|aquí (?:tienes|está)|a continuación|iată|mai jos)[ ,].*\\btranscri")
+
+/**
+ * [text] without what the model says about its own work before the first line («The following transcript has been compiled…», 29/12/2026): only a line that has no stamp, comes
+ * before the first one that has, and announces the transcript goes. Speech that only names one stays, and so does a text without stamps.
+ */
+fun withoutPreamble(text: String): String {
+    val lines = text.lines()
+    val first = lines.indexOfFirst { STAMP.containsMatchIn(it) }
+    return if (first <= 0) text else (lines.take(first).filterNot { PREAMBLE.containsMatchIn(it) } + lines.drop(first)).joinToString("\n")
+}
 
 /**
  * Why [text] cannot be trusted as the transcript of [seconds] of audio, null when it can: it did not finish by itself (STOP), it is empty, its last
@@ -152,6 +167,7 @@ sealed interface Gem {
     class Out(val untilMs: Long) : Gem
 }
 
+private const val B64_STEP = 48 * 1024
 /** Keys asked on one model after it answered 5xx, in one turn, before it counts as busy for every key. */
 private const val MAX_5XX_KEYS = 2
 /** How long a model that answered 5xx to [MAX_5XX_KEYS] keys is left alone by every piece and call: on 07/12/2026 Google's 503 storms lasted hours, and each 503 took up to 96 s to arrive. */
@@ -196,14 +212,19 @@ class Gemini(keys: List<String>, private val ledger: Ledger, private val languag
     fun transcribe(aac: ByteArray, seconds: Double, only: List<String> = models, context: String = "", run: TxRun? = null, other: String? = null, next: Boolean = false): Gem {
         val head = "{\"contents\":[{\"parts\":[{\"inlineData\":{\"mimeType\":\"audio/aac\",\"data\":\"".toByteArray()
         val tail = ("\"}},{\"text\":" + JSONObject.quote(geminiPrompt(languages, context, ownName, other)) + "}]}],\"generationConfig\":{\"temperature\":0,\"maxOutputTokens\":65536}}").toByteArray()
-        return ask(only, listOf(head, Base64.getEncoder().encode(aac), tail), if (next) hearMs else HEAR_LAST_MS, run, mapOf("ask" to "transcription", "recording" to run?.rec?.key?.let(::tag), "piece" to run?.piece, "pieces" to run?.total, "seconds" to seconds, "audio_bytes" to aac.size), hurry = next) { geminiProblem(it.text, it.finish, seconds) { from -> tailQuiet(aac, from) } }
+        // the audio is turned into base64 as it goes out, 48 KiB (a multiple of 3, so the pieces join) at a time: an hour of it is not held a second time while the answer is waited for
+        val body = { o: OutputStream ->
+            o.write(head)
+            for (i in aac.indices step B64_STEP) o.write(Base64.getEncoder().encode(aac.copyOfRange(i, minOf(i + B64_STEP, aac.size))))
+            o.write(tail)
+        }
+        return ask(only, head.size + (aac.size + 2) / 3 * 4 + tail.size, body, if (next) hearMs else HEAR_LAST_MS, run, mapOf("ask" to "transcription", "recording" to run?.rec?.key?.let(::tag), "piece" to run?.piece, "pieces" to run?.total, "seconds" to seconds, "audio_bytes" to aac.size), hurry = next) { geminiProblem(it.text, it.finish, seconds) { from -> tailQuiet(aac, from) } }
     }
 
     /** A request without audio, its whole JSON in [body]. [problem] = why an answer cannot be used, null when it can (never words of it: it is logged); [halt] = stop before the next request. */
-    fun askText(body: ByteArray, halt: () -> Boolean, problem: (GeminiReply) -> String?): Gem = ask(models, listOf(body), 60_000, null, mapOf("ask" to "agreed"), halt, problem = problem)
+    fun askText(body: ByteArray, halt: () -> Boolean, problem: (GeminiReply) -> String?): Gem = ask(models, body.size, { it.write(body) }, 60_000, null, mapOf("ask" to "agreed"), halt, problem = problem)
 
-    private fun ask(only: List<String>, body: List<ByteArray>, readMs: Int, run: TxRun?, about: Map<String, Any?>, halt: () -> Boolean = { false }, /** another model is free: one turn, no wait */ hurry: Boolean = false, problem: (GeminiReply) -> String?): Gem {
-        val bytes = body.sumOf { it.size }
+    private fun ask(only: List<String>, bytes: Int, body: (OutputStream) -> Unit, readMs: Int, run: TxRun?, about: Map<String, Any?>, halt: () -> Boolean = { false }, /** another model is free: one turn, no wait */ hurry: Boolean = false, problem: (GeminiReply) -> String?): Gem {
         var why = "no try"
         var bad = false // the last try got an answer that failed the checks
         if (ks.isEmpty()) return Gem.Out(0)
@@ -244,7 +265,7 @@ class Gemini(keys: List<String>, private val ledger: Ledger, private val languag
                     "model" to model, "key" to mask(k.token), "key_index" to ks.indexOf(k) + 1, "keys" to ks.size, "request" to requests.get(), "bytes" to bytes, "waited_ms" to maxOf(0, wait), "ms" to ms, "cool_until" to ledger.coolUntil(k, model), "refused_until" to ledger.refusedUntil(k), *more,
                 )
                 run?.sending(model, ks.indexOf(k) + 1, ks.size)
-                val (code, answer, header) = try { post(k, model, body, bytes, readMs) } catch (e: IOException) {
+                val (code, answer, header) = try { post(k, model, bytes, body, readMs) } catch (e: IOException) {
                     why = e.toString(); val ms = System.currentTimeMillis() - t0; diag("$line failed ms=$ms ${AppLog.why(e)}") { all(ms, "error" to AppLog.why(e)) }
                     run?.attempt(model, mask(k.token), System.currentTimeMillis() - t0, if (e is java.net.SocketTimeoutException) "timeout" else "lost")
                     if (e is java.net.SocketTimeoutException && only.size == 1 && about["ask"] == "transcription") return Gem.Later(why) // minutes are gone: the next model's turn, not twice more on this one
@@ -299,7 +320,7 @@ class Gemini(keys: List<String>, private val ledger: Ledger, private val languag
     }
 
     /** POST :generateContent with [body] ([bytes] long); the key goes in `x-goog-api-key`, never in the URL; no redirects, bounded timeouts. */
-    private fun post(k: GKey, model: String, body: List<ByteArray>, bytes: Int, readMs: Int): Triple<Int, String, Double?> {
+    private fun post(k: GKey, model: String, bytes: Int, body: (OutputStream) -> Unit, readMs: Int): Triple<Int, String, Double?> {
         val conn = (URL("$api/models/$model:generateContent").openConnection() as HttpURLConnection).apply {
             instanceFollowRedirects = false
             connectTimeout = 15_000
@@ -311,7 +332,7 @@ class Gemini(keys: List<String>, private val ledger: Ledger, private val languag
             conn.doOutput = true
             conn.setFixedLengthStreamingMode(bytes)
             conn.setRequestProperty("Content-Type", "application/json")
-            conn.outputStream.use { o -> body.forEach(o::write) }
+            conn.outputStream.use(body)
             val code = conn.responseCode
             val text = (if (code < 400) conn.inputStream else conn.errorStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
             return Triple(code, text, conn.getHeaderField("retry-after")?.toDoubleOrNull())

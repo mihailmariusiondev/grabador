@@ -1,8 +1,8 @@
 package app.grabador
 
 import android.telephony.TelephonyManager.*
+import java.io.DataInputStream
 import java.io.File
-import java.io.RandomAccessFile
 import java.text.SimpleDateFormat
 import java.util.*
 
@@ -258,10 +258,12 @@ fun classify(code: Int, body: String, sha: String): Outcome = when {
     else -> Outcome.Retry
 }
 
+private val ID = Regex("[0-9a-f]{12}")
+
 /** A recording key or name for the log: the id as it is, a whole name of before 0.6 (it holds the phone number) as a hash; "t:" marks a text receipt. */
 fun tag(key: String): String {
     val k = key.removePrefix("t:")
-    return (if (key.startsWith("t:")) "t:" else "") + (if (Regex("[0-9a-f]{12}").matches(k)) k else idOf(k) ?: Integer.toHexString(k.hashCode()))
+    return (if (key.startsWith("t:")) "t:" else "") + (if (ID.matches(k)) k else idOf(k) ?: Integer.toHexString(k.hashCode()))
 }
 
 /** Upload receipt: the hash the receiver at [url] confirmed, and when ([at] epoch ms; receipts of 1.4 and before have none). */
@@ -327,15 +329,15 @@ fun pickInput(comm: Pair<Int, String>?, inputs: List<Pair<Int, String>>): Int? {
 }
 
 /** Byte length of the complete ADTS frames at the start of [f]: a crash can leave the last one half written. */
-fun adtsEnd(f: File): Long = RandomAccessFile(f, "r").use { raf ->
+fun adtsEnd(f: File): Long = DataInputStream(f.inputStream().buffered(1 shl 16)).use { s ->
     val h = ByteArray(7)
+    val size = f.length()
     var pos = 0L
-    while (pos + 7 <= raf.length()) {
-        raf.seek(pos)
-        raf.readFully(h)
+    while (pos + 7 <= size) {
+        s.readFully(h)
         if (h[0] != 0xFF.toByte() || (h[1].toInt() and 0xF0) != 0xF0) break
         val len = ((h[3].toInt() and 0x03) shl 11) or ((h[4].toInt() and 0xFF) shl 3) or ((h[5].toInt() and 0xE0) shr 5)
-        if (len < 7 || pos + len > raf.length()) break
+        if (len < 7 || pos + len > size || s.skipBytes(len - 7) != len - 7) break
         pos += len
     }
     pos

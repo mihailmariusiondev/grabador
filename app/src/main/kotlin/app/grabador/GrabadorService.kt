@@ -577,6 +577,7 @@ class GrabadorService : AccessibilityService() {
     private class Bubble(c: Context, private val notice: () -> String?) : View(c) {
         var session: Live? = null
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val again = Runnable(::invalidate)
 
         init { contentDescription = c.getString(R.string.app_name) }
 
@@ -590,7 +591,9 @@ class GrabadorService : AccessibilityService() {
                 paint.color = RED; canvas.drawCircle(r, r, r * 0.38f, paint)
                 return
             }
-            val t = SystemClock.elapsedRealtime()
+            val t = SystemClock.elapsedRealtime() - s0.startedAt
+            // one redraw pending at a time, at the recording's next half second: a postInvalidateDelayed per draw started one more loop at every [syncBubble], up to one per frame
+            removeCallbacks(again); postDelayed(again, 500 - t % 500)
             // ■ stop on the right, on the app's accent; recordings are always kept, so there is no cancel
             val cx = width - r; val g = r * 0.26f
             paint.color = 0xFFE07A5F.toInt(); canvas.drawCircle(cx, r, r - 3 * dp, paint)
@@ -600,17 +603,15 @@ class GrabadorService : AccessibilityService() {
                 paint.color = 0xFFFFFFFF.toInt(); paint.textAlign = Paint.Align.CENTER; paint.textSize = 14 * dp
                 paint.textSize *= minOf(1f, (width - h - 8 * dp) / paint.measureText(text)) // the pill is only 120 dp wide
                 canvas.drawText(text, (width - h) / 2f, r + paint.textSize * 0.35f, paint)
-                postInvalidateDelayed(500)
                 return
             }
             // middle: pulsing red dot + elapsed time
             val mid = (width - h) / 2f + 4 * dp // centre of the part left of ■
             paint.color = if (t / 500 % 2 == 0L) RED else 0x66E5484D
             canvas.drawCircle(mid - 18 * dp, r, 4 * dp, paint)
-            val s = (t - s0.startedAt) / 1000
+            val s = t / 1000
             paint.color = 0xFFFFFFFF.toInt(); paint.textSize = 14 * dp; paint.textAlign = Paint.Align.LEFT
             canvas.drawText("%d:%02d".format(s / 60, s % 60), mid - 9 * dp, r + 5 * dp, paint)
-            postInvalidateDelayed(500)
         }
 
         private companion object { const val RED = 0xFFE5484D.toInt() }

@@ -148,7 +148,7 @@ class Recorder internal constructor(
             r!!.startRecording()
             check(r!!.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "AudioRecord not recording" }
             r
-        }.onFailure { diag("microphone at $hz Hz refused: ${AppLog.why(it)}"); runCatching { r?.release() } }.getOrNull()
+        }.onFailure { if (!interrupted) diag("microphone at $hz Hz refused: ${AppLog.why(it)}"); runCatching { r?.release() } }.getOrNull() // tried every 2 s for as long as a call lasts: once it counts as interrupted, that line says it
     }
 
     /** All it knows of its recording, for the log: read from the log's thread, so a number can be a block old. */

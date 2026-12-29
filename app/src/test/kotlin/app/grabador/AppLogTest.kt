@@ -201,15 +201,17 @@ class AppLogTest {
     }
 
     @Test fun allOfItStaysUnderItsCapAndTheOldestGoFirst() {
-        for (d in 10L..29L) File(dir, "grabador-${midnight.toLocalDate().minusDays(d)}.log").big(AppLog.PART)
+        val parts = (AppLog.CAP / AppLog.PART / 20 + 1).toInt() // twenty days that hold more than the cap
+        fun name(d: Long, n: Int) = "grabador-${midnight.toLocalDate().minusDays(d)}${if (n > 1) "-$n" else ""}.log"
+        for (d in 10L..29L) for (n in 1..parts) File(dir, name(d, n)).big(AppLog.PART)
         at(0); diag("one"); at(1); diag("two"); AppLog.flush()
         val left = AppLog.files(c)
-        assertEquals("grabador.log", left.last().name); assertEquals("grabador-2026-03-10.log", left[left.size - 2].name); assertEquals("grabador-${midnight.toLocalDate().minusDays(10)}.log", left[left.size - 3].name)
+        assertEquals("grabador.log", left.last().name); assertEquals("grabador-2026-03-10.log", left[left.size - 2].name); assertEquals(name(10, parts), left[left.size - 3].name)
         assertTrue(left.sumOf { it.length() } in AppLog.CAP - 2 * AppLog.PART..AppLog.CAP - AppLog.PART + 1_000) // today's can still grow
     }
 
     @Test fun aLongDayIsCutInFilesTheReceiverTakes() {
-        at(0); val line = "x".repeat(99_000)
+        at(0); val line = "x".repeat(6_000) // 42 of them fill a file
         repeat(100) { diag("$it $line") }
         assertEquals(listOf("grabador-2026-03-10.log", "grabador-2026-03-10-2.log", "grabador.log"), names())
         assertTrue(AppLog.files(c).all { it.length() <= AppLog.PART }); assertTrue(AppLog.PART < 8L shl 20)

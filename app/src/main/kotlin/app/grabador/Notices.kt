@@ -189,7 +189,7 @@ internal object Notices {
             if (stopped()) return false
             try {
                 val d = digest(f::inputStream)
-                val (code, body) = upload(wire, "avisos/${f.name}", device, d, f::inputStream)
+                val (code, body) = upload(wire, "avisos/${f.name}", device, d, f::inputStream, ask = false)
                 if (code == 409) { f.renameTo(File(f.parentFile, "${f.name.removeSuffix(".jsonl")}-${d.sha.take(8)}.jsonl")); diag("notices: that name was taken on the server, sent again under another"); return false } // a clock set back
                 if (classify(code, body, d.sha) != Outcome.Ok) { diag("notices not taken HTTP $code waiting=${files.size - i}"); return false }
                 f.delete()
@@ -261,9 +261,8 @@ class NoticeService : NotificationListenerService() {
     }
 
     private fun posted(n: StatusBarNotification) {
-        val s = runCatching { shown(n) }.onFailure { diag("a notification could not be read", it) }.getOrNull() ?: return
         val now = System.currentTimeMillis()
-        on(if (s.summary) NoticeBook.SUMMARY_MS else 0) { keep(book.posted(s, now)) }
+        on(if (n.notification.flags and Notification.FLAG_GROUP_SUMMARY != 0) NoticeBook.SUMMARY_MS else 0) { keep(book.posted(shown(n), now)) }
     }
 
     /** [f] on the service's thread, when the copy is on; a failure costs one line of the copy, never the service. */

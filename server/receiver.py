@@ -3,7 +3,7 @@
 (files them under <GRABADOR_DIR>/<name>/{audio,texto}; one shared token for every phone; no header = 400) and a bearer token.
 The phone transcribes by itself and only copies here: this server never transcribes and never serves a text or an audio back.
 PUT /log/<name>.log (the phone's own log files, at most LOG_MAX bytes, `X-Replace: 1` on a PUT over other bytes) is the one path that is a mirror, not an archive: the phone's current file takes the name
-(<device>/log/<name>.log, replaced atomically, nothing kept). GET never serves a log. The phone keeps one file a day for 30 days (grabador.log is today's, grabador-<day>.log an earlier one) and so does its copy:
+(<device>/log/<name>.log, replaced atomically, nothing kept). GET never serves a log. The phone keeps 30 days of files of up to 256 KB, several a day (grabador.log is the one being written, grabador-<day>[-n].log the closed ones) and so does its copy:
 each log that arrives deletes that phone's *.log files over LOG_DAYS days old, by the day in the name or by when they were written, never grabador.log and nothing outside its log folder.
 HEAD on the same paths with the sha256 the caller holds in `X-Sha256`: 200 (that sha256 echoed) when the stored file has it, 409 when it has other bytes.
 GET /config (same token) answers {"transcribes": false} (what a phone checks to know this is a receiver; it hands out no keys). No other GET is served: no listing, no audio, no text.

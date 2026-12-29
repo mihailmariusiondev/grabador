@@ -177,6 +177,22 @@ class RecorderTest {
         }
     }
 
+    /** It is tried every 2 s for as long as the call lasts: the log says it until it counts as gone, not at every try. */
+    @Test fun aMicrophoneRefusedForLongIsNotLoggedAtEveryTry() {
+        fun said() = org.robolectric.shadows.ShadowLog.getLogs().count { "Hz refused" in it.msg }
+        var no = false
+        refuse { no }
+        var at = 0L; var then = -1
+        record(Process(50, 10_000)) { r ->
+            no = true
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(50))
+            if (r.interrupted && then < 0) { Thread.sleep(100); then = said(); at = System.nanoTime() }
+            (then >= 0 && System.nanoTime() - at > 4_500_000_000).also { if (it) { no = false; println("COST refused-microphone lines: $then when it counted as gone, ${said()} 4.5 s later") } }
+        }.also { assertTrue(it.first.cut) }
+        assertTrue("$then", then in 1..8)
+        assertEquals(then, said())
+    }
+
     /** A phone that keeps refusing the microphone: said while it lasts and kept with the recording. */
     @Test fun aRefusedMicrophoneShowsAsInterrupted() {
         var no = false
