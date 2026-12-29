@@ -226,14 +226,16 @@ class SetupFlowTest {
     /** The both-sides status lives here now: the switch, the one step that is missing, and its button. */
     @Test fun bothSidesSaysItsStateOrTheMissingStep() {
         val did = mutableListOf<String>()
-        val a = AdvancedActions(both = BothActions({ did += "set $it" }, { did += "open $it" }, { did += "retry" }, { did += "done" }, { did += "check" }))
+        val a = AdvancedActions(both = BothActions({ did += "set $it" }, { did += "open $it" }, { did += "retry" }, { did += "done" }, { did += "check" }, { did += "home $it" }))
         var v by mutableStateOf(BothView(BothState.Off))
         rule.setContent { AppTheme(false) { AdvancedScreen(all, v, emptyList(), null, a) } }
         press("Grabar los dos lados")
         v = BothView(BothState.Setup, BothStep.Usb); rule.waitForIdle(); assertEquals(1, rule.count("Paso 4 de 6")); press("Abrir ajustes")
         v = BothView(BothState.Ready, proven = true, net = true); rule.waitForIdle(); assertEquals(1, rule.count("se graban los dos lados", sub = true)); press("Comprobar")
         v = BothView(BothState.Down); rule.waitForIdle(); press("Probar ahora"); press("Grabar los dos lados")
-        assertEquals(listOf("set true", "open Usb", "check", "retry", "set false"), did)
+        assertEquals("not offered", 0, rule.count("siempre en casa", sub = true))
+        v = BothView(BothState.Ready, home = false); rule.waitForIdle(); press("Depuración inalámbrica siempre en casa")
+        assertEquals(listOf("set true", "open Usb", "check", "retry", "set false", "home true"), did)
     }
 
     @Test fun noScreenTextUsesTheWordsAnOrdinaryPersonDoesNotKnow() {

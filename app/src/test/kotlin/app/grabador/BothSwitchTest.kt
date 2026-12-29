@@ -357,4 +357,95 @@ class BothSwitchTest {
     }
 
     private companion object { const val TIME = "adb_allowed_connection_time" }
+
+    // --- «Depuración inalámbrica siempre en casa» ---
+
+    private val here = "aa:bb:cc:dd:ee:01"
+    private val homes get() = sp.getStringSet("homes", emptySet())!!
+    /** The switch, as adb writes it too. */
+    private fun atHomeSwitch(on: Boolean) = put("grabador_adb_home", if (on) "1" else "0")
+    private fun running(access: () -> String): Int = ServerSocket(0, 8, InetAddress.getByName(LOOPBACK)).let { s -> Thread { runCatching { CallServer(token, { error("no") }, { false }, {}, access).serve(s) } }.apply { isDaemon = true; start() }; s.localPort }
+    private fun paired() {
+        shadowOf(c as Application).grantPermissions(android.Manifest.permission.WRITE_SECURE_SETTINGS)
+        joinWifi(); put("adb_wifi_enabled", "0")
+        sp.edit().clear().putBoolean("on", true).putBoolean("paired", true).putBoolean("granted", true).commit()
+    }
+
+    @Test fun whereItWasAllowedWirelessDebuggingIsPutOnAgainAndNowhereElse() {
+        paired()
+        var at = here
+        sp.edit().putString("token", token).putInt("port", running { at }).commit()
+        atHomeSwitch(true); looked()
+        assertEquals("a Wi-Fi it never saw it on", "0", get("adb_wifi_enabled"))
+        put("adb_wifi_enabled", "1"); looked() // the person, or a computer, at home
+        assertEquals(setOf(here), homes)
+        put("adb_wifi_enabled", "0"); looked("wifi") // Android, when the Wi-Fi went
+        assertEquals("1", get("adb_wifi_enabled"))
+        put("adb_wifi_enabled", "0"); at = "aa:bb:cc:dd:ee:02"; looked("wifi")
+        assertEquals("another Wi-Fi", "0", get("adb_wifi_enabled"))
+        at = here; leaveWifi(); looked()
+        assertEquals("no Wi-Fi", "0", get("adb_wifi_enabled"))
+        joinWifi(8); atHomeSwitch(false); looked()
+        assertEquals("switched off", "0", get("adb_wifi_enabled"))
+        assertEquals("", bssid("Wifi is connected to \"x\"\nWifiInfo: SSID: \"x\", BSSID: 02:00:00:00:00:00, MAC: aa:bb:cc:dd:ee:ff"))
+        assertEquals(here, bssid("WifiInfo: SSID: \"x\", BSSID: $here, MAC: aa:bb:cc:dd:ee:ff, Security type: 2"))
+    }
+
+    @Test fun whereAndroidAsksAfterAllItIsForgotten() {
+        paired()
+        sp.edit().putString("token", token).putInt("port", running { here }).putStringSet("homes", setOf(here)).commit()
+        val question = asks()
+        atHomeSwitch(true); looked()
+        question.interrupt()
+        assertEquals(emptySet<String>(), homes)
+        put("adb_wifi_enabled", "0"); looked()
+        assertEquals("0", get("adb_wifi_enabled"))
+    }
+
+    @org.robolectric.annotation.ConscryptMode(org.robolectric.annotation.ConscryptMode.Mode.OFF) // the one inside Robolectric gives back an RSA key the app cannot read, the JVM's own does
+    @Test fun atHomeTheAppsOwnStartLeavesWirelessDebuggingOn() {
+        for (on in listOf(true, false)) {
+            done(); paired(); atHomeSwitch(on)
+            val adbd = adbd()
+            phone { runCatching { Adb.hello(adbd.localPort, 1_000, 2_000) }.getOrNull() }
+            Both.kick("boot")
+            until(60) { org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(200)); shadowOf(android.os.Looper.getMainLooper()).idle(); sp.getInt("port", 0) > 0 && !Both.facts().starting }
+            done()
+            assertTrue("the process runs", Both.alive())
+            assertEquals("switch $on", if (on) "1" else "0", get("adb_wifi_enabled"))
+            assertEquals(setOf(here), homes)
+            phone { null }; adbd.close()
+            sp.edit().putInt("port", 0).commit()
+        }
+    }
+
+    /** The phone's adbd and shell, as far as a start uses them: the process it is told to start is [running] here, nothing runs in a real shell. */
+    private fun adbd(): ServerSocket = ServerSocket(0, 8, InetAddress.getByName(LOOPBACK)).also { server ->
+        val key = AdbKey.create()
+        fun talk(s: java.net.Socket) {
+            val plain = DataInputStream(s.getInputStream())
+            Adb.read(plain); s.getOutputStream().write(Adb.message(Adb.STLS, Adb.VERSION, 0)); Adb.read(plain)
+            val t = (key.tls().socketFactory.createSocket(s, LOOPBACK, s.port, true) as javax.net.ssl.SSLSocket).apply { useClientMode = false; startHandshake() }
+            val out = t.outputStream; val input = DataInputStream(t.inputStream)
+            out.write(Adb.message(Adb.CNXN, Adb.VERSION, 4096, "device::\u0000".toByteArray()))
+            Adb.read(input); out.write(Adb.message(Adb.OKAY, 77, 1))
+            while (true) {
+                val m = Adb.read(input)
+                if (m.command != Adb.WRTE) continue
+                out.write(Adb.message(Adb.OKAY, 77, 1))
+                val line = String(m.data)
+                val mark = line.substringAfter("echo ").substringBefore("a;")
+                var said = ""
+                if ("cat '" in line) said = java.io.File(line.substringAfter("cat '").substringBefore("'")).readText().trim()
+                if ("app_process" in line) {
+                    val port = line.substringAfter("app.grabador.CallAudioProcess ").substringBefore(' ').toInt()
+                    val secret = line.substringAfter("GRABADOR_TOKEN=").substringBefore(' ')
+                    val own = ServerSocket(port, 8, InetAddress.getByName(LOOPBACK))
+                    Thread { runCatching { CallServer(secret, { error("no") }, { false }, {}, { here }).serve(own) } }.apply { isDaemon = true; start() }
+                }
+                out.write(Adb.message(Adb.WRTE, 77, 1, "${mark}a\n$said\n${mark}z\n".toByteArray()))
+            }
+        }
+        Thread { while (!server.isClosed) { val s = runCatching { server.accept() }.getOrNull() ?: break; Thread { runCatching { s.use(::talk) } }.apply { isDaemon = true; start() } } }.apply { isDaemon = true; start() }
+    }
 }

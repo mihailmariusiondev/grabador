@@ -267,7 +267,7 @@ class Shots {
 
     private fun both(name: String, v: BothView) { rule.setContent { AppTheme(false) { Advanced(both = v, keys = emptyList(), server = null) } }; rule.waitForIdle(); rule.runOnUiThread { bars() }; rule.waitForIdle(); rule.onRoot().captureRoboImage(File(out, "$name.png").path) }
     @Test fun bothStep() = both("50-both-step", BothView(BothState.Setup, BothStep.Code, xiaomi = true, halfway = true))
-    @Test fun bothReady() = both("51-both-ready", BothView(BothState.Ready, proven = true, net = true, checked = checked(CallWire.OK, CallWire.OK)))
+    @Test fun bothReady() = both("51-both-ready", BothView(BothState.Ready, proven = true, net = true, checked = checked(CallWire.OK, CallWire.OK), home = false))
 
     @Test fun contrast() {
         fun ratio(a: Color, b: Color) = (maxOf(a.luminance(), b.luminance()) + .05f) / (minOf(a.luminance(), b.luminance()) + .05f)

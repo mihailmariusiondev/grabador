@@ -20,15 +20,18 @@ import app.grabador.R
 private class Option(val glyph: ImageVector, val name: String, val now: String, val checked: Boolean? = null, val alert: Boolean = false, val go: () -> Unit)
 
 @Composable
-private fun Section(title: Int, options: List<Option>) {
+private fun Section(title: Int, options: List<Option>, whole: Boolean = false) {
     Header(stringResource(title))
-    Options(options)
+    Options(options, whole)
 }
 
 @Composable
-private fun Options(options: List<Option>) = Column(Modifier.padding(horizontal = Space.m), Arrangement.spacedBy(Space.seam)) {
+private fun Options(options: List<Option>, whole: Boolean = false) = Column(Modifier.padding(horizontal = Space.m), Arrangement.spacedBy(Space.seam)) {
     options.forEachIndexed { i, o ->
-        Line(o.glyph, null, o.name, AnnotatedString(o.now), i == 0, i == options.lastIndex, lines = if (large) 2 else 1, nameLines = if (huge) 2 else 1, glyphColor = if (o.alert) signals.alert else colors.onSurfaceVariant, checked = o.checked, goes = o.checked == null, onClick = pressed(o.name, o.go))
+        // [whole]: in a list whose texts must be read to the end, each row takes the lines its own need beside a switch
+        val lines = if (whole) linesFor(o.now.length, 7.4f, 144) else if (large) 2 else 1
+        val names = if (whole) linesFor(o.name.length, 8.8f, 144) else if (huge) 2 else 1
+        Line(o.glyph, null, o.name, AnnotatedString(o.now), i == 0, i == options.lastIndex, lines = lines, nameLines = names, glyphColor = if (o.alert) signals.alert else colors.onSurfaceVariant, checked = o.checked, goes = o.checked == null, onClick = pressed(o.name, o.go))
     }
 }
 
@@ -102,7 +105,10 @@ fun AdvancedScreen(perms: Perms, both: BothView, keys: List<KeyRow>, server: Ser
         }
 
         val on = both.state != BothState.Off
-        Section(R.string.both_section, listOf(Option(Icons.Outlined.RecordVoiceOver, stringResource(R.string.both_switch), stringResource(if (on) R.string.both_on else R.string.both_off), on) { a.both.set(!on) }))
+        Section(R.string.both_section, listOfNotNull(
+            Option(Icons.Outlined.RecordVoiceOver, stringResource(R.string.both_switch), stringResource(if (on) R.string.both_on else R.string.both_off), on) { a.both.set(!on) },
+            both.home?.let { home -> Option(Icons.Outlined.Home, stringResource(R.string.both_home), stringResource(R.string.both_home_what), home) { a.both.home(!home) } },
+        ), whole = both.home != null)
         BothStatus(both, a.both)
 
         Section(R.string.keys_title,

@@ -116,6 +116,8 @@ internal object Both : CallAudio {
     private const val PAIRING_TIME = "adb_allowed_connection_time" // hidden too: ms a pairing lasts, 7 days when unset, 0 = no end (AdbDebuggingManager.getAllowedConnectionTime)
     private const val LATE = "late" // the app asked for wireless debugging and has not turned it off yet: it is on, or Android has the question on the screen
     private const val PENDING = "pending" // the start of the phone (BOOT_COUNT) in which Android's question was left without an answer: it may still get one, where the switch would not show it ([held])
+    private const val HOME = "grabador_adb_home" // «Depuración inalámbrica siempre en casa»; among Android's settings so that adb can switch it too: settings put global grabador_adb_home 1
+    private const val HOMES = "homes" // the access points where wireless debugging was allowed; Android keeps its own list by the same, and asks on any other
     private const val PAIRING = "_adb-tls-pairing._tcp"
     private const val LOG = "/data/local/tmp/grabador_call.log"
 
@@ -155,7 +157,8 @@ internal object Both : CallAudio {
             note("wireless debugging is on since the app asked for it")
             asked.clear()
             if (flag("on")) start("allowed", byHand = false)
-            if (setting(WIRELESS)) set(WIRELESS, 0)
+            if (flag(LATE) && setting(WIRELESS)) set(WIRELESS, 0) // a start that leaves it on for good ([home]) has taken the note away
+            atHome()
             changed()
         }
     }
@@ -199,7 +202,7 @@ internal object Both : CallAudio {
 
     /** Everything known about it, for the log: [facts], what they lead to and what is on disk; of what is stored as text only what is named here. */
     fun all(): Map<String, Any?> = facts().let { f ->
-        mapOf("state" to bothState(f), "step" to bothStep(f), "facts" to f.all(), "saved" to sp.all.filterValues { it is Boolean || it is Number }, "own" to sp.getStringSet("own", null), "boot" to boots(), "fails" to fails, "gone_since" to gone, "asking" to asking, "pending" to pending)
+        mapOf("state" to bothState(f), "step" to bothStep(f), "facts" to f.all(), "saved" to sp.all.filterValues { it is Boolean || it is Number }, "own" to sp.getStringSet("own", null), "home" to home, "homes" to homes.size, "boot" to boots(), "fails" to fails, "gone_since" to gone, "asking" to asking, "pending" to pending)
     }
 
     private fun note(msg: String) = diag("both: $msg") { all() }
@@ -209,6 +212,36 @@ internal object Both : CallAudio {
     private fun boots() = Settings.Global.getInt(app.contentResolver, Settings.Global.BOOT_COUNT, 0)
 
     val stays get() = stays(flag("on"), flag("used"), setting(ADB), setting(WIRELESS))
+
+    // --- wireless debugging at home ---
+
+    var home: Boolean
+        get() = setting(HOME)
+        set(v) { set(HOME, if (v) 1 else 0); changed(); kick("home switch") }
+
+    private val homes get() = sp.getStringSet(HOMES, emptySet())!!
+    /** The access point as the process tells it; null = no process, one of before 2.5.3, or no Wi-Fi. */
+    private fun here() = CallLink.say(sp.getInt("port", 0), sp.getString("token", null).orEmpty(), CallWire.WIFI)?.line?.ifEmpty { null }
+    private fun learn(id: String) { if (id !in homes) { sp.edit().putStringSet(HOMES, homes + id).apply(); note("a Wi-Fi where wireless debugging is allowed") } }
+
+    /**
+     * With the switch on: where wireless debugging was allowed it is put on again. No other Wi-Fi is touched: there Android would put its question on the screen.
+     * shortcut: a Wi-Fi allowed for once only is learned too: the next time there Android asks, and it is forgotten.
+     */
+    private fun atHome() {
+        if (!home || !canWrite() || wifi() == null || GrabadorService.live != null) return
+        val id = here() ?: return
+        if (setting(WIRELESS)) {
+            if (held || id in homes) return // [held]: on says nothing there, only a start learns it
+            Thread.sleep(2_000) // on a Wi-Fi it does not know Android switches it off at once: only one that stays counts
+            if (setting(WIRELESS) && here() == id) learn(id)
+        } else if (id in homes) {
+            set(WIRELESS, 1)
+            if (held) return
+            Thread.sleep(2_000)
+            if (!setting(WIRELESS)) { sp.edit().putStringSet(HOMES, homes - id).apply(); note("Android asked on a Wi-Fi taken for allowed: forgotten") }
+        }
+    }
 
     // --- the recorder's side: any thread but the main one ---
 
@@ -382,7 +415,7 @@ internal object Both : CallAudio {
     private val again = Runnable { kick("retry") }
 
     /** Starts the process when it is not there and it can be. Called whenever that may have changed: the service connects (a boot), a Wi-Fi appears, the 15-minute check, the app opens. Switched off, it only closes what a late yes opened. */
-    fun kick(why: String, byHand: Boolean = false) { if (flag("on")) io.execute { start(why, byHand); tell() } else if (pending) io.execute { if (lateServer()) shut() } }
+    fun kick(why: String, byHand: Boolean = false) { if (flag("on")) io.execute { start(why, byHand); atHome(); tell() } else if (pending) io.execute { if (lateServer()) shut() } }
 
     private fun start(why: String, byHand: Boolean) {
         // one unanswered ping is no proof of death on a busy phone, and what follows ends whatever still runs
@@ -435,6 +468,7 @@ internal object Both : CallAudio {
     /** Wireless debugging on, one shell session, the process, wireless debugging off. What it returns is only for the log. */
     private fun launch(byHand: Boolean): String {
         var found = setting(WIRELESS) // on by the person's hand: at the end of the setup, off too
+        var keep = false
         val net = wifi()
         try {
             var door = if (found) adbd() else null
@@ -468,12 +502,14 @@ internal object Both : CallAudio {
                     if (flag("granted")) sh.run("setsid sh -c 'sleep 3; settings put global $WIRELESS 0' < /dev/null > /dev/null 2>&1 &")
                     return "started without the permission granted=${flag("granted")}"
                 }
+                here()?.let(::learn) // wireless debugging got us here
             }
+            if (!byHand && home) { keep = true; sp.edit().remove(LATE).apply(); return "started, wireless debugging stays on" } // by hand it is still put to the proof
             set(WIRELESS, 0)
             Thread.sleep(2_000)
             if (ping() == null) return "lost_when_wireless_debugging_went_off"
             return if (!byHand || prove()) "started" else "started, but this Wi-Fi is not always allowed"
-        } finally { if (canWrite() && (!found || ping() != null)) set(WIRELESS, 0) } // after a failure in the setup it stays as the person left it
+        } finally { if (canWrite() && !keep && (!found || ping() != null)) set(WIRELESS, 0) } // after a failure in the setup it stays as the person left it
     }
 
     /**
@@ -489,7 +525,7 @@ internal object Both : CallAudio {
             wirelessOn(4_000, if (held) 6_500 else SERVER_MS)?.close() != null
         }
         set(WIRELESS, 0)
-        if (ok) { asked.clear(); answered() } else unanswered(net, sure = true)
+        if (ok) { asked.clear(); answered(); here()?.let(::learn) } else unanswered(net, sure = true)
         note("this Wi-Fi is always allowed=$ok")
         return ok
     }

@@ -40,14 +40,16 @@ import kotlin.system.exitProcess
 internal object CallWire {
     /**
      * Raise it whenever the process's code changes. An app that was updated goes on using a process of an older version for what that one can do, until it can start a new one (that
-     * takes a Wi-Fi): so a command keeps its meaning for ever, and a new one gets a new letter. 1: phone calls. 2: internet calls ([FAR]).
+     * takes a Wi-Fi): so a command keeps its meaning for ever, and a new one gets a new letter. 1: phone calls. 2: internet calls ([FAR]). 3: the Wi-Fi ([WIFI]).
      */
-    const val VERSION = 2
+    const val VERSION = 3
     /** The sound of a phone call, both sides. */
     const val RECORD = 'R'.code
     /** The other side of an internet call: a copy of what the calling app plays. */
     const val FAR = 'F'.code
     const val PING = 'P'.code
+    /** The access point the phone is on ([bssid]): the app may not read it without the location permission, the shell may. */
+    const val WIFI = 'W'.code
     const val QUIT = 'Q'.code
     const val TAKE = 'T'.code
     const val STOP = 'S'.code
@@ -93,6 +95,9 @@ internal object CallWire {
         return command.takeIf { MessageDigest.isEqual(proof, mac(token, "app", command, theirs, mine)) }
     }
 }
+
+/** The access point in what `cmd wifi status` prints, "" = none (also the made-up address Android gives whoever may not know it). */
+internal fun bssid(status: String) = Regex("\\bBSSID: ((?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2})").find(status)?.groupValues?.get(1)?.takeUnless { it == "02:00:00:00:00:00" || it == "00:00:00:00:00:00" }.orEmpty()
 
 /** The app's end of one recording. Nothing here is for the main thread. */
 internal class CallLink private constructor(private val socket: Socket, private val input: DataInputStream, private val out: OutputStream) : Closeable {
@@ -153,7 +158,7 @@ internal class CallLink private constructor(private val socket: Socket, private 
 internal interface Capture { fun read(b: ByteArray): Int; fun stop(); fun close() }
 
 /** The process's side of the port, without Android so the tests can run it. [open] starts the capture of [CallWire.RECORD] or [CallWire.FAR], or throws; [net] says whether the second is possible. */
-internal class CallServer(private val token: String, private val open: (Int) -> Capture, private val net: () -> Boolean, private val quit: () -> Unit) {
+internal class CallServer(private val token: String, private val open: (Int) -> Capture, private val net: () -> Boolean, private val quit: () -> Unit, private val wifi: () -> String = { "" }) {
     private val taken = mapOf(CallWire.RECORD to AtomicBoolean(), CallWire.FAR to AtomicBoolean()) // each capture for one at a time
     private val slots = Semaphore(8) // any app can connect: no more threads than this, and 3 s to prove itself
 
@@ -165,6 +170,7 @@ internal class CallServer(private val token: String, private val open: (Int) -> 
         val input = DataInputStream(s.getInputStream()); val out = DataOutputStream(BufferedOutputStream(s.getOutputStream()))
         when (val command = CallWire.answer(input, out, token)) {
             CallWire.PING -> out.writeUTF((if (taken.values.any { it.get() }) "recording" else CallWire.OK) + if (net()) CallWire.NET else "")
+            CallWire.WIFI -> out.writeUTF(wifi())
             CallWire.QUIT -> { out.writeUTF(CallWire.OK); out.flush(); quit() }
             CallWire.RECORD, CallWire.FAR -> taken.getValue(command).let { t -> if (!t.compareAndSet(false, true)) out.writeUTF("busy") else record(s, input, out, t) { open(command) } } // never two call captures: a second one can cost the first a side
             else -> {}
@@ -220,7 +226,7 @@ object CallAudioProcess {
             val shell = ShellContext(runCatching { systemContext() }.onFailure { println("no system context: $it") }.getOrNull())
             val server = ServerSocket(args[0].toInt(), 16, InetAddress.getByName(LOOPBACK))
             runCatching { copy(shell) }.onFailure { println("internet calls: ${it.cause ?: it}") } // before any call: one that plays through a fast path of the phone opened earlier could not be copied
-            val call = CallServer(System.getenv(TOKEN).orEmpty(), { if (it == CallWire.FAR) CallCopy(copy(shell)) else VoiceCall(shell) }, { copy != null }) { exitProcess(0) }
+            val call = CallServer(System.getenv(TOKEN).orEmpty(), { if (it == CallWire.FAR) CallCopy(copy(shell)) else VoiceCall(shell) }, { copy != null }, { exitProcess(0) }) { runCatching { bssid(ProcessBuilder("cmd", "wifi", "status").start().inputStream.bufferedReader().readText()) }.getOrDefault("") }
             Thread.setDefaultUncaughtExceptionHandler { t, e -> println("uncaught in ${t.name}: $e") } // one call's failure must not cost the next ones
             Thread({ call.serve(server) }, "accept").start()
             Thread(::watchRemoval, "removal").start()

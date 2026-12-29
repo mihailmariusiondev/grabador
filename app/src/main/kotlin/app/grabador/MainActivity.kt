@@ -431,7 +431,7 @@ private val bothChecked = mutableStateOf<Checked?>(null)
 private fun bothView(tick: Int): BothView {
     val changes by Both.changes.collectAsStateWithLifecycle()
     val f = remember(tick, changes, bothChecking.value) { Both.facts() }
-    return BothView(bothState(f), if (f.on) bothStep(f) else null, Both.stays, f.on && !f.granted && f.wireless, Build.MANUFACTURER.equals("xiaomi", ignoreCase = true), bothChecking.value, bothChecked.value, f.old && Build.VERSION.SDK_INT >= 34, f.net, f.proven, Both.stuck)
+    return BothView(bothState(f), if (f.on) bothStep(f) else null, Both.stays, f.on && !f.granted && f.wireless, Build.MANUFACTURER.equals("xiaomi", ignoreCase = true), bothChecking.value, bothChecked.value, f.old && Build.VERSION.SDK_INT >= 34, f.net, f.proven, Both.stuck, Both.home.takeIf { f.on && f.granted })
 }
 
 private fun bothActions(open: (BothStep) -> Unit) = BothActions(
@@ -439,6 +439,7 @@ private fun bothActions(open: (BothStep) -> Unit) = BothActions(
     open = { uiLog("both sides step $it"); open(it) },
     retry = { uiLog("both sides retry"); Both.look("button", byHand = true) },
     autostartDone = { uiLog("both sides autostart done"); Both.autostartDone() },
+    home = { uiLog("wireless debugging at home=$it"); Both.home = it },
     check = { uiLog("both sides check"); bothChecking.value = true; Both.check { a, copy -> bothChecked.value = checked(a, copy); bothChecking.value = false } },
 )
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.5.3
+
+- **Wireless debugging that stays on at home** (**Avanzado › Depuración inalámbrica siempre en casa**, off by default, with «Grabar los dos lados» set up): on a Wi-Fi where it was already allowed it is switched on again when the phone connects, at each start of the app and every 15 minutes, and the app no longer switches it off after its own start. No other Wi-Fi is touched. From a computer: `adb shell settings put global grabador_adb_home 1`.
+
 ## 2.5.2
 
 - **Less battery and data.** The floating button redraws twice a second while recording, not up to every frame. A dictated text goes to your server alone, without going over every recording and file. The log is cut in files of 256 KB, so only the small current one is sent again, and each batch of notifications is one request. An hour of audio is no longer held twice in memory while Gemini answers. The app asks Android for notification events alone. No server update is needed.
