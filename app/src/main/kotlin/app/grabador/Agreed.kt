@@ -81,8 +81,8 @@ object Agreed {
         counts(c).edit().remove("try:${idOf(name) ?: name}").apply()
     }
 
-    /** Gemini as [pass] asks it: the last model only, since each one gives about 20 requests a day and new calls need the others for their text. No waiting: a later pass asks again. */
-    internal fun gemini(keys: List<String>, ledger: Ledger, languages: List<String>) = Gemini(keys, ledger, languages, listOf(GEMINI_MODELS.last()), waitsMs = emptyList(), coolWaitMs = 0)
+    /** Gemini as [pass] asks it: 3.6 alone, the model the prompt was proven on. A second try at once and no waiting: a later pass asks again. */
+    internal fun gemini(keys: List<String>, ledger: Ledger, languages: List<String>, api: String = GEMINI_API) = Gemini(keys, ledger, languages, listOf(GEMINI_MODELS[1]), api, waitsMs = listOf(0L), coolWaitMs = 0)
 
     /**
      * Asks for the points of every text of [recs] (newest first) that has none, those made since [updated] (epoch ms, when this version was installed) first and without a limit, the older ones within [AGREED_OLD_DAILY].

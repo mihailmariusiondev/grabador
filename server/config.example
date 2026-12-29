@@ -2,6 +2,9 @@
 GRABADOR_BIND=127.0.0.1:8080
 # GRABADOR_DIR=/path/to/receiver-storage
 
+# A command of yours, started with the path of each new audio at its end. It must come back at once; systemd-run starts a long one.
+# GRABADOR_ON_AUDIO=systemd-run --user --collect --quiet /path/to/your-command
+
 # One password for everybody ...
 # GRABADOR_TOKEN=
 # ... and/or one per phone: ${XDG_CONFIG_HOME:-~/.config}/grabador/tokens, lines "<label> <token>", read at every request.

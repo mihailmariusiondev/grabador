@@ -22,9 +22,10 @@ published with link(), which fails if the name exists: a stored recording is nev
 The answer body is the sha256 of the file the caller sent (200), or "conflict" (409: other bytes are stored under that name).
 Passwords: GRABADOR_TOKEN (one for everybody) and/or the file ${XDG_CONFIG_HOME:-~/.config}/grabador/tokens, one `<label> <token>` per line (the label is a person or phone name), read at every request so deleting a line revokes that phone.
 `python3 receiver.py add-phone <label> --url https://...` adds a line with a new strong token and prints the grabador://config link that sets the phone up.
-Config: GRABADOR_TOKEN, GRABADOR_BIND, GRABADOR_DIR, all in the process environment.
+GRABADOR_ON_AUDIO: a command of the owner's that is started with the path of each new audio at its end, once it is stored and never for one that was there. It must come back at once (`systemd-run` for a long job); how it ends changes no answer.
+Config: GRABADOR_TOKEN, GRABADOR_BIND, GRABADOR_DIR, GRABADOR_ON_AUDIO, all in the process environment.
 """
-import argparse, base64, errno, hashlib, hmac, json, os, re, secrets, shutil, sys, threading, time
+import argparse, base64, errno, hashlib, hmac, json, os, re, secrets, shlex, shutil, subprocess, sys, threading, time
 from urllib.parse import urlsplit
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -34,6 +35,7 @@ BIND = os.environ.get("GRABADOR_BIND", "127.0.0.1:8080")
 DATA = Path(os.environ.get("XDG_DATA_HOME") or HOME / ".local/share")
 ROOT = Path(os.environ.get("GRABADOR_DIR") or DATA / "grabador")
 INCOMING, PARTS = ROOT / "incoming", ROOT / "parts"
+ON_AUDIO = shlex.split(os.environ.get("GRABADOR_ON_AUDIO", ""))
 EXT = {"audio": "m4a", "texto": "txt", "log": "log", "avisos": "jsonl", "archivos": "bin"}
 MAX, TEXT_MAX, LOG_MAX = 500 * 1024 * 1024, 1 << 20, 8 << 20
 LOG_DAYS, LOG_DAY = 30, re.compile(r"grabador-(\d{4}-\d\d-\d\d)(-\d+)?\.log")
@@ -120,6 +122,16 @@ def sync_dirs(*dirs):
             os.fsync(fd)
         finally:
             os.close(fd)
+
+
+def published(final):
+    """[final] is new on the disk: durable, and the owner's command is told of an audio. Its failure is logged without the name, and costs nothing."""
+    sync_dirs(final.parent, final.parent.parent, ROOT)  # the file, its device folder and the folder that holds that one
+    if ON_AUDIO and final.parent.name == "audio":
+        try:
+            subprocess.run([*ON_AUDIO, str(final)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10, check=True, env={k: v for k, v in os.environ.items() if k != "GRABADOR_TOKEN"})
+        except (OSError, subprocess.SubprocessError) as e:
+            sys.stderr.write(f"GRABADOR_ON_AUDIO failed: {type(e).__name__} {getattr(e, 'returncode', '')}\n")
 
 
 def sweep_parts():
@@ -294,7 +306,7 @@ class H(BaseHTTPRequestHandler):
                     return self.reply(409, "conflict")
                 self.supersede(tmp, final)
                 return self.reply(200, want)
-            sync_dirs(final.parent, final.parent.parent, ROOT)  # the file, its device folder and the folder that holds that one
+            published(final)
             self.reply(200, want)
         except OSError as e:
             self.storage_error(e)
@@ -353,7 +365,7 @@ class H(BaseHTTPRequestHandler):
                         return self.reply(413 if total > MAX else 422, "too big" if total > MAX else "sha256 mismatch")
                     try:
                         os.link(out, final)  # never replaces; a file that appeared meanwhile is compared below
-                        sync_dirs(final.parent, final.parent.parent, ROOT)
+                        published(final)
                     except FileExistsError:
                         pass
                 finally:

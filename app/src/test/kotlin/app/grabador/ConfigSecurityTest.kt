@@ -55,7 +55,7 @@ class ConfigSecurityTest {
         val key2 = "AIza" + "z".repeat(31) + "9kLm"
         dialog(SharedConfig(backupConfig("https://new.example.invalid:8443", pw), listOf(g1, key2)), null, 3)
         rule.onNodeWithText("Servidor: https://new.example.invalid:8443").assertExists() // port included, no zero-width spaces
-        rule.onNodeWithText("Se copiarán tus 3 grabaciones y sus textos a este servidor.").assertExists()
+        rule.onNodeWithText("Se copiarán tus 3 grabaciones y sus textos a este servidor, y lo que dictes.").assertExists()
         rule.onNodeWithText("Claves de Gemini: ${mask(g1)}, ${mask(key2)}").assertExists()
         rule.onNodeWithText("Guardar").assertIsEnabled()
         assertTrue(rule.onAllNodesWithTextCount(g1) == 0 && rule.onAllNodesWithTextCount(pw) == 0) // never the secrets

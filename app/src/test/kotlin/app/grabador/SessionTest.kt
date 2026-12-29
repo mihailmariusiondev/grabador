@@ -336,6 +336,26 @@ class SessionTest {
         assertNull(cleanNumber(""))
     }
 
+    /** The row comes within a second of the hang-up; it is looked for as long as before, in case it does not. */
+    @Test fun theNumberIsTakenAsSoonAsTheCallLogHasIt() {
+        val start = 1_000_000_000_000L; val row = CallRow(start, 2, "+34915000000")
+        val t0 = System.nanoTime(); fun ms() = (System.nanoTime() - t0) / 1_000_000
+        assertEquals("+34915000000", callNumber("saliente", start) { if (ms() < 400) emptyList() else listOf(row) })
+        assertTrue("${ms()} ms", ms() < 1_400)
+        var n = 0
+        assertNull(callNumber("saliente", start, 1) { n++; error("no answer") }); assertEquals(60, n) // sixty looks, 250 ms apart: 15 s
+        assertNull(callNumber("saliente", start, 1) { listOf(row, CallRow(start - 5_000, 2, "+34611222333", start + 5_000)) }) // no guessing
+    }
+
+    /** Dialled again, on a phone that does not say when a row was written, or that touched the old row since: the old one is there from the start, this call's comes a moment later. */
+    @Test fun theRowOfTheCallBeforeIsNotTakenWhileThisOneIsNotThereYet() {
+        val start = 1_000_000_000_000L; val before = CallRow(start - 50_000, 2, "+34611222333", start - 10_000)
+        fun number(row: CallRow): String? { var n = 0; return callNumber("saliente", start, 1) { if (++n < 4) listOf(before) else listOf(before, row) } }
+        assertEquals("+34915000000", number(CallRow(start - 800, 2, "+34915000000", start + 20_000))) // it was going on when the recording began
+        assertNull(number(CallRow(start - 800, 2, "+34915000000"))) // nobody answered: it could be either
+        assertEquals("+34915000000", callNumber("saliente", start, 1) { listOf(CallRow(start - 800, 2, "+34915000000")) })
+    }
+
     @Test fun uploadAnswers() {
         val sha = "a".repeat(64)
         assertEquals(Outcome.Ok, classify(200, sha, sha))

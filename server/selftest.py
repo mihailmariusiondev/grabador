@@ -213,6 +213,17 @@ def have_of(name, whole, dev=None):
     return out
 
 
+# the owner's command: once for each new audio, whole or in parts, never for a text or one that was there; it never sees the password, and how it ends changes no answer
+with tempfile.TemporaryDirectory() as told:
+    receiver.ON_AUDIO = [sys.executable, "-c", "import os, sys; open(sys.argv[1], 'a').write(sys.argv[2] + os.environ.get('GRABADOR_TOKEN', '') + '\\n')", f"{told}/x"]
+    a, b = "2026-02-01_10-00-00_manual_0123456789d1.m4a", "2026-02-01_10-00-01_manual_0123456789d2.m4a"
+    for _ in range(2):
+        assert req("PUT", a, data)[0] == 200 and req("PUT", a.replace("m4a", "txt"), b"hola")[0] == 200
+        assert put_part(b, data, 0, 2, data[:50_000])[0] == 200 and put_part(b, data, 1, 2, data[50_000:])[0] == 200
+    assert Path(told, "x").read_text().splitlines() == [str(AUDIO / a), str(AUDIO / b)]
+    for i, receiver.ON_AUDIO in enumerate((["false"], ["no-such-command"], [])):
+        assert req("PUT", f"2026-02-01_10-00-02_manual_0123456789f{i}.m4a", data)[0] == 200
+
 big = os.urandom(300_000)
 cut = [big[i:i + 100_000] for i in range(0, len(big), 100_000)]  # 3 parts
 bsha = hashlib.sha256(big).hexdigest()

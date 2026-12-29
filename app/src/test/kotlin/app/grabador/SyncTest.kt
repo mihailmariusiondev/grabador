@@ -43,6 +43,14 @@ class SyncTest {
         assertTrue("passes: ${passes().map { it.state }}", passes().size in 1..2)
     }
 
+    /** A server that fails for four hours: the pass that follows its return comes within minutes, not after a gap as long as half of the fault. */
+    @Test fun theTriesOfAnUploadNeverDriftHoursApart() {
+        val spec = Sync.request().workSpec
+        var at = 0L; var gap = 0L; var n = 0
+        while (at < 4 * 3_600_000L) { gap = spec.copy(runAttemptCount = ++n, lastEnqueueTime = at).calculateNextRunTime() - at; at += gap }
+        assertTrue("last gap ${gap / 60_000} min", gap <= 16 * 60_000); assertTrue("$n tries", n < 40)
+    }
+
     /** The sync builds every text job with this: a text of the phone replaces whatever the receiver holds (and clears an old conflict, see TransferTest). */
     @Test fun everyTextTheSyncBuildsIsAReplacement() {
         val rec = Library.Rec(android.net.Uri.parse("content://media/external/audio/media/1"), "2026-12-02_10-00-00_manual_0a1b2c3d4e5f", 0, 0)

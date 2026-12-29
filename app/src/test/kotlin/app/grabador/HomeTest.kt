@@ -175,6 +175,29 @@ class HomeTest {
         assertEquals(mapOf(numberKey("600111222") to "Marta"), Library.contactNames(app))
     }
 
+    /** Dialled again within two minutes: the first call was in the log before the second began. */
+    @Test fun theRowOfAnEarlierCallIsNotThisCall() {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val start = 1_000_000_000_000L
+        var columns = arrayOf(CallLog.Calls._ID, CallLog.Calls.LAST_MODIFIED, CallLog.Calls.NUMBER, CallLog.Calls.TYPE, CallLog.Calls.DATE)
+        val WRITTEN = "written"; var written = start + 20_000
+        val rows = listOf(mapOf(CallLog.Calls.NUMBER to "+34600111222", CallLog.Calls.DATE to start - 50_000, CallLog.Calls.LAST_MODIFIED to start - 9_000), mapOf(CallLog.Calls.NUMBER to "+34600111333", CallLog.Calls.DATE to start - 800, CallLog.Calls.LAST_MODIFIED to WRITTEN))
+        val log = object : ContentProvider() {
+            override fun onCreate() = true
+            override fun query(u: Uri, p: Array<String>?, s: String?, a: Array<String>?, o: String?): Cursor = (p ?: columns).let { c -> MatrixCursor(c).apply { rows.forEach { r -> addRow(c.map { r[it].let { v -> if (v == WRITTEN) written else v } ?: 2 }) } } }
+            override fun getType(u: Uri) = null
+            override fun insert(u: Uri, v: ContentValues?) = null
+            override fun delete(u: Uri, s: String?, a: Array<String>?) = 0
+            override fun update(u: Uri, v: ContentValues?, s: String?, a: Array<String>?) = 0
+        }
+        ShadowContentResolver.registerProviderInternal(CallLog.AUTHORITY, log)
+        fun numbers() = callCandidates(Library.callRows(app, start), "saliente", start).map { it.number }
+        assertEquals(listOf("+34600111333"), numbers())
+        for (w in listOf(0L, start - 60_000)) { written = w; assertEquals("written $w", listOf("+34600111333"), numbers()) } // the column is there and empty, or the clock was set back during the call: not known to be earlier
+        written = start + 20_000
+        columns = columns.filter { it != CallLog.Calls.LAST_MODIFIED }.toTypedArray(); assertEquals(2, numbers().size) // a phone that lacks the column: as before
+    }
+
     /** The app's settings open only on a second refusal of a permission that Android will not ask about again: a first "no" (also a dismissed dialog on Android 11+, which leaves the explanation off too) never does. */
     @Test fun aPermissionRefusedTwiceAndNotAskableOpensTheAppSettings() {
         val mic = "android.permission.RECORD_AUDIO"

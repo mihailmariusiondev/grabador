@@ -451,16 +451,9 @@ class GrabadorService : AccessibilityService() {
         }
     }
 
-    /** The number of the one call-log row that is this call; the row is written a moment after hang-up, so retried up to ~15 s. */
     private fun callLogNumber(kind: String, start: Long): String? {
         if (checkSelfPermission(android.Manifest.permission.READ_CALL_LOG) != PackageManager.PERMISSION_GRANTED) return null
-        for (wait in longArrayOf(1500, 2500, 3000, 4000, 4000)) {
-            Thread.sleep(wait)
-            val found = runCatching { callCandidates(Library.callRows(this, start), kind, start) }.getOrDefault(emptyList())
-            if (found.size == 1) return cleanNumber(found[0].number)
-            if (found.size > 1) return null // two calls fit: no guessing
-        }
-        return null
+        return callNumber(kind, start) { Library.callRows(this, start) }
     }
 
     /** [graceEnd] (elapsedRealtime) set = the VoIP call ended and the recording stops by itself then: the title says so and a countdown chronometer runs to it. */

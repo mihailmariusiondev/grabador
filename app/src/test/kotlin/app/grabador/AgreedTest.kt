@@ -53,7 +53,7 @@ class AgreedTest {
         Tx.file(c, name).apply { writeText(body); setLastModified(if (old) updated - 1_000_000 else updated + 1_000_000) }
         return Library.Rec(Uri.parse("content://x/$n"), name, n.toLong(), 60_000L)
     }
-    private fun gemini(models: List<String> = GEMINI_MODELS.reversed(), keys: List<String> = listOf("key-one")) = Gemini(keys, ledger, listOf("es"), models, "http://127.0.0.1:${server!!.localPort}/v1beta", { 0L }, emptyList(), 0L)
+    private fun gemini(models: List<String> = GEMINI_MODELS.drop(1) + GEMINI_MODELS.take(1), keys: List<String> = listOf("key-one")) = Gemini(keys, ledger, listOf("es"), models, "http://127.0.0.1:${server!!.localPort}/v1beta", { 0L }, emptyList(), 0L)
     private fun pass(recs: List<Library.Rec>, g: Gemini = gemini(), stop: () -> Boolean = { false }) = Agreed.pass(c, recs, g, day, updated, stop)
 
     // --- the request ---
@@ -73,9 +73,12 @@ class AgreedTest {
         assertTrue("unless it is the person who made the recording." in agreedPrompt(java.time.LocalDate.of(2026, 1, 1), ""))
     }
 
-    /** The others have few requests a day and new calls need them for their text. */
-    @Test fun onlyTheLastModelIsAsked() {
-        assertEquals(listOf("gemini-3.6-flash"), Agreed.gemini(listOf("key-one"), ledger, listOf("es")).models)
+    @Test fun onlyTheModelThePromptWasProvenOnIsAskedAndTwice() {
+        answer = { n -> if (n == 0) 408 to "{}" else 200 to good }
+        val r = rec(1)
+        pass(listOf(r), Agreed.gemini(listOf("key-one", "key-two"), ledger, listOf("es"), "http://127.0.0.1:${server!!.localPort}/v1beta"))
+        assertEquals(1, Agreed.read(c, r.name)!!.size) // in the same pass
+        assertEquals(List(2) { "POST /v1beta/models/gemini-3.6-flash:generateContent HTTP/1.1" }, seen.map { it.line })
     }
 
     // --- the answer ---

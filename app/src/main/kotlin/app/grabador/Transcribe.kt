@@ -42,7 +42,8 @@ fun adtsChunk(frames: List<Frame>, sampleRate: Int, channels: Int, objectType: I
 
 /** Why a transcription did not happen; the recording stays pending and is retried. */
 class TxFail(val kind: String, msg: String, /** Gemini is back in this many ms */ val retryMs: Long? = null,
-             /** BUSY because Gemini's answers fail the checks, not because it is unreachable: asking again today would give the same */ val bad: Boolean = false) : Exception(msg) {
+             /** BUSY because Gemini's answers fail the checks, not because it is unreachable: asking again today would give the same */ val bad: Boolean = false,
+             /** A model was only busy: a later pass may get it there */ val again: Boolean = false) : Exception(msg) {
     /** The message for the log: "line repeated: <words of the call>" keeps only its first two words. */
     val loggable: String get() = message.orEmpty().replace(Regex("line repeated:.*"), "line repeated")
     /**
@@ -59,12 +60,12 @@ class TxFail(val kind: String, msg: String, /** Gemini is back in this many ms *
         const val KEY = "key"          // no key at all
         const val ERROR = "error"      // anything else (5xx, 429 busy, bad answer): retried with backoff
         const val BUSY = "busy"        // Gemini failed (503, network, invalid answer) through every wait of the pass: the pass ends, WorkManager retries with backoff
-        const val MODEL = "model"      // this model cannot finish the recording (out for the day, bad answer, busy for [MODEL_BUSY_PASSES] passes): [Tx.overModels] restarts the WHOLE recording on the next model
+        const val MODEL = "model"      // this model cannot finish the recording (out for the day, bad answer, busy through every wait): [Tx.overModels] restarts the WHOLE recording on the next model
     }
 }
 
 /**
- * The plain reason behind a failed pass, from its [kind] and the message Gemini.kt builds: busy (5xx), limit (429), cooling (every key resting), timeout (no answer in 5 min), network (the connection broke),
+ * The plain reason behind a failed pass, from its [kind] and the message Gemini.kt builds: busy (5xx), limit (429), cooling (every key resting), timeout (no answer in 3 or 5 min), network (the connection broke),
  * repeated (an answer stuck on one line), rejected (an answer that failed the other checks), ruled_out (every model gave up on this recording today), quota, key, error.
  * Only this code is stored ([Tx.WHY]): the screen never sees, and the prefs never hold, a message that could carry words of the call.
  */
@@ -108,7 +109,7 @@ class Ledger(private val sp: SharedPreferences,
     @Synchronized fun pacificDay() = pacific()
 }
 
-/** Gemini's text of the pieces of one recording that are already done, so a later pass never asks for them again; also the passes a model ended busy. */
+/** Gemini's text of the pieces of one recording that are already done, so a later pass never asks for them again; also the models ruled out for it. */
 interface PieceStore {
     operator fun get(key: String): String?
     operator fun set(key: String, text: String)
@@ -131,9 +132,7 @@ class FilePieces(private val dir: File) : PieceStore {
     }
 }
 
-/** Passes in a row that ended with a model busy (503, network) before the model counts as unable to finish: WorkManager's backoff makes six of them about an hour. */
-const val MODEL_BUSY_PASSES = 6
-/** How long a model that could not finish a recording stays ruled out for it: Gemini's bad hours pass, and the recording must not wait for good. */
+/** How long a model whose answers failed the checks stays ruled out for that recording: Gemini's bad hours pass, and the recording must not wait for good. */
 const val GONE_MS = 24L * 3600 * 1000
 /** Lines of the piece before that the next piece of a long recording is told, and the most speaker names. */
 private const val CONTEXT_LINES = 8
@@ -154,8 +153,8 @@ class Transcriber(private val gemini: Gemini? = null) {
     /**
      * A whole recording on [model] alone (default: the first of Gemini's), in order: one request up to [wholeUs], else pieces of [maxUs], each told how the one before ended.
      * A piece already in [store] is not asked again. A piece Gemini cannot give is never sent anywhere else:
-     * the pass ends with [TxFail.BUSY] (retried later on the same model, the pieces done are kept), or with [TxFail.MODEL] when this model cannot finish: out for the day,
-     * answers that fail the checks, or busy for [MODEL_BUSY_PASSES] passes in a row (then the store remembers it as `gone_<model>` for [GONE_MS]: later passes skip that model); [Tx.overModels] then restarts the WHOLE recording on the next model, so one text never mixes models.
+     * it ends with [TxFail.MODEL] (busy, out for the day, or answers that fail the checks: only then the store remembers it as `gone_<model>` for [GONE_MS] and later passes skip that model),
+     * and [Tx.overModels] restarts the WHOLE recording on the next model, so one text never mixes models. The pieces done are kept: a later pass goes on from them on the same model.
      * Without a Gemini key it is [TxFail.KEY]. An empty piece is Gemini's answer, unless the old text had words ([keepOld]) and the piece is over 90 s: that is a failed answer ([TxFail.bad]), the old text stays.
      * A [silent] recording is not sent anywhere: its text is empty. shortcut: only a whole recording is judged (its peak, see [soundless]); a silent stretch inside a long call goes to Gemini and only the prompt guards it.
      */
@@ -167,10 +166,10 @@ class Transcriber(private val gemini: Gemini? = null) {
         if (silent) { used += "silence:"; run?.silent = true; return "" } // [silent]: the recording has no sound at all, and models invent speech for that (Gemini: «Las matemáticas son muy difíciles.»): no request
         val g = gemini ?: throw TxFail(TxFail.KEY, "no Gemini key")
         val m = model ?: g.models.first()
-        val busyKey = "busy_$m"
-        val goneAt = store["gone_$m"]?.toLongOrNull() ?: 0L
-        if (System.currentTimeMillis() - goneAt < GONE_MS) throw TxFail(TxFail.MODEL, "Gemini $m was ruled out for this recording", bad = true) // it said it cannot finish: no request goes to it until the marker expires
-        if (goneAt > 0) { store["gone_$m"] = "0"; store[busyKey] = "0" } // expired: a clean try
+        fun goneAt(model: String) = store["gone_$model"]?.toLongOrNull() ?: 0L
+        fun gone(model: String) = System.currentTimeMillis() - goneAt(model) < GONE_MS
+        if (gone(m)) throw TxFail(TxFail.MODEL, "Gemini $m was ruled out for this recording", bad = true) // it said it cannot finish: no request goes to it until the marker expires
+        if (goneAt(m) > 0) store["gone_$m"] = "0" // expired: a clean try
         run?.tried?.add(m)
         val parts = ArrayList<String>()
         var before = ""
@@ -179,21 +178,19 @@ class Transcriber(private val gemini: Gemini? = null) {
             val key = "${m}_${Math.round(p.startS)}_${Math.round(p.seconds)}"
             fun say(t: String) = diag("tx piece ${Math.round(p.startS)}s/${Math.round(p.seconds)}s $t")
             fun lost(): Nothing = throw TxFail(TxFail.BUSY, "Gemini: nothing said in ${p.seconds.toInt()} s", bad = true)
+            val next = p.startS + p.seconds <= QUICK_S && g.models.dropWhile { it != m }.drop(1).any { !gone(it) && g.free(it) }
             val text = store[key]?.also { used += "gemini:$m" } ?: // a piece kept from an earlier pass: this model wrote it
-                when (val r = g.transcribe(adtsChunk(p.frames, rate, channels, objectType), p.seconds, listOf(m), before, run, other)) {
+                when (val r = g.transcribe(adtsChunk(p.frames, rate, channels, objectType), p.seconds, listOf(m), before, run, other, next)) {
                     is Gem.Text -> {
-                        say("gemini ok $m"); used += "gemini:$m"; store[busyKey] = "0"
+                        say("gemini ok $m"); used += "gemini:$m"
                         shiftStamps(tidy(r.text.trim()), p.startS).also { if (it.isBlank() && keepOld && p.seconds > 90) lost(); store[key] = it }
                     }
                     is Gem.Empty -> { say("gemini empty"); if (keepOld && p.seconds > 90) lost(); used += "gemini:$m"; store[key] = ""; "" } // STOP with nothing: the answer, silence or not
                     is Gem.Out -> { say("gemini out until=${r.untilMs}"); throw if (r.untilMs > 0) TxFail(TxFail.MODEL, "Gemini $m out", r.untilMs - System.currentTimeMillis()) else TxFail(TxFail.KEY, "Gemini out") }
                     is Gem.Later -> { // the reason without its tail: "line repeated: <text>" carries words of the call
-                        val n = (store[busyKey]?.toIntOrNull() ?: 0) + 1
-                        store[busyKey] = n.toString()
-                        val gone = r.bad || n >= MODEL_BUSY_PASSES
-                        say("gemini later (${r.why.substringBefore(':')}), ${if (gone) "next model" else "retry later"}")
-                        if (gone) store["gone_$m"] = System.currentTimeMillis().toString()
-                        throw TxFail(if (gone) TxFail.MODEL else TxFail.BUSY, "Gemini $m: ${r.why}", bad = r.bad)
+                        say("gemini later (${r.why.substringBefore(':')}), next model")
+                        if (r.bad && (!next || r.why.startsWith("HTTP"))) store["gone_$m"] = System.currentTimeMillis().toString() // a busy one is asked again on the next pass, and so is one that had a single try: its next answer may be good (measured)
+                        throw TxFail(TxFail.MODEL, "Gemini $m: ${r.why}", bad = r.bad)
                     }
                 }
             parts += text
@@ -313,9 +310,9 @@ object Tx {
         if (failed != null && !noModelLeft(failed)) return failed // Gemini itself is down or out: the same answer would come for the next recording
         if (gemini == null) return failed
         val down = redoAll(c, recs, states, stopped) { r -> write(r, keepOld = text(c, r.name).orEmpty().isNotBlank()) }
-        if (down != null) return down
+        if (down != null && !noModelLeft(down)) return down
         Agreed.pass(c, recs, Agreed.gemini(keys, ledger, prefs.languages), ledger.pacificDay(), c.packageManager.getPackageInfo(c.packageName, 0).lastUpdateTime) { stopped() || urgent }
-        return failed // a recording left without a usable model still asks for a later pass
+        return failed ?: down // a recording left without a usable model still asks for a later pass
     }
 
     /** No model left for one recording (bad answers, or busy for too long, with or without the rest out for the day, see [TxFail.final]): this recording waits, the others in the pass go on. */
@@ -363,8 +360,9 @@ object Tx {
         return skipped
     }
 
-    /** The recordings sent to [redo]: [work] gives the new text and who made it. Separate from [runAll] so the loop is testable without MediaStore. */
+    /** The recordings sent to [redo]: [work] gives the new text and who made it. Returns the failure that stopped the pass, or the first [noModelLeft] one that waits for a busy model ([TxFail.again]). Separate from [runAll] so the loop is testable without MediaStore. */
     internal fun redoAll(c: Context, recs: List<Library.Rec>, states: TxStates, stopped: () -> Boolean, kick: Boolean = true, work: (Library.Rec) -> Pair<String, TxInfo>): TxFail? {
+        var skipped: TxFail? = null
         for (r in recs) {
             if (stopped() || urgent) return null
             if (states[r.key] != REDO || !file(c, r.name).isFile || r.key in Library.busy) continue
@@ -383,8 +381,8 @@ object Tx {
                 tx.end(c, null, e)
                 // a by-hand redo keeps its REDO mark on busy or offline (that mark is what asks again on the next pass); the code says why it waits
                 states[WHY + r.key] = "${e.reason}|${System.currentTimeMillis()}"
-                if (e.bad) { states[r.key] = null; continue } // its answers fail the checks, asking again would give the same: once is enough, the rest go on
-                if (noModelLeft(e)) continue // no model left for this one today: it keeps its mark, the rest go on
+                if (e.bad && !e.again) { states[r.key] = null; continue } // its answers fail the checks, asking again would give the same: once is enough, the rest go on
+                if (noModelLeft(e)) { if (e.again) skipped = skipped ?: e; continue } // no model left for this one now: it keeps its mark, the rest go on
                 return if (e.kind == TxFail.QUOTA || e.kind == TxFail.KEY) null else e // Gemini out for the day or no key: nothing to retry before tomorrow; busy or offline: a later pass
             } catch (e: Exception) {
                 diag("retx ${tag(r.key)} error", e)
@@ -398,20 +396,21 @@ object Tx {
                 GrabadorService.bump()
             }
         }
-        return null
+        return skipped
     }
 
-    /** [work] on each of [models] in order, the whole recording each time; a [TxFail.MODEL] (this model cannot finish) moves to the next model, any other failure ends the pass. When none is left, the last one's [TxFail.final]. */
+    /** [work] on each of [models] in order, the whole recording each time; a [TxFail.MODEL] (this model cannot finish) moves to the next model, any other failure ends the pass. When none is left: the first that was only busy, for a later pass may get it there, else the last one's [TxFail.final]. */
     internal fun overModels(models: List<String>, work: (String) -> String): String {
         var last: TxFail? = null
         var ruledOut = false
+        var busy: TxFail? = null
         for (m in models) try { return work(m) } catch (e: TxFail) {
             if (e.kind != TxFail.MODEL) throw e
             diag("tx model $m cannot finish (${e.loggable}): the whole recording starts again on the next one")
-            if (e.retryMs == null) ruledOut = true
+            if (e.bad) ruledOut = true else if (e.retryMs == null) busy = busy ?: e
             last = e
         }
-        throw last!!.final(ruledOut) // [models] is never empty
+        throw busy?.let { TxFail(TxFail.BUSY, it.message.orEmpty(), bad = ruledOut, again = true) } ?: last!!.final(ruledOut) // [models] is never empty
     }
 
     /** The loudest sample recorded for [r] never rose above the noise floor ([silence] says SILENT_ALL); an unknown peak (-1: made before 1.5.0) is not silence. */

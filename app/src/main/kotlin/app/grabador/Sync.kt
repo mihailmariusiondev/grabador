@@ -30,8 +30,8 @@ class Uploads(c: Context) : Store {
     /** A different server (or none) starts without the failures and conflicts the old one caused: they carry no address, so none can be told apart. Confirmed receipts name their server and stay. */
     fun forgetFailures() = sp.edit().apply { sp.all.filterValues { it is String && (it.startsWith("err:") || it.startsWith("conflict:")) }.keys.forEach(::remove) }.apply()
 
-    /** The receipts of log files that are gone from the phone go too: there is a new name every day. */
-    fun keepLogs(names: Set<String>) { sp.all.keys.filter { it.startsWith(LOG) && it.removePrefix(LOG) !in names }.takeIf { it.isNotEmpty() }?.let { old -> sp.edit().apply { old.forEach(::remove) }.apply() } }
+    /** The receipts that start with [prefix] and are not in [keys] go: of log files and dictations that are gone from the phone, for there are new ones every day. */
+    fun keepOnly(prefix: String, keys: Set<String>) { sp.all.keys.filter { it.startsWith(prefix) && it !in keys }.takeIf { it.isNotEmpty() }?.let { old -> sp.edit().apply { old.forEach(::remove) }.apply() } }
 
     /** Result of the last pass against [url], null if none yet. */
     fun last(url: String): String? = get(LAST)?.split(' ', limit = 2)?.takeIf { it.getOrNull(1) == url }?.get(0)
@@ -58,19 +58,20 @@ object Sync {
         if (Prefs(c).backup != null) {
             val states = wm.getWorkInfosForUniqueWork("sync")
             states.addListener({ // shortcut: two kicks at the same instant can both queue one; the next kick sees them and adds none
-                if (needsPass(states.get().map { it.state })) wm.enqueueUniqueWork("sync", ExistingWorkPolicy.APPEND_OR_REPLACE,
-                    OneTimeWorkRequestBuilder<SyncWorker>().setConstraints(net).setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS).build())
+                if (needsPass(states.get().map { it.state })) wm.enqueueUniqueWork("sync", ExistingWorkPolicy.APPEND_OR_REPLACE, request())
             }, Runnable::run)
         }
         wm.enqueueUniquePeriodicWork("watch", ExistingPeriodicWorkPolicy.KEEP, PeriodicWorkRequestBuilder<WatchWorker>(15, TimeUnit.MINUTES).build())
     }
+
+    internal fun request() = OneTimeWorkRequestBuilder<SyncWorker>().setConstraints(net).setBackoffCriteria(BackoffPolicy.LINEAR, 30, TimeUnit.SECONDS).build() // doubled, a fault of hours left a gap of two hours after its end
 
     /** A new pass is queued unless one is already waiting: ENQUEUED (also where a pass that asked for a retry sits) or BLOCKED (queued behind the one running). */
     internal fun needsPass(states: List<WorkInfo.State>) = states.none { it == WorkInfo.State.ENQUEUED || it == WorkInfo.State.BLOCKED }
 }
 
 /**
- * Copies every recording and every text the receiver has not confirmed ([runPass]): `PUT <url>/audio/<name>.m4a` and
+ * Copies every recording, every text and every dictation ([Dictations]) the receiver has not confirmed ([runPass]): `PUT <url>/audio/<name>.m4a` and
  * `PUT <url>/texto/<name>.txt`, whole or in parts, with `X-Sha256` and `X-Device`. The receiver never replaces a stored file
  * (200 same bytes, 409 other bytes), so a repeat is harmless; the one exception is a text: the phone's text is the current one (it transcribes, the server never does for it), so it is always sent with `X-Replace: 1` and
  * becomes the newest version while any other text the server holds under that name (a transcription command of an older setup, an earlier version) is kept in its texto/old. The sync never deletes anything on the phone. A server only receives: it never transcribes for the phone, and a failing sync never holds a text back.
@@ -88,7 +89,7 @@ class SyncWorker(private val c: Context, p: WorkerParameters) : Worker(c, p) {
         val copied = PhoneCopy.pass(c) { isStopped } // false: the server did not answer although Android says there is a network, so this pass asks for a retry
         val up = Uploads(c)
         val recs = Library.list(c, 100_000)
-        val jobs = recs.flatMap { r ->
+        val jobs = Dictations.jobs(c, up) + recs.flatMap { r ->
             val text = Tx.file(c, r.name)
             listOfNotNull(
                 Job(r.key, "audio/${r.name}.m4a") { c.contentResolver.openInputStream(r.uri) ?: throw java.io.IOException("cannot open") },
@@ -123,7 +124,7 @@ internal fun sendLogs(c: Context, ups: Store, url: String, wire: Wire, device: S
     val last = ups[LOG_AT]?.split(' ', limit = 2)?.takeIf { it.getOrNull(1) == url }?.get(0)?.toLongOrNull()
     if (last != null && now() - last in 0 until every) return // a clock set back must not silence it until the old time comes again
     val files = AppLog.files(c)
-    (ups as? Uploads)?.keepLogs(files.map { it.name }.toSet())
+    (ups as? Uploads)?.keepOnly(Uploads.LOG, files.map { Uploads.LOG + it.name }.toSet())
     val jobs = files.mapNotNull { f ->
         val now = if (f.name == AppLog.NAME) runCatching { f.readBytes() }.getOrNull() ?: return@mapNotNull null else null // a file that gets another name at this very moment is simply not sent this time
         Job(Uploads.LOG + f.name, "log/${f.name}", replace = true) { now?.inputStream() ?: f.inputStream() }

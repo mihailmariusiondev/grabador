@@ -217,7 +217,7 @@ private val VOIP_APPS = mapOf(
 fun voipApp(pkg: String?): String? = VOIP_APPS[pkg]
 
 /** One call-log row: [date] epoch ms of the call start, [type] CallLog.Calls.*_TYPE. */
-class CallRow(val date: Long, val type: Int, val number: String?)
+class CallRow(val date: Long, val type: Int, val number: String?, /** [date] and the seconds talked (the ringing is not in them) */ val end: Long = date)
 
 /**
  * The rows that can be this recording's call: right type, started at most 2 min before the recording (ringing) and no later
@@ -230,6 +230,20 @@ fun callCandidates(rows: List<CallRow>, kind: String, start: Long): List<CallRow
         else -> return emptyList()
     }
     return rows.filter { it.type in types && it.date in (start - 120_000)..(start + 10_000) }
+}
+
+/** The number of the one call-log row that is this call; the row is written within a second of the hang-up (measured), so [rows] is asked every [stepMs] until it is there, for 15 s.
+ * A call that was going on when the recording began is this one, and is taken at once. Any other may be the call before, with this one's row still to come: it is looked at only from the sixth look (1.5 s) on. */
+internal fun callNumber(kind: String, start: Long, stepMs: Long = 250, rows: () -> List<CallRow>): String? {
+    repeat(60) { look ->
+        Thread.sleep(stepMs)
+        val found = runCatching { callCandidates(rows(), kind, start) }.getOrDefault(emptyList())
+        found.singleOrNull { start in it.date..it.end }?.let { return cleanNumber(it.number) }
+        if (look < 5) return@repeat
+        if (found.size == 1) return cleanNumber(found[0].number)
+        if (found.size > 1) return null // two calls fit: no guessing
+    }
+    return null
 }
 
 enum class Outcome { Ok, Token, Conflict, Permanent, Retry }

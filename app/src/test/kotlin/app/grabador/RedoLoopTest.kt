@@ -3,6 +3,10 @@ package app.grabador
 import android.content.Context
 import android.net.Uri
 import androidx.test.core.app.ApplicationProvider
+import androidx.work.Configuration
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -27,6 +31,18 @@ class RedoLoopTest {
     }
     private fun pass(recs: List<Library.Rec>, stopped: () -> Boolean = { false }, work: (Library.Rec) -> String): TxFail? =
         Tx.redoAll(c, recs, states, stopped, false) { r -> asked += r.key; work(r) to gem }
+    /** The phone's list, with this recording alone. */
+    private fun phoneHas(a: Library.Rec) {
+        val store = object : android.content.ContentProvider() {
+            override fun onCreate() = true
+            override fun query(u: Uri, p: Array<String>?, s: String?, v: Array<String>?, o: String?) = android.database.MatrixCursor(p!!).apply { addRow(p.map<String, Any> { if (it == android.provider.MediaStore.Audio.Media.DISPLAY_NAME) a.name + ".m4a" else 1L }) }
+            override fun getType(u: Uri) = null
+            override fun insert(u: Uri, v: android.content.ContentValues?) = null
+            override fun delete(u: Uri, s: String?, v: Array<String>?) = 0
+            override fun update(u: Uri, v: android.content.ContentValues?, s: String?, w: Array<String>?) = 0
+        }
+        org.robolectric.shadows.ShadowContentResolver.registerProviderInternal(android.provider.MediaStore.AUTHORITY, store)
+    }
     private val badAnswer = { throw TxFail(TxFail.BUSY, "Gemini: line repeated", bad = true) }
 
     @Test fun onlyWhatWasSentByHandRunsWhoeverMadeTheText() {
@@ -55,15 +71,7 @@ class RedoLoopTest {
     /** What the screen is told: the new text was no good, until the person asks again or a later one is. */
     @Test fun aRedoThatFailsIsToldUntilTheNextOne() {
         val a = rec(3)
-        val store = object : android.content.ContentProvider() { // the phone's list, with this recording
-            override fun onCreate() = true
-            override fun query(u: Uri, p: Array<String>?, s: String?, v: Array<String>?, o: String?) = android.database.MatrixCursor(p!!).apply { addRow(p.map<String, Any> { if (it == android.provider.MediaStore.Audio.Media.DISPLAY_NAME) a.name + ".m4a" else 1L }) }
-            override fun getType(u: Uri) = null
-            override fun insert(u: Uri, v: android.content.ContentValues?) = null
-            override fun delete(u: Uri, s: String?, v: Array<String>?) = 0
-            override fun update(u: Uri, v: android.content.ContentValues?, s: String?, w: Array<String>?) = 0
-        }
-        org.robolectric.shadows.ShadowContentResolver.registerProviderInternal(android.provider.MediaStore.AUTHORITY, store)
+        phoneHas(a)
         fun told() = loadItems(c, Uploads(c), "", keyless = false).single().redoFailed
         assertEquals(false, told())
         pass(listOf(a)) { badAnswer() }; assertEquals(true, told())
@@ -75,6 +83,45 @@ class RedoLoopTest {
         pass(listOf(a)) { Tx.overModels(GEMINI_MODELS) { m -> Transcriber(gemini).transcribeRecording(sequenceOf(Frame(ByteArray(8), 0)), 16_000, 1, 2, pieces, m, keepOld = true) } }
         assertEquals(0, gemini.requests.get()); assertTrue(states[Tx.WHY + a.key]!!.startsWith("ruled_out|")); assertEquals(true, told()); assertEquals("old 3", Tx.text(c, a.name))
         states[a.key] = "redo"; pass(listOf(a)) { "good" }; assertEquals(false, told())
+    }
+
+    /** One model was only busy, the other is out for today or its answer was no good: the recording waits for the busy one, so the pass asks for another and says busy. */
+    @Test fun aModelThatWasOnlyBusyIsWhatTheRecordingWaitsFor() {
+        val busy = TxFail(TxFail.MODEL, "Gemini m1: HTTP 503"); val out = TxFail(TxFail.MODEL, "Gemini m2 out", 9 * 3_600_000L); val bad = TxFail(TxFail.MODEL, "Gemini m2: empty", bad = true)
+        val a = rec(3); val b = rec(2)
+        fun redo(vararg fails: TxFail): TxFail? { asked.clear(); for (r in listOf(a, b)) { Tx.file(c, r.name).writeText("old"); states[r.key] = "redo" }; return pass(listOf(a, b)) { r -> if (r.key == a.key) Tx.overModels(fails.indices.map { "$it" }) { m -> throw fails[m.toInt()] } else "ok" } }
+        fun new(vararg fails: TxFail): TxFail? { asked.clear(); for (r in listOf(a, b)) Tx.file(c, r.name).delete(); return Tx.transcribePending(c, listOf(a, b), states) { r -> asked += r.key; (if (r.key == a.key) Tx.overModels(fails.indices.map { "$it" }) { m -> throw fails[m.toInt()] } else "ok") to gem } }
+        for ((run, name) in listOf(::redo to "redo", ::new to "new")) for ((fails, rest) in listOf(arrayOf(busy, out) to false, arrayOf(out, busy) to false, arrayOf(busy, bad) to true, arrayOf(bad, busy) to true, arrayOf(busy, bad, out) to true)) {
+            val case = "$name ${fails.map { it.message }}"
+            val e = run(fails)
+            assertEquals(case, TxFail.BUSY, e?.kind) // TxWorker answers retry() to it
+            assertEquals(case, "busy", states[Tx.WHY + a.key]?.substringBefore('|'))
+            assertEquals(case, if (name == "redo") "redo" else TxFail.BUSY, states[a.key]) // still to be done
+            assertEquals(case, if (rest) listOf(a.key, b.key) else listOf(a.key), asked) // the next one would meet the same wall only when no model refused this very recording
+        }
+        assertNull(redo(bad, bad)); assertNull(states[a.key]) // nobody was busy: once is enough
+        assertNull(redo(bad, out)); assertEquals("redo", states[a.key]) // back tomorrow, nothing to retry before
+    }
+
+    /** The whole worker, without a request: the first model rests for ten minutes (busy), the others are out for today. */
+    @Test fun workManagerRetriesWhileAModelWasOnlyBusy() {
+        val a = rec(3); phoneHas(a)
+        val source = org.robolectric.shadows.util.DataSource.toDataSource(c, Library.list(c).single().uri)
+        org.robolectric.shadows.ShadowMediaExtractor.addTrack(source, android.media.MediaFormat.createAudioFormat("audio/mp4a-latm", 16_000, 1), ByteArray(64) { 1 })
+        Prefs(c).geminiKeys = listOf("k")
+        val ledger = Ledger(c.getSharedPreferences("ledger", Context.MODE_PRIVATE)); val now = System.currentTimeMillis()
+        GEMINI_MODELS.forEachIndexed { i, m -> ledger.cool(GKey("k"), m, now + if (i == 0) 600_000 else 9 * 3_600_000) }
+        WorkManager.initialize(c, Configuration.Builder().setExecutor(java.util.concurrent.Executors.newFixedThreadPool(2)).build())
+        val wm = WorkManager.getInstance(c)
+        for (mark in listOf(null, "redo")) {
+            states[a.key] = mark; Tx.file(c, a.name).run { if (mark == null) delete() else writeText("old") }
+            val work = OneTimeWorkRequestBuilder<TxWorker>().build(); wm.enqueue(work)
+            fun info() = wm.getWorkInfoById(work.id).get()!!
+            val end = System.nanoTime() + 20_000_000_000
+            while (info().run { runAttemptCount == 0 || state == WorkInfo.State.RUNNING } && !info().state.isFinished && System.nanoTime() < end) { org.robolectric.shadows.ShadowLooper.idleMainLooper(); Thread.sleep(10) }
+            assertEquals("$mark", WorkInfo.State.ENQUEUED, info().state); assertEquals("$mark", 1, info().runAttemptCount) // it waits for its second attempt
+            assertEquals("$mark", "cooling", states[Tx.WHY + a.key]!!.substringBefore('|'))
+        }
     }
 
     @Test fun aRedoThatCannotReadItsFileIsToldAndNotAskedAgainByItself() {

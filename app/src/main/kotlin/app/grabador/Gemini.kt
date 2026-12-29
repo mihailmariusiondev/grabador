@@ -18,10 +18,10 @@ import org.json.JSONObject
 
 const val GEMINI_API = "https://generativelanguage.googleapis.com/v1beta"
 /**
- * The models in the agreed order (decided 06/12 and 14/12/2026). One model writes a whole recording from start to end; only a model that cannot finish
- * (out for the day, a bad answer, busy for [MODEL_BUSY_PASSES] passes) hands the WHOLE recording to the next. Limits count per key AND per model; the day resets at midnight Pacific.
+ * The models in the agreed order (decided 29/12/2026; measured 07-29/12/2026: 3.6 answers in 25 s, 3.8 in 157 s). One model writes a whole recording from start to end; a model that
+ * does not finish it (busy, out for the day, a bad answer) hands the WHOLE recording to the next. Limits count per key AND per model; the day resets at midnight Pacific.
  */
-val GEMINI_MODELS = listOf("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash")
+val GEMINI_MODELS = listOf("gemini-4-hydrogen", "gemini-3.6-flash", "gemini-3.8-flash")
 /** Gap between two requests of one (key, model): each of the models above allows about 5 requests a minute (https://ai.google.dev/gemini-api/docs/rate-limits.md.txt). */
 const val GEMINI_GAP_MS = 12_000L
 /** Up to this the whole recording is one request; longer ones are cut in pieces of [PIECE_US]. */
@@ -155,7 +155,7 @@ sealed interface Gem {
 /** Keys asked on one model after it answered 5xx, in one turn, before it counts as busy for every key. */
 private const val MAX_5XX_KEYS = 2
 /** How long a model that answered 5xx to [MAX_5XX_KEYS] keys is left alone by every piece and call: on 07/12/2026 Google's 503 storms lasted hours, and each 503 took up to 96 s to arrive. */
-private const val BUSY_REST_MS = 10 * 60_000L
+private const val BUSY_REST_MS = 5 * 60_000L
 /** A cooldown longer than this is a daily limit, not a minute's: [Gem.Out]. shortcut: a retryDelay over 30 min would read as daily, Gemini has none that long. */
 private const val DAILY_FROM_MS = 30 * 60_000L
 /** Gemini's next day (daily reset at midnight Pacific) plus 5 minutes of margin. */
@@ -163,6 +163,10 @@ fun nextPacificMidnightMs(now: Long): Long {
     val la = ZoneId.of("America/Los_Angeles")
     return java.time.Instant.ofEpochMilli(now).atZone(la).toLocalDate().plusDays(1).atStartOfDay(la).toInstant().toEpochMilli() + 5 * 60_000
 }
+/** How long the answer to a recording is waited for when no other model is free, or for one over [QUICK_S]. */
+private const val HEAR_LAST_MS = 300_000
+/** A recording that ends after this second is not hurried to the next model: writing its text alone can take the three minutes, on any of them (measured: 220 s for 37 min of audio). */
+const val QUICK_S = 1_200.0
 /** A short cooldown longer than this (default) is not waited out inside a pass (a Worker may run 10 min at most): [Gem.Later]. */
 private const val MAX_COOL_WAIT_MS = 3 * 60_000L
 
@@ -170,11 +174,12 @@ private const val MAX_COOL_WAIT_MS = 3 * 60_000L
  * The Gemini keys over the [models] chain; [transcribe] gives the result of one piece ([Gem]), [askText] of a question about a text. Each request goes to the first model with a usable key, and among its keys to the one whose next slot comes first;
  * what a key knows lives in [ledger] (pacing per (key, model) [gapMs], cooldowns, refusals). A 429 cools that (key, model) (retryDelay, or midnight Pacific for a daily limit) and the turn goes on with another key or model at once;
  * 404 leaves a model for the day; 401/403/invalid refuses the key for every model until tomorrow. A 5xx goes to the next key at once, and after [MAX_5XX_KEYS] keys the model counts as busy for all of them (each try uploads the audio again).
- * When nothing usable is left, or on 408, other 4xx, a network error or an answer failing its check ([geminiProblem]), the turn ends and is tried again after each of [waitsMs] (plus jitter), then [Gem.Later]: waits stay short, WorkManager's backoff does the long waiting.
+ * A recording that gets no answer in time ([hearMs] while another model is free, else [HEAR_LAST_MS]) leaves its only model at once. When nothing usable is left, or on 408, other 4xx (one that refuses this very recording rules the model out for it), a network error or an answer failing its check ([geminiProblem]), the turn ends and is tried again after each of [waitsMs] (plus jitter), then [Gem.Later]; no wait while another model is free, nor one that every key would still rest after. Waits stay short, WorkManager's backoff does the long waiting.
  * Optional additional keys are used in order when one is rate-limited (limits: https://ai.google.dev/gemini-api/docs/rate-limits.md.txt).
  */
 class Gemini(keys: List<String>, private val ledger: Ledger, private val languages: List<String>, val models: List<String> = GEMINI_MODELS, private val api: String = GEMINI_API,
              private val gapMs: (String) -> Long = { GEMINI_GAP_MS }, private val waitsMs: List<Long> = listOf(30_000, 120_000), private val coolWaitMs: Long = MAX_COOL_WAIT_MS,
+             /** How long the answer to a recording is waited for while another model is free */ private val hearMs: Int = 180_000,
              /** «Tu nombre»: who made the recordings, told to the model for the speaker labels (empty = not told). */ private val ownName: String = "") {
 
     private val ks = keys.map { GKey(it) }
@@ -184,25 +189,31 @@ class Gemini(keys: List<String>, private val ledger: Ledger, private val languag
     /** When the first (key, model) pair of [only] is usable again (a refused key counts for every model). */
     private fun backAt(only: List<String>) = ks.minOf { k -> only.minOf { m -> maxOf(ledger.coolUntil(k, m), ledger.refusedUntil(k)) } }
 
-    /** One piece on the [only] models in order (a recording passes one model, so one recording never mixes models); [context] is how the piece before ended, for pieces after the first. */
-    fun transcribe(aac: ByteArray, seconds: Double, only: List<String> = models, context: String = "", run: TxRun? = null, other: String? = null): Gem {
+    /** A key can ask [model] now. */
+    fun free(model: String) = ks.any { maxOf(ledger.coolUntil(it, model), ledger.refusedUntil(it)) <= System.currentTimeMillis() }
+
+    /** One piece on the [only] models in order (a recording passes one model, so one recording never mixes models); [context] is how the piece before ended, for pieces after the first; [next]: another model is free to take the recording. */
+    fun transcribe(aac: ByteArray, seconds: Double, only: List<String> = models, context: String = "", run: TxRun? = null, other: String? = null, next: Boolean = false): Gem {
         val head = "{\"contents\":[{\"parts\":[{\"inlineData\":{\"mimeType\":\"audio/aac\",\"data\":\"".toByteArray()
         val tail = ("\"}},{\"text\":" + JSONObject.quote(geminiPrompt(languages, context, ownName, other)) + "}]}],\"generationConfig\":{\"temperature\":0,\"maxOutputTokens\":65536}}").toByteArray()
-        return ask(only, listOf(head, Base64.getEncoder().encode(aac), tail), 300_000, run, mapOf("ask" to "transcription", "recording" to run?.rec?.key?.let(::tag), "piece" to run?.piece, "pieces" to run?.total, "seconds" to seconds, "audio_bytes" to aac.size)) { geminiProblem(it.text, it.finish, seconds) { from -> tailQuiet(aac, from) } }
+        return ask(only, listOf(head, Base64.getEncoder().encode(aac), tail), if (next) hearMs else HEAR_LAST_MS, run, mapOf("ask" to "transcription", "recording" to run?.rec?.key?.let(::tag), "piece" to run?.piece, "pieces" to run?.total, "seconds" to seconds, "audio_bytes" to aac.size), hurry = next) { geminiProblem(it.text, it.finish, seconds) { from -> tailQuiet(aac, from) } }
     }
 
     /** A request without audio, its whole JSON in [body]. [problem] = why an answer cannot be used, null when it can (never words of it: it is logged); [halt] = stop before the next request. */
-    fun askText(body: ByteArray, halt: () -> Boolean, problem: (GeminiReply) -> String?): Gem = ask(models, listOf(body), 60_000, null, mapOf("ask" to "agreed"), halt, problem)
+    fun askText(body: ByteArray, halt: () -> Boolean, problem: (GeminiReply) -> String?): Gem = ask(models, listOf(body), 60_000, null, mapOf("ask" to "agreed"), halt, problem = problem)
 
-    private fun ask(only: List<String>, body: List<ByteArray>, readMs: Int, run: TxRun?, about: Map<String, Any?>, halt: () -> Boolean = { false }, problem: (GeminiReply) -> String?): Gem {
+    private fun ask(only: List<String>, body: List<ByteArray>, readMs: Int, run: TxRun?, about: Map<String, Any?>, halt: () -> Boolean = { false }, /** another model is free: one turn, no wait */ hurry: Boolean = false, problem: (GeminiReply) -> String?): Gem {
         val bytes = body.sumOf { it.size }
         var why = "no try"
         var bad = false // the last try got an answer that failed the checks
         if (ks.isEmpty()) return Gem.Out(0)
         val busy = mutableSetOf<Pair<GKey, String>>() // (key, model) pairs that answered 5xx in this turn: not asked again before the wait
         val fives = mutableMapOf<String, Int>() // 5xx answers per model in this turn
-        for (w in listOf(0L) + waitsMs) {
-            if (w > 0) Thread.sleep(w + (Math.random() * w / 4).toLong())
+        for (w in listOf(0L) + if (hurry) emptyList() else waitsMs) {
+            if (w > 0) {
+                if (backAt(only) - System.currentTimeMillis() > w + coolWaitMs) break // every key still rests after it
+                Thread.sleep(w + (Math.random() * w / 4).toLong())
+            }
             busy.clear(); fives.clear()
             var limited = 0
             turn@ while (true) {
@@ -218,7 +229,7 @@ class Gemini(keys: List<String>, private val ledger: Ledger, private val languag
                     if (busy.isNotEmpty()) break@turn // what was left said 5xx: the wait
                     val soon = backAt(only)
                     if (soon - now > DAILY_FROM_MS) return Gem.Out(soon)
-                    if (soon - now > coolWaitMs) return Gem.Later("cooling ${(soon - now) / 1000} s").also { run?.attempt(only.first(), null, 0, "cooling") }
+                    if (hurry || soon - now > coolWaitMs) return Gem.Later("cooling ${(soon - now) / 1000} s").also { run?.attempt(only.first(), null, 0, "cooling") }
                     run?.attempt(only.first(), null, soon - now, "cooling")
                     Thread.sleep(soon - now); continue@turn
                 }
@@ -235,7 +246,9 @@ class Gemini(keys: List<String>, private val ledger: Ledger, private val languag
                 run?.sending(model, ks.indexOf(k) + 1, ks.size)
                 val (code, answer, header) = try { post(k, model, body, bytes, readMs) } catch (e: IOException) {
                     why = e.toString(); val ms = System.currentTimeMillis() - t0; diag("$line failed ms=$ms ${AppLog.why(e)}") { all(ms, "error" to AppLog.why(e)) }
-                    run?.attempt(model, mask(k.token), System.currentTimeMillis() - t0, if (e is java.net.SocketTimeoutException) "timeout" else "lost"); break@turn
+                    run?.attempt(model, mask(k.token), System.currentTimeMillis() - t0, if (e is java.net.SocketTimeoutException) "timeout" else "lost")
+                    if (e is java.net.SocketTimeoutException && only.size == 1 && about["ask"] == "transcription") return Gem.Later(why) // minutes are gone: the next model's turn, not twice more on this one
+                    break@turn
                 }
                 val took = System.currentTimeMillis() - t0
                 diag("$line http=$code ms=$took${if (code == 200) "" else " " + rejection(answer)}") { // the answer whole: finishReason, usageMetadata, promptFeedback, the error; its «content», what was said, the log leaves out
@@ -263,7 +276,7 @@ class Gemini(keys: List<String>, private val ledger: Ledger, private val languag
                         if (fives.merge(model, 1, Int::plus)!! >= MAX_5XX_KEYS) ks.forEach { busy += it to model; ledger.cool(it, model, maxOf(ledger.coolUntil(it, model), System.currentTimeMillis() + BUSY_REST_MS)) }
                         if (++limited >= ks.size * only.size) break@turn
                     }
-                    else -> { why = "HTTP $code"; break@turn }
+                    else -> { why = "HTTP $code"; bad = code == 413 || "INVALID_ARGUMENT" in answer; break@turn } // this recording is refused, not this phone (a country, a project): asking again would give the same
                 }
             }
         }

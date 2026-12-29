@@ -117,7 +117,7 @@ internal object PhoneCopy {
         soon(c)
     }
 
-    /** Listens for new files, SMS and calls while anything is on: Android tells the process, which the call service keeps alive. The [Watch] looks too, for what was missed. */
+    /** Listens for new files, SMS and calls while anything is on, and for new dictations: Android tells the process, which the call service keeps alive. The [Watch] looks too, for what was missed. */
     @Synchronized fun watch(c: Context) {
         val app = c.applicationContext
         watching?.let(app.contentResolver::unregisterContentObserver)
@@ -126,9 +126,10 @@ internal object PhoneCopy {
         val uris = listOfNotNull(
             MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL).takeIf { Copy.entries.any { it.files && on(p, it) && allowed(app, it) } },
             Telephony.Sms.CONTENT_URI.takeIf { on(p, Copy.Sms) && allowed(app, Copy.Sms) }, CallLog.Calls.CONTENT_URI.takeIf { on(p, Copy.Calls) && allowed(app, Copy.Calls) },
+            Dictations.URI.takeIf { p.backup != null && Dictations.there(app) },
         )
         if (uris.isEmpty()) return
-        val o = object : ContentObserver(Handler(Looper.getMainLooper())) { override fun onChange(self: Boolean, uri: Uri?) = soon(app) }
+        val o = object : ContentObserver(Handler(Looper.getMainLooper())) { override fun onChange(self: Boolean, uri: Uri?) = if (uri?.authority == Dictations.URI.authority) Sync.kick(app) else soon(app) }
         watching = o
         runCatching { uris.forEach { app.contentResolver.registerContentObserver(it, true, o) } }.onFailure { diag("the phone's changes cannot be listened to", it) }
     }

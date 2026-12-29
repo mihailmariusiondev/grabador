@@ -240,13 +240,24 @@ object Library {
         c.getSharedPreferences(POSITIONS, 0).edit().remove(name).apply() // where the player left it
     }
 
-    /** Call-log rows that started in the 2 minutes around [start] (needs READ_CALL_LOG). */
+    /**
+     * Call-log rows that started in the 2 minutes around [start] (needs READ_CALL_LOG), without those written before it: they are of an earlier call, as when a number is dialled twice.
+     * A time that says nothing (0, or before the call itself: the clock was set back meanwhile) leaves the row in.
+     * LAST_MODIFIED: https://developer.android.com/reference/android/provider/CallLog.Calls#LAST_MODIFIED; a phone without that column gives them all.
+     */
     fun callRows(c: Context, start: Long): List<CallRow> {
         val out = mutableListOf<CallRow>()
         c.contentResolver.query(
-            CallLog.Calls.CONTENT_URI, arrayOf(CallLog.Calls.DATE, CallLog.Calls.TYPE, CallLog.Calls.NUMBER),
+            CallLog.Calls.CONTENT_URI, null,
             "${CallLog.Calls.DATE} BETWEEN ? AND ?", arrayOf((start - 120_000).toString(), (start + 10_000).toString()), null,
-        )?.use { while (it.moveToNext()) out += CallRow(it.getLong(0), it.getInt(1), it.getString(2)) }
+        )?.use {
+            val (date, type, number) = listOf(CallLog.Calls.DATE, CallLog.Calls.TYPE, CallLog.Calls.NUMBER).map(it::getColumnIndexOrThrow)
+            val written = it.getColumnIndex(CallLog.Calls.LAST_MODIFIED); val seconds = it.getColumnIndex(CallLog.Calls.DURATION)
+            while (it.moveToNext()) {
+                val at = it.getLong(date)
+                if (written < 0 || it.getLong(written) !in at until start) out += CallRow(at, it.getInt(type), it.getString(number), at + if (seconds < 0) 0 else it.getLong(seconds) * 1000)
+            }
+        }
         return out
     }
 

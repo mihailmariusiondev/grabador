@@ -1,5 +1,21 @@
 # Changelog
 
+## 2.5.0
+
+- **The text of a call comes sooner.** A model that fails, or gives no answer in three minutes, hands the recording over at once while another model is free. The last one free, and recordings over 20 minutes, keep three tries and five minutes, so no text is lost to the hurry; one bad answer in a hurry does not rule a model out for the day, three do. A busy model rests five minutes, not ten.
+- **Two calls to the same place within two minutes keep their number.** The row of the first one in the call log was taken for a second candidate, and the recording was named without a number. The number is also there about half a second sooner after a call.
+- Copies to your server: after a fault of hours (a certificate, a server that is down) they go on within minutes of its end; before, the wait doubled each time, up to hours.
+
+## 2.4.0
+
+- **The text of a call comes sooner.** A model that is busy hands the whole recording to the next one in the same pass; before, it was asked in six passes, about an hour, first. When all are busy, the next pass asks all of them again. The fast model goes second: `gemini-4-hydrogen`, `gemini-3.6-flash`, `gemini-3.8-flash`. A model whose keys all rest is not waited for.
+- What was agreed: still asked of `gemini-3.6-flash`, now with a second try at once.
+- Server: `GRABADOR_ON_AUDIO`, empty by default, is a command of yours that is started with the path of each new audio, for whatever you want to do with it there.
+
+## 2.3.0
+
+- **Dictated texts go to your server too**, when a dictation app signed with the same key is on the phone (`content://app.grabador.dictations`, see the README). Text only, within seconds; without network, or with either app stopped, they wait, as long as the dictation app keeps them. Texts dated before Grabador was installed, reinstalled or updated to this version are never sent. The texts that connect a server say that what you dictate goes too. The server needs no update.
+
 ## 2.2.0
 
 - **Copy more than recordings to your server** (**Avanzado › Copiar también**): notifications, screenshots, photos and videos, downloads, SMS and the call log, each with its own switch, off until you turn it on, when Android asks for the access. What is on the phone at that moment is never sent; each new thing goes once, within seconds. Videos of the camera, and files over 10 MB of the other folders, wait for the Wi-Fi. Without network everything waits on the phone.

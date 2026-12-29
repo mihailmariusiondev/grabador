@@ -29,6 +29,11 @@
     <permission android:name="app.grabador.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" tools:node="remove" />
     <uses-permission android:name="app.grabador.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" tools:node="remove" />
 
+    <!-- the texts of a dictation app signed with the same key ([Dictations]); both apps declare it, so it is the same whichever is installed first -->
+    <permission android:name="app.grabador.permission.DICTATIONS" android:protectionLevel="signature" />
+    <uses-permission android:name="app.grabador.permission.DICTATIONS" />
+    <queries><provider android:authorities="app.grabador.dictations" /></queries>
+
     <application
         android:name=".GrabadorApp"
         android:allowBackup="false"

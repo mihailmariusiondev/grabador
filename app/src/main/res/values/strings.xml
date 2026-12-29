@@ -286,7 +286,7 @@
     <string name="server_password">Contraseña</string>
     <string name="server_password_kept">Sin cambios</string>
     <string name="disconnect_title">¿Desconectar del servidor?</string>
-    <string name="disconnect_body">Dejará de copiar tus grabaciones y sus textos. No se borra nada, ni en el móvil ni en el servidor. Las llamadas se seguirán pasando a texto en este móvil.</string>
+    <string name="disconnect_body">Dejará de copiar tus grabaciones y sus textos, y lo que dictes. No se borra nada, ni en el móvil ni en el servidor. Las llamadas se seguirán pasando a texto en este móvil.</string>
     <string name="last_copy">Última copia %1$s</string>
     <string name="last_copy_none">Aún no se ha copiado nada</string>
     <string name="ago_now">hace un momento</string>
@@ -307,10 +307,10 @@
     <string name="cfg_import_server">Servidor: %1$s</string>
     <string name="cfg_import_refused">Primero desconecta el servidor actual en Ajustes, Avanzado. Este enlace trae otro servidor y no se guardará; el actual es %1$s.</string>
     <plurals name="cfg_import_copy">
-        <item quantity="one">Se copiará tu %d grabación y su texto a este servidor.</item>
-        <item quantity="other">Se copiarán tus %d grabaciones y sus textos a este servidor.</item>
+        <item quantity="one">Se copiará tu %d grabación y su texto a este servidor, y lo que dictes.</item>
+        <item quantity="other">Se copiarán tus %d grabaciones y sus textos a este servidor, y lo que dictes.</item>
     </plurals>
-    <string name="cfg_import_copy_new">Las grabaciones que hagas se copiarán a este servidor. Guarda solo si reconoces la dirección.</string>
+    <string name="cfg_import_copy_new">Las grabaciones que hagas, y lo que dictes, se copiarán a este servidor. Guarda solo si reconoces la dirección.</string>
     <string name="cfg_import_password">Cambia la contraseña del servidor actual.</string>
     <string name="cfg_import_gemini">Claves de Gemini: %1$s</string>
     <string name="cfg_import_note">Las claves que escribiste en la app se conservan.</string>
