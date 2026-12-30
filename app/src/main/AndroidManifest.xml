@@ -38,6 +38,8 @@
     <queries>
         <provider android:authorities="app.grabador.dictations" />
         <intent><action android:name="app.grabador.action.LOGS" /></intent>
+        <!-- the live service of a dictation app signed with the same key ([LiveText]), under the permission of its texts -->
+        <intent><action android:name="app.grabador.action.LIVE" /></intent>
     </queries>
 
     <application

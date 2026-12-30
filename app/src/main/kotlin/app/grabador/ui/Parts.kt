@@ -33,6 +33,7 @@ import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import app.grabador.Live
 import app.grabador.R
@@ -189,7 +190,8 @@ fun SearchField(query: String, onChange: (String) -> Unit, settings: () -> Unit)
 sealed interface Now {
     /** [saving]: the last recording is still being saved. [quiet]: another button on the screen matters more, so this one steps back. */
     data class Idle(val saving: Boolean = false, val quiet: Boolean = false) : Now
-    data class Rec(val live: Live, val who: String?) : Now
+    /** [said]: the latest words of the live text; null or empty = none. */
+    data class Rec(val live: Live, val who: String?, val said: String? = null) : Now
     /** [lengthMs]: what is known of the length before the player opens the file. */
     data class Play(val lengthMs: Long) : Now
 }
@@ -231,6 +233,20 @@ private fun Bar(color: Color, icon: ImageVector, says: Int, button: Color, onBut
         Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
     }
 
+/** The end of [words], from as far back as [lines] hold: what was said last is what is read. */
+@Composable
+fun Tail(words: String, lines: Int, color: Color, style: TextStyle, modifier: Modifier = Modifier) {
+    val measurer = rememberTextMeasurer()
+    BoxWithConstraints(modifier) {
+        val shown = remember(words, constraints.maxWidth, style, lines, LocalDensity.current) {
+            var s = words
+            while (' ' in s && measurer.measure(s, style, maxLines = lines, constraints = Constraints(maxWidth = constraints.maxWidth)).hasVisualOverflow) s = "…" + s.substringAfter(' ')
+            s
+        }
+        Text(shown, color = color, maxLines = lines, overflow = TextOverflow.Ellipsis, style = style)
+    }
+}
+
 @Composable
 private fun RecordingBar(n: Now.Rec, pulse: State<Pulse>, stop: () -> Unit) {
     val s = signals
@@ -243,7 +259,13 @@ private fun RecordingBar(n: Now.Rec, pulse: State<Pulse>, stop: () -> Unit) {
         Column(Modifier.weight(1f)) {
             Text(stringResource(if (n.live.stopping) R.string.saving else R.string.recording), color = s.onRecBlock, maxLines = 1, overflow = TextOverflow.Ellipsis, style = Type.strong)
             if (huge) clock(Type.strong)
-            else Text(trouble?.let { stringResource(it) } ?: n.who ?: stringResource(kindRes(n.live.kind)), Modifier.semantics { liveRegion = LiveRegionMode.Polite }, s.onRecBlock, maxLines = if (large) 2 else 1, overflow = TextOverflow.Ellipsis, style = Type.small)
+            else {
+                val words = n.said?.takeIf { it.isNotEmpty() && trouble == null } // a warning wins the line
+                val line = trouble?.let { stringResource(it) } ?: n.who ?: stringResource(kindRes(n.live.kind))
+                // the words change twice a second: a screen reader is not told each time
+                if (words != null) Tail(words, if (large) 2 else 1, s.onRecBlock, Type.small)
+                else Text(line, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, s.onRecBlock, maxLines = if (large) 2 else 1, overflow = TextOverflow.Ellipsis, style = Type.small)
+            }
         }
         if (!huge) clock(if (seconds < 3600) Type.title else Type.strong)
     }

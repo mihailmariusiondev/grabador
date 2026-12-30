@@ -23,7 +23,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -32,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import app.grabador.*
 import app.grabador.R
 import java.time.LocalDate
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 
 /** What was said, read from its file: [text] null = there is none yet, and then [draft] is the server's provisional one, if it has come: shown, never shared or copied. */
@@ -109,6 +116,30 @@ fun DetailScreen(r: Item, script: Script?, ownName: String, backup: Boolean, tod
             Block { Text(stringResource(when { r.silent == SILENT_ALL -> R.string.silent_long; script.text != null || r.tx == TxState.Done -> R.string.row_no_words; r.tx == TxState.Key -> R.string.no_key_long; else -> R.string.preparing_long }), color = colors.onSurfaceVariant, style = Type.body) }
         } else itemsIndexed(script.turns, { i, _ -> i }, { _, _ -> "turn" }) { i, t ->
             Said(t, speaker(t.speaker, ownName), isMe(t.speaker, ownName), i == now, i == 0, i == script.turns.lastIndex, t.ms?.let { ms -> listen?.let { { it(ms) } } })
+        }
+    }
+}
+
+/** The recording being made and what has been said until now. It follows the end until the reader scrolls up, and again once back at it. */
+@Composable
+fun LiveScreen(title: String, kind: String, text: String, dock: @Composable () -> Unit, back: () -> Unit) = Page(dock) {
+    TopBar(title, back = back)
+    val said = remember(text) { turns(text) }
+    val list = rememberLazyListState()
+    var following by rememberSaveable { mutableStateOf(true) }
+    LaunchedEffect(list) { list.interactionSource.interactions.collect { if (it is DragInteraction.Start) following = false } }
+    LaunchedEffect(list) { snapshotFlow { list.isScrollInProgress }.drop(1).collect { moving -> if (!moving) following = !list.canScrollForward } }
+    LaunchedEffect(text) { if (following && !list.isScrollInProgress) list.scrollToItem(said.size) }
+    LazyColumn(Modifier.fillMaxSize().testTag("live"), list, listEnd()) {
+        item("note") { Block { Text(stringResource(if (kind == "manual") R.string.live_note_manual else R.string.live_note), color = colors.onSurfaceVariant, style = Type.small) } }
+        itemsIndexed(said, { i, _ -> i }) { _, t ->
+            val open = t.text.startsWith(OPEN)
+            val time = SpanStyle(colors.primary, fontSize = Type.small.fontSize)
+            Text(buildAnnotatedString {
+                t.ms?.let { withStyle(time) { append(mmss(it)) }; append("  ") }
+                t.speaker?.let { withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append("$it: ") } }
+                if (open) withStyle(SpanStyle(colors.onSurfaceVariant, fontStyle = FontStyle.Italic)) { append(t.text.removePrefix(OPEN) + "▌") } else append(t.text)
+            }, Modifier.padding(horizontal = Space.xl).padding(top = Space.m), colors.onSurface, style = Type.body)
         }
     }
 }

@@ -46,6 +46,10 @@ class Prefs(private val c: Context) {
     var ownName: String
         get() = sp.getString("own_name", "").orEmpty()
         set(v) = sp.edit().putString("own_name", cleanName(v)).apply()
+    /** «Texto mientras hablas»: the recording is written while it is made ([LiveText]). */
+    var liveText: Boolean
+        get() = sp.getBoolean("live_text", false)
+        set(v) = sp.edit().putBoolean("live_text", v).apply()
     /** What a configuration link carries, added to what the phone has: a server is taken only when none is configured (or it has the same origin), keys are added, nothing is wiped. */
     fun merge(link: SharedConfig) {
         val c = link.forCurrent(backup) // a server of another origin is refused here too, whoever calls

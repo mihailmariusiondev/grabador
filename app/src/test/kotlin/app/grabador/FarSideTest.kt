@@ -72,6 +72,23 @@ class FarSideTest {
         }
     }
 
+    /** For the text written while it is said: the two sides come apart, and what is recorded is the same as without asking for them. */
+    @Test fun theSidesComeApartWithoutChangingWhatIsRecorded() {
+        val mixed = listOf(false, true).map { apart ->
+            val f = far(); f.want(true); until { f.linked }
+            play(4_000, 400)
+            val mine = pcm(0, 128); val other = pcm(0, 128)
+            val b = pcm(2_000, 128).also { assertTrue(f.mix(it, it.size, true, mine.takeIf { apart }, other.takeIf { apart })) }
+            if (apart) assertEquals(b.samples(), mine.samples().zip(other.samples()) { x, y -> x + y })
+            if (apart) assertEquals(setOf(4_000), other.samples().toSet())
+            f.close()
+            b.samples()
+        }
+        assertEquals(mixed[0], mixed[1])
+        val f = far(); val alone = pcm(300, 128)
+        assertFalse(f.mix(alone, alone.size, true, pcm(0, 128), pcm(0, 128))); f.close() // no call: there is one stream
+    }
+
     @Test fun anAppThatKeepsItsSoundAddsNothing() {
         val f = far(); f.want(true); until { f.linked }
         play(0, 600)

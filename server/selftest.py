@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Offline check of the receiver, no network beyond 127.0.0.1: python3 server/selftest.py
 Ephemeral port, temp dir; audio and text uploads, races, cut bodies, headers, 401, HEAD, X-Device folders, /config, chunked uploads,
-the tokens file, add-phone and the phone's log files (replaced in place, never archived or read back, kept 30 days). The receiver never transcribes and serves back no audio and no text but a phone's own provisional one.
+the tokens file, add-phone and the phone's log files (replaced in place, never archived or read back, kept 30 days). The receiver never transcribes and serves back no audio and no text but a phone's own provisional one. The text of a recording being made is replaced in place and goes when a better one is here.
 Every request carries X-Device (the phone always sends it) unless a test passes {"X-Device": None}."""
 import base64, hashlib, http.client, json, os, re, socket, subprocess, sys, tempfile, threading, time
 from concurrent.futures import ThreadPoolExecutor
@@ -30,13 +30,13 @@ def finish():
             t.join(5)
 
 
-def req(method, name, data=b"", sha=None, auth="Bearer t0k", headers=None):
+def req(method, name, data=b"", sha=None, auth="Bearer t0k", headers=None, path=None):
     c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
     h = {"X-Sha256": sha or hashlib.sha256(data).hexdigest(), "X-Device": DEV, **({"Authorization": auth} if auth else {}), **(headers or {})}
     h = {k: v for k, v in h.items() if v is not None}
     folder = "texto" if name.endswith((".txt", ".md")) else "log" if name.endswith(".log") else "audio"
     try:
-        c.request(method, f"/{folder}/{name}", body=data if method == "PUT" else None, headers=h)
+        c.request(method, path or f"/{folder}/{name}", body=data if method == "PUT" else None, headers=h)
     except (BrokenPipeError, ConnectionResetError):  # an early refusal (413) may close before the whole body is sent; the answer is still readable
         pass
     r = c.getresponse()
@@ -525,6 +525,42 @@ for device in (None, "..", ".", "audio", "a/b"):
 for rid in ("0a1b2c3d4e5", PID.upper(), "*", "????????????", f"{PID}.txt", f"../{PID}", stem):
     assert ask(rid)[0] == 404, rid
 assert get(f"/provisional/{stem}.txt")[0] == 404 and get(f"/texto/{stem}.txt")[0] == 404  # still no other text
+# --- the live text: PUT only, the phone's own folder, replaced in place, gone when a better text of that recording is here ---
+LIVE = here / "en-directo" / f"{PID}.txt"
+def live(data, device=DEV, auth="Bearer t0k", rid=PID, method="PUT", sha=None, extra=None):
+    return req(method, "", data, sha, auth, {"X-Device": device, **(extra or {})}, path=f"/en-directo/{rid}.txt")
+for auth in (None, "Bearer no", "t0k"):
+    assert live(b"x", auth=auth)[0] == 401
+assert not LIVE.parent.exists()
+assert live(b"")[0] == 200 and LIVE.read_bytes() == b""  # there from the start of the recording, before anything is said
+for text in (b"[00:01] hola\n", b"[00:01] hola\n[00:05] ~ y", b"[00:01] hola"):
+    assert live(text)[:2] == (200, hashlib.sha256(text).hexdigest()) and LIVE.read_bytes() == text  # grows, shrinks: always the last one whole
+assert live(b"[00:01] hola", method="HEAD")[0] == 200 and live(b"other", method="HEAD")[0] == 409
+assert [p.name for p in LIVE.parent.iterdir()] == [f"{PID}.txt"] and not list(INCOMING.iterdir())  # no old version, nothing left over
+assert live(b"x" * receiver.TEXT_MAX)[0] == 200 and live(b"x" * (receiver.TEXT_MAX + 1))[0] == 413 and LIVE.stat().st_size == receiver.TEXT_MAX
+assert live(b"y", sha="0" * 64)[0] == 422 and LIVE.stat().st_size == receiver.TEXT_MAX
+for bad in ("0a1b2c3d4e5", PID.upper(), stem, "../" + PID, ".hidden"):
+    assert live(b"x", rid=bad)[0] == 400
+for bad in (None, "..", "a/b", "audio", "texto", "incoming"):
+    assert live(b"x", device=bad)[0] == 400
+assert live(b"x", extra={"X-Part": "0", "X-Parts": "2", "X-Part-Sha256": "0" * 64})[0] == 400 and live(b"x", extra={"X-Replace": "1"})[0] == 400
+assert get(f"/en-directo/{PID}.txt")[0] == 404  # never served
+assert live(b"hers", device="dev1")[0] == 200
+assert ask() == (200, "hola provisional") and not LIVE.exists()  # the phone has the provisional text
+assert Path(tmp.name, "dev1", "en-directo", f"{PID}.txt").read_bytes() == b"hers"  # another phone's is not touched
+assert live(b"again")[0] == 200
+assert req("PUT", f"{stem}.txt", b"final", sha="0" * 64)[0] == 422 and LIVE.exists()  # nothing arrived: it stays
+assert req("PUT", f"{stem}.txt", b"final")[0] == 200 and not LIVE.exists()
+assert live(b"late")[0] == 200 and not LIVE.exists() and not list(INCOMING.iterdir())  # after the recording's text: dropped
+LIVE.write_bytes(b"left over")
+assert req("PUT", f"{stem}.txt", b"final")[0] == 200 and not LIVE.exists()  # the same text again (a retry) removes it too
+assert req("PUT", "a_note_without_id.txt", b"t")[0] == 200  # a text whose name has no id removes nothing and fails nothing
+forgotten = [Path(tmp.name, d, "en-directo", "111111111111.txt") for d in (DEV, "dev1")]
+for p in forgotten:
+    p.write_bytes(b"never got a text"); os.utime(p, (time.time() - 2 * 86400,) * 2)
+assert live(b"new", rid="222222222222")[0] == 200
+assert settle(lambda: not forgotten[0].exists()) and forgotten[1].exists() and (LIVE.parent / "222222222222.txt").exists()  # over a day old, this phone's only
+
 log = subprocess.run([sys.executable, "-c", f"""
 import http.client, os, sys, threading
 sys.path.insert(0, {str(Path(__file__).parent)!r})

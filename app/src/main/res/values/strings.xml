@@ -268,6 +268,14 @@
     <string name="app_name">Grabador</string>
     <string name="accessibility_description">Detecta las llamadas, también las de WhatsApp y otras apps, para grabarlas y muestra la burbuja de grabación si la activas. No lee ni envía el contenido de la pantalla ni de las notificaciones.</string>
     <string name="recording">Grabando</string>
+    <string name="live_text_title">Texto mientras hablas</string>
+    <string name="live_text_switch">En directo</string>
+    <string name="live_text_on">Con la app de dictado</string>
+    <string name="live_text_off">Llega al terminar</string>
+    <string name="ongoing">En curso</string>
+    <string name="ongoing_tap">tócala para ver el texto</string>
+    <string name="live_note">Texto en directo. Al colgar, Gemini lo corrige y pone quién habla.</string>
+    <string name="live_note_manual">Texto en directo. Al parar, Gemini lo corrige.</string>
     <string name="stop">Parar</string>
     <string name="ending">Se para en</string>
     <string name="rec_failed">No se pudo grabar: micrófono no disponible</string>

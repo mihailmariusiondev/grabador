@@ -149,6 +149,35 @@ class AppTest {
         } finally { live.value = null; Both.off() }
     }
 
+    /** «Texto mientras hablas»: the switch; then the recording in progress is on the list, opens on what has been said, and once hung up is the recording's own screen. */
+    @Test fun theRecordingBeingWrittenIsOnTheListOpensAndBecomesTheRecording() {
+        @Suppress("UNCHECKED_CAST") fun <T> state(name: String) = GrabadorService::class.java.getDeclaredField("$name\$delegate").apply { isAccessible = true }.get(null) as androidx.compose.runtime.MutableState<T>
+        val live = state<Live?>("live"); val said = state<Pair<String, String>?>("said")
+        fun shows(t: String) = rule.onAllNodesWithText(t, substring = true).fetchSemanticsNodes().isNotEmpty()
+        val id = "a1b2c3d4e5f6"
+        try {
+            give(); open()
+            tap("Ajustes"); press("Avanzado"); assertEquals(false, Prefs(app).liveText)
+            rule.onNodeWithText("En directo").performScrollTo(); assertTrue(seen("Texto mientras hablas")); press("En directo")
+            assertTrue(Prefs(app).liveText); assertTrue(seen("Con la app de dictado"))
+            back(); back(); assertTrue(atHome()); assertEquals(0, count("En curso"))
+            said.value = id to ""; live.value = Live(id, "entrante", android.os.SystemClock.elapsedRealtime(), "+34915009999")
+            settle { seen("En curso") }
+            assertTrue(shows("tócala para ver el texto"))
+            said.value = id to "[00:02] Yo: hola, buenas\n[00:05] Otro: ~ le llamo por"
+            settle { shows("le llamo por") }
+            rule.onNodeWithTag("ongoing").performClick(); settle { shows("hola, buenas") }
+            assertTrue(shows("Al colgar, Gemini lo corrige")); assertTrue(shows("▌")); assertTrue(shows("Grabando"))
+            back(); assertTrue(atHome()); rule.onNodeWithTag("ongoing").performClick(); settle { shows("hola, buenas") }
+            LiveText.file(app, id).apply { parentFile!!.mkdirs(); writeText("[00:02] Yo: hola, buenas\n[00:05] Otro: le llamo por el pedido") }
+            rows.add(0, "%s_23-00-00_+34915009999_entrante_%s".format(LocalDate.now(), id))
+            live.value = null; GrabadorService.bump()
+            settle { shows("le llamo por el pedido") }
+            assertEquals(0, rule.onAllNodesWithTag("live").fetchSemanticsNodes().size) // the recording's own screen
+            back(); assertTrue(atHome()); assertEquals(0, count("En curso"))
+        } finally { live.value = null; said.value = null; LiveText.file(app, id).delete() }
+    }
+
     @Test fun theGuideOpenedFromAdvancedGoesBackThere() {
         give(); open(); tap("Ajustes"); press("Avanzado")
         rule.onNodeWithText("Abrir la guía").performScrollTo(); press("Abrir la guía")

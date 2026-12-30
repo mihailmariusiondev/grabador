@@ -32,6 +32,16 @@ private fun paragraphs(line: String): List<String> {
     return out.map { it.toString() }
 }
 
+/** The latest words of a live text, about [most] characters of them from a whole word on; "" while nothing is said. */
+fun latest(text: String, most: Int): String {
+    val end = if (text.length > 4 * most) text.takeLast(4 * most).substringAfter('\n') else text // an hour of text is not read through twice a second
+    val all = turns(end).joinToString(" ") { it.text.removePrefix(OPEN) }
+    return if (all.length <= most) all else "…" + all.substring(all.indexOf(' ', all.length - most) + 1)
+}
+
+/** What a live text writes before words that are not final yet. */
+const val OPEN = "~ "
+
 /** The turn being heard at [ms]: the last one that has begun; -1 before the first, or in a text without stamps. */
 fun turnAt(turns: List<Turn>, ms: Long): Int = turns.indexOfLast { it.ms != null && it.ms <= ms }
 

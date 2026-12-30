@@ -130,8 +130,14 @@ class Shots {
 
     @Composable
     private fun Home(
-        items: List<Item>? = s.items, query: String = "", found: List<Found>? = null, issue: Issue? = null, now: Now = Now.Idle(quiet = issue != null), pulse: Pulse = Pulse(83_000, 1f), player: PlayerUi = PlayerUi(), clock: String = "14:41",
-    ) = Phone(clock, keyboard = query.isNotEmpty()) { HomeScreen(items, query, found, issue, s.today, s.ME, { Dock(now, remember { mutableStateOf(pulse) }, { player }, DockActions()) }, {}, {}, {}, {}, { _, _ -> }) }
+        items: List<Item>? = s.items, query: String = "", found: List<Found>? = null, issue: Issue? = null, now: Now = Now.Idle(quiet = issue != null), pulse: Pulse = Pulse(83_000, 1f), player: PlayerUi = PlayerUi(), clock: String = "14:41", ongoing: Ongoing? = null,
+    ) = Phone(clock, keyboard = query.isNotEmpty()) { HomeScreen(items, query, found, issue, s.today, s.ME, { Dock(now, remember { mutableStateOf(pulse) }, { player }, DockActions()) }, {}, {}, {}, {}, { _, _ -> }, ongoing) }
+
+    private val spoken = "[00:02] Yo: Buenas, llamaba por el presupuesto del jueves.\n[00:07] Otro: Sí, dígame, lo tengo aquí delante.\n[00:12] Yo: El martes a las diez me va bien.\n[01:15] Otro: ~ perfecto, ¿te mando la"
+    private fun ongoing(who: String? = "Taller Ejemplo", words: String = latest(spoken, 90)) = Ongoing("a", who, "entrante", words, false)
+
+    @Composable
+    private fun Live(text: String = spoken) = Phone { LiveScreen("Taller Ejemplo", "entrante", text, { Dock(Now.Rec(s.call, "Taller Ejemplo", latest(text, 30)), remember { mutableStateOf(Pulse(83_000, 1f)) }, { PlayerUi() }, DockActions()) }, {}) }
 
     @Composable
     private fun Detail(r: Item = s.workshop.copy(points = s.points), text: Script? = script, player: PlayerUi? = null, now: Now = Now.Play(r.durationMs)) = Phone {
@@ -146,6 +152,11 @@ class Shots {
         "01-home" to @Composable { Home() },
         "03-recording" to @Composable { Home(s.items.drop(1), now = Now.Rec(s.call, "Taller Ejemplo"), clock = "14:33") },
         "04-detail" to @Composable { Detail() },
+        "32-live-home" to @Composable { Home(s.items.drop(1), now = Now.Rec(s.call, "Taller Ejemplo", latest(spoken, 30)), clock = "14:33", ongoing = ongoing()) },
+        "33-live-home-start" to @Composable { Home(s.items.drop(1), now = Now.Rec(s.call, null, ""), clock = "14:33", ongoing = ongoing(null, "")) },
+        "34-live-text" to @Composable { Live() },
+        "35-live-long" to @Composable { Live((1..30).joinToString("\n") { "[%02d:00] Frase número %d de una grabación a mano, sin nombres delante.".format(it, it) } + "\n[31:00] ~ y la última") },
+        "36-live-empty" to @Composable { Live("") },
         "05-detail-playing" to @Composable { Detail(player = PlayerUi(true, 86_000, 192_000)) },
         "06-attention" to @Composable { Home(s.quiet, issue = Issue.Calls) },
         "07-settings" to @Composable { Phone { SettingsScreen(true, "calls", listOf("es"), true, {}, {}, {}, {}) } },
@@ -209,7 +220,7 @@ class Shots {
         val root = rule.onRoot().fetchSemanticsNode().size
         val w = root.width / px; val h = root.height / px
         if (scale == 1f && nodes("dock").isNotEmpty()) { val end = minOf(w, (w + 640) / 2); assertEquals("dock", Rect(w - end, h - 112, end, h - 24), place("dock")); assertEquals("button", Rect(end - 72, h - 96, end - 16, h - 40), place("main")) }
-        if (rule.onAllNodesWithContentDescription("Buscar en lo que se dijo").fetchSemanticsNodes().isNotEmpty()) place("row")?.let { if (scale == 1f && h > 480) assertEquals("the list moved", 192f, it.top, .5f) }
+        if (rule.onAllNodesWithContentDescription("Buscar en lo que se dijo").fetchSemanticsNodes().isNotEmpty()) place("row")?.let { if (scale == 1f && h > 480 && nodes("ongoing").isEmpty()) assertEquals("the list moved", 192f, it.top, .5f) }
         if (name == "07-settings" && scale == 1f && h >= 800) assertTrue("settings scroll", rule.onAllNodes(hasScrollAction()).fetchSemanticsNodes().all { it.config[SemanticsProperties.VerticalScrollAxisRange].maxValue() == 0f })
     }
 

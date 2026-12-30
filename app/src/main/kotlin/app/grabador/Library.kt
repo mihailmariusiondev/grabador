@@ -47,7 +47,7 @@ object Library {
             diag("save ${id ?: "old"} raw=$raw bytes valid=$end") { mapOf("id" to id, "bytes" to raw, "valid" to end, "meta" to meta?.all()) }
             if (end == 0L) { // nothing was captured: the raw file is worth nothing, but the attempt must show in the list
                 Marks(c).add(Marks.FAILED, "${meta?.start ?: src.lastModified()}|${meta?.kind ?: "manual"}|empty")
-                src.delete(); id?.let(recs::remove); return Saved.Empty
+                src.delete(); id?.let { recs.remove(it); LiveText.forget(c, it) }; return Saved.Empty
             }
             if (end < src.length()) RandomAccessFile(src, "rw").use { it.setLength(end) } // a half-written last frame
             meta?.uri?.let(Uri::parse)?.let { old ->
@@ -231,6 +231,7 @@ object Library {
         File(Tx.dir(c), "old").listFiles { f -> f.name.startsWith("$name.") }?.forEach { it.delete() } // earlier versions of the text
         Tx.pieces(c, key).deleteRecursively()
         Drafts.forget(c, key)
+        LiveText.forget(c, key)
         Search.get(c).remove(name)
         Agreed.forget(c, name)
         Uploads(c).forget(key)

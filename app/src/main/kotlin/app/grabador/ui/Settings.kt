@@ -78,6 +78,7 @@ class AdvancedActions(
     val guide: () -> Unit = {},
     /** Opens the share sheet with the app's log. */
     val shareLog: () -> Unit = {},
+    val liveText: (Boolean) -> Unit = {},
     val open: (Panel) -> Unit = {},
 )
 
@@ -86,7 +87,7 @@ enum class CopyView(val now: Int) { Off(R.string.copy_off), On(R.string.copy_on)
 
 /** Everything technical, in plain words. [server] null = none saved. */
 @Composable
-fun AdvancedScreen(perms: Set<Perm>, both: BothView, keys: List<KeyRow>, server: ServerView?, a: AdvancedActions, copies: Map<Copy, CopyView> = emptyMap()) = Page {
+fun AdvancedScreen(perms: Set<Perm>, both: BothView, keys: List<KeyRow>, server: ServerView?, a: AdvancedActions, copies: Map<Copy, CopyView> = emptyMap(), liveText: Boolean = false) = Page {
     var removing by rememberSaveable { mutableStateOf<Int?>(null) }
     var disconnecting by rememberSaveable { mutableStateOf(false) }
     removing?.let { i -> Ask(stringResource(R.string.key_remove_title), stringResource(R.string.key_remove), { removing = null }, go = { removing = null; a.removeKey(i) }) { Text(stringResource(R.string.key_remove_body)) } }
@@ -115,6 +116,10 @@ fun AdvancedScreen(perms: Set<Perm>, both: BothView, keys: List<KeyRow>, server:
             keys.mapIndexed { i, k -> Option(Icons.Outlined.Key, k.label, statusText(k.status), alert = k.status == KeyStatus.Refused) { removing = i } } +
                 Option(Icons.Outlined.Add, stringResource(R.string.add_key), stringResource(R.string.keys_howto)) { a.open(Panel.Key) },
         )
+
+        Section(R.string.live_text_title, listOf(
+            Option(Icons.Outlined.Subtitles, stringResource(R.string.live_text_switch), stringResource(if (liveText) R.string.live_text_on else R.string.live_text_off), liveText) { a.liveText(!liveText) },
+        ))
 
         Section(R.string.sync_title,
             if (server == null) listOf(Option(Icons.Outlined.Dns, stringResource(R.string.type_server), stringResource(R.string.type_server_what)) { a.open(Panel.Server) })

@@ -436,6 +436,7 @@ object Tx {
         f.writeSafely(text, File(f.path + ".part"))
         Search.put(c, name, text)
         Drafts.file(c, idOf(name) ?: name).delete() // the recording's own text is here: the provisional one has done its job
+        LiveText.forget(c, idOf(name) ?: name) // and the live one
         if (kick) Sync.kick(c)
     }
 

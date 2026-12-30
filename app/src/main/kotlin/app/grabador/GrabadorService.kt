@@ -36,6 +36,9 @@ class GrabadorService : AccessibilityService() {
         /** A recording that was stopped and is being saved (call-log number, file export: up to ~20 s), shown on the main screen until it is in the list; null = none. Written on the main thread only. */
         var saving by mutableStateOf<Live?>(null)
             private set
+        /** The recording being written while it is said, by its id, and its text until now; null = the last one started without «Texto mientras hablas». Written on the main thread only. */
+        var said by mutableStateOf<Pair<String, String>?>(null)
+            private set
         /** Bumped when a finished recording lands in the library or an attempt failed, so the list redraws. */
         var saved by mutableIntStateOf(0)
             private set
@@ -58,6 +61,9 @@ class GrabadorService : AccessibilityService() {
 
         /** Redraw the list from any thread (a text arrived, a transcription started or failed). */
         fun bump() { mainHandler.post { saved++ } }
+
+        /** The live text of recording [id] has changed, from any thread. */
+        fun said(id: String, text: String) { mainHandler.post { if (said?.first == id) said = id to text } }
     }
 
     private val handler = Handler(Looper.getMainLooper())
@@ -268,7 +274,9 @@ class GrabadorService : AccessibilityService() {
      */
     private fun open(a: Act.Start) {
         Thread({
-            val r = runCatching { getSystemService(AudioManager::class.java).let { am -> Recorder(this, File(Library.pendingDir(this), "${a.id}.aac"), am, wantedInput(am), phoneCall, Both, dialling = a.kind == "saliente") } }
+            val text = if (prefs.liveText) runCatching { LiveText.start(this, a.id) }.onFailure { diag("live text not started", it) }.getOrNull() else null
+            val r = runCatching { getSystemService(AudioManager::class.java).let { am -> Recorder(this, File(Library.pendingDir(this), "${a.id}.aac"), am, wantedInput(am), phoneCall, Both, dialling = a.kind == "saliente", live = text) } }
+                .onFailure { text?.close() }
             handler.post {
                 r.onFailure { diag("recorder start failed", it); fail(a, R.string.rec_failed, "rec") }.onSuccess { opened(a, it) }
             }
@@ -277,6 +285,7 @@ class GrabadorService : AccessibilityService() {
 
     private fun opened(a: Act.Start, r: Recorder) {
         if (cancelled == a.id) { r.stop(); Thread { r.join(); r.file.delete() }.start(); return abandon(a.id) }
+        said = if (r.writes) a.id to "" else null
         facts.put(a.id, Fact(SOURCE_MIC)) // the other side is noted once it has been heard
         event("recording started id=${a.id} kind=${a.kind} source=${if (r.onCall) SOURCE_CALL else SOURCE_MIC}") { recording(a.id, r) + ("audio" to tried { audio(this) }) }
         recorder = r
@@ -303,6 +312,7 @@ class GrabadorService : AccessibilityService() {
         marks.add(Marks.FAILED, "${recs[a.id]?.start ?: System.currentTimeMillis()}|${a.kind}|$why")
         runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
         recs.remove(a.id)
+        LiveText.forget(this, a.id)
         Library.busy -= a.id
         saved++
         act(brain.startFailed(a.id))
@@ -314,6 +324,7 @@ class GrabadorService : AccessibilityService() {
         cancelled = null
         runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
         recs.remove(id)
+        LiveText.forget(this, id)
         Library.busy -= id
         act(brain.closed(id))
     }

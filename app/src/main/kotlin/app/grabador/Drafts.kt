@@ -56,6 +56,7 @@ object Drafts {
         val f = file(c, key).apply { parentFile!!.mkdirs() }
         f.writeSafely(text, File(f.path + ".part"))
         if (stopped() || Tx.file(c, name).isFile) { f.delete(); return true }
+        LiveText.forget(c, key)
         diag("draft ${tag(key)} saved chars=${text.length}")
         Tx.progress?.takeIf { it.key == key }?.let { Tx.listener?.invoke(it) } // the ongoing notice says so
         GrabadorService.bump()

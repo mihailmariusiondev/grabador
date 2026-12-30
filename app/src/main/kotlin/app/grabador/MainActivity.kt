@@ -24,6 +24,7 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.Lifecycle
@@ -136,6 +137,7 @@ private const val SETTINGS = "settings"
 private const val ADVANCED = "advanced"
 private const val DETAIL = "detail:" // + the recording's name
 private const val PERSON = "person:" // + Item.person
+private const val LIVE = "live:" // + the id of a recording being written while it is made
 
 /** The dialog that fixes a notice; null for the ones fixed elsewhere. */
 internal fun panelOf(i: Issue): Panel? = when (i) {
@@ -264,7 +266,11 @@ private fun App(link: Uri?, playback: Playback, clearLink: () -> Unit) {
     }
     LaunchedEffect(live != null) { if (live != null) playback.pause() } // the dock is the recording's now, and the sound would get into it
     val stop: (String) -> Unit = { uiLog("stop pressed $it"); GrabadorService.instance?.userStop(it) }
-    val recording = live?.let { l -> Now.Rec(l, l.number?.let { n -> items?.firstOrNull { it.person == numberKey(n) }?.let { it.who ?: it.caller } ?: formatNumber(n) }) }
+    fun who(l: Live) = l.number?.let { n -> items?.firstOrNull { it.person == numberKey(n) }?.let { it.who ?: it.caller } ?: formatNumber(n) }
+    // the recording written while it is made ([LiveText]), until its row is in the list
+    val said = GrabadorService.said
+    val making = (live ?: GrabadorService.saving)?.takeIf { it.id == said?.first }
+    val recording = live?.let { l -> Now.Rec(l, who(l), said?.takeIf { it.first == l.id }?.let { latest(it.second, 30) }) }
     /** The dock of the lists: [quiet] when a notice on the screen has the button that matters. */
     val dock: @Composable (Boolean) -> Unit = { quiet ->
         val heard = playback.current?.takeIf { playing }
@@ -330,12 +336,24 @@ private fun App(link: Uri?, playback: Playback, clearLink: () -> Unit) {
     AnimatedContent(screens.top, transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(200)) }, label = "screen") { screen ->
         val back = { screens.go(screen) }
         val open: (Item) -> Unit = { screens.go(screen, DETAIL + it.name) }
+        val detail: @Composable (Item) -> Unit = { r ->
+            Recording(r, playback, player, { Dock(recording ?: Now.Play(r.durationMs), pulse, it, if (recording != null) DockActions(stop = stop) else this) }, recording == null, prefs, today, host, r.person?.let { { screens.go(screen, PERSON + it) } }, back) { tick++ }
+        }
         places.SaveableStateProvider(screen) {
             when (screen.substringBefore(':') + if (':' in screen) ":" else "") {
                 DETAIL -> {
                     val r = items?.firstOrNull { it.name == screen.removePrefix(DETAIL) }
-                    if (r?.uri != null) Recording(r, playback, player, { Dock(recording ?: Now.Play(r.durationMs), pulse, it, if (recording != null) DockActions(stop = stop) else this) }, recording == null, prefs, today, host, r.person?.let { { screens.go(screen, PERSON + it) } }, back) { tick++ }
+                    if (r?.uri != null) detail(r)
                     else { Page {}; if (items != null) LaunchedEffect(Unit) { back() } } // it is gone
+                }
+                LIVE -> {
+                    val id = screen.removePrefix(LIVE)
+                    val r = items?.firstOrNull { it.uri != null && idOf(it.name) == id }
+                    val now = making?.takeIf { it.id == id }
+                    if (r != null) detail(r) // hung up and saved: the recording's own screen
+                    else if (said?.first == id && (now != null || LiveText.file(ctx, id).isFile)) // between the save and the list's reload there is only its file
+                        LiveScreen(now?.let { who(it) ?: stringResource(kindRes(it.kind)) } ?: stringResource(R.string.saving), now?.kind.orEmpty(), said.second, { dock(false) }, back)
+                    else { Page {}; if (items != null) LaunchedEffect(Unit) { back() } } // nothing was recorded, or the app began again
                 }
                 PERSON -> {
                     val calls = items.orEmpty().filter { it.person == screen.removePrefix(PERSON) }
@@ -377,13 +395,23 @@ private fun App(link: Uri?, playback: Playback, clearLink: () -> Unit) {
                             uiLog("share log")
                             scope.launch { withContext(Dispatchers.IO) { runCatching { FileProvider.getUriForFile(ctx, "${ctx.packageName}.logs", AppLog.combined(ctx)) }.onFailure { diag("log share failed", it) }.getOrNull() }?.let { ctx.share("text/plain", stream = it) } }
                         },
+                        liveText = { uiLog("setting live text=$it"); prefs.liveText = it; tick++ },
                     ) { panel = it },
                     remember(tick) { Copy.entries.associateWith { when { !prefs.copies(it) -> CopyView.Off; PhoneCopy.allowed(ctx, it) -> CopyView.On; else -> CopyView.NoAccess } } },
+                    remember(tick) { prefs.liveText },
                 )
-                else -> HomeScreen(items, query, found, issue, today, prefs.ownName, { dock(issue != null && query.isBlank()) }, { query = it }, { screens.go(screen, SETTINGS) }, solve, open) { r, m ->
-                    uiLog("hit ${tag(r.name)}", "ms" to m.ms)
-                    if (live == null) r.uri?.let { playback.jump(r.name, it, m.ms ?: 0) }
-                    open(r)
+                else -> {
+                    val ongoing = making?.takeIf { l -> items.orEmpty().none { it.uri != null && idOf(it.name) == l.id } }
+                        ?.let { Ongoing(it.id, who(it), it.kind, latest(said!!.second, 90), saving = live?.id != it.id || it.stopping) }
+                    HomeScreen(
+                        items, query, found, issue, today, prefs.ownName, { dock(issue != null && query.isBlank()) }, { query = it }, { screens.go(screen, SETTINGS) }, solve, open,
+                        { r, m ->
+                            uiLog("hit ${tag(r.name)}", "ms" to m.ms)
+                            if (live == null) r.uri?.let { playback.jump(r.name, it, m.ms ?: 0) }
+                            open(r)
+                        },
+                        ongoing, { ongoing?.let { screens.go(screen, LIVE + it.id) } },
+                    )
                 }
             }
         }
@@ -452,8 +480,12 @@ private fun Recording(
     val scope = rememberCoroutineScope()
     fun say(text: Int) { scope.launch { host.showSnackbar(ctx.getString(text)) } }
     val uri = r.uri!!
-    val script by produceState<Script?>(null, r.name, r.tx, r.textSince, r.draft) {
-        value = withContext(Dispatchers.IO) { val text = Tx.text(ctx, r.name)?.let(::tidy); Script(text, if (text == null) Drafts.text(ctx, idOf(r.name) ?: r.name) else null) } // older texts have spaced stamps and tags
+    val script by produceState<Script?>(null, r.name, r.tx, r.textSince, r.draft, GrabadorService.saved) { // [saved]: the live text gets its last words after the row is here
+        value = withContext(Dispatchers.IO) {
+            val text = Tx.text(ctx, r.name)?.let(::tidy) // older texts have spaced stamps and tags
+            val key = idOf(r.name) ?: r.name
+            Script(text, if (text == null) Drafts.text(ctx, key) ?: LiveText.text(ctx, key) else null)
+        }
     }
     val heard = playback.current == r.name
     val left = remember(r.name, playback.version) { playback.left(r.name) }
@@ -554,7 +586,7 @@ internal fun loadItems(ctx: Context, uploads: Uploads, url: String, keyless: Boo
             tx = when { Tx.running == r.key -> TxState.Running; t != null -> TxState.Done; text == null && keyless -> TxState.Key; else -> TxState.Waiting },
             textUp = text?.let { upState(uploads[Uploads.TEXT + r.key], url) }, words = t?.words, points = t?.points.orEmpty(), who = p.number?.let { names[numberKey(it)] },
             silent = if (key in silentAll) SILENT_ALL else if (key in silentPart) SILENT_PART else null, bluetooth = key in bt, earpiece = key in ear, interrupted = key in interrupted, recovered = key in recovered,
-            oldText = infos[r.key]?.whisper == true, redo = text != null && states[r.key] == "redo", redoFailed = text != null && states[r.key] == null && states[Tx.WHY + r.key] != null, since = r.added * 1000, textSince = text?.lastModified() ?: 0, draft = text == null && Drafts.file(ctx, r.key).isFile,
+            oldText = infos[r.key]?.whisper == true, redo = text != null && states[r.key] == "redo", redoFailed = text != null && states[r.key] == null && states[Tx.WHY + r.key] != null, since = r.added * 1000, textSince = text?.lastModified() ?: 0, draft = text == null && (Drafts.file(ctx, r.key).isFile || LiveText.file(ctx, r.key).isFile),
             sizeBytes = r.size, source = facts[r.key]?.source, upAt = confirmedAt(uploads[r.key], url),
         )
     }

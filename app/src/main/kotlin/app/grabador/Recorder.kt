@@ -33,6 +33,8 @@ class Recorder internal constructor(
     private val context: Context, val file: File, private val am: AudioManager, input: AudioDeviceInfo? = null, @Volatile var inCall: Boolean = false, private val both: CallAudio? = null,
     /** The call is being dialled: silence can mean that nobody has answered yet ([Route]). */
     dialling: Boolean = false,
+    /** Gets a copy of what is recorded, to write it while it is said. */
+    private val live: LiveText? = null,
 ) {
     internal companion object {
         /** The microphone as Android makes it; the tests put one here that refuses. */
@@ -187,17 +189,23 @@ class Recorder internal constructor(
 
     private var stopAt = 0L
     private var callSeen = inCall
+    // for [live]: the two sides of an internet call apart, and whether the last block came so
+    private val own = if (live != null) ByteArray(4096) else null
+    private val theirs = if (live != null) ByteArray(4096) else null
+    private var split = false
+    val writes get() = live != null
 
     /** The next block from whichever source is on, changing source when [route] or a failure says so. 0 or less = the end: a stop, or no source left. */
     private fun next(pcm: ByteArray): Int {
         while (true) {
+            split = false
             val c = call
             if (c == null) {
                 val m = mic
                 if (!running || m == null) return 0
                 val n = m.read(pcm, 0, pcm.size)
                 val mine = if (n > 0) peak(pcm, n) else 0
-                if (n > 0) far?.mix(pcm, n, speaker)
+                split = n > 0 && far?.mix(pcm, n, speaker, own, theirs) == true
                 if (inCall != callSeen) { callSeen = inCall; if (callSeen) route.began() } // a call that comes during a recording by hand is tried at once
                 if (n > 0 && route.mic(ms(n), mine) && callSeen && both?.alive() == true) tryCall(both, m) // asked with the microphone still open: with no process nothing changes
                 return n
@@ -275,6 +283,7 @@ class Recorder internal constructor(
                                 level = sqrt(p / 32768f)
                                 codec.getInputBuffer(i)!!.put(pcm, 0, n)
                                 codec.queueInputBuffer(i, 0, n, samples * 1_000_000 / RATE, 0)
+                                live?.hear(if (split) own!! else pcm, theirs.takeIf { split }, n, samples)
                                 samples += n / 2
                             } else {
                                 if (running) { broken = true; diag("recorder read ended with $n", ::all) } // not a stop: mic lost
@@ -301,6 +310,7 @@ class Recorder internal constructor(
             diag("recorder failed, keeping what was written", t)
         } finally {
             level = 0f
+            live?.close()
             synchronized(this) { endedAt = SystemClock.elapsedRealtime() }
             runCatching { am.unregisterAudioRecordingCallback(silenceCallback) }
             far?.close(); interrupted = false

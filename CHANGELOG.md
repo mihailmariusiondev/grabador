@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.7.0
+
+- **Text while you talk** (**Avanzado › Texto mientras hablas**, off by default): a phone call, an internet call or a recording by hand is written while it is being recorded, by a dictation app signed with the same key that offers this (Dicta 1.8.0 or later). The recording is at the top of the list from its start, marked «En curso», and opening it shows the text growing; on an internet call each line says «Yo» or «Otro». When the recording ends, the provisional text or Gemini's takes its place. With a server set up it also gets the text every few seconds, in `<device>/en-directo/<recording id>.txt` (update `receiver.py` first; an older one refuses it and nothing else changes). Without that app, or if it stops, the recording is exactly what it was.
+
 ## 2.6.1
 
 - **The end of a call is no longer lost.** Gemini got the sound in a form that does not say how long it lasts, guessed short and stopped listening there: the last seconds of a call, or of each 30 minutes of a long one, could be missing from its text. It now gets the same sound, untouched, in a file that says its length. Texts already made stay as they are until you ask for them again («Volver a transcribir»).

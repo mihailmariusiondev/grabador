@@ -9,6 +9,9 @@ HEAD on the same paths with the sha256 the caller holds in `X-Sha256`: 200 (that
 GET /config (same token) answers {"transcribes": false} (what a phone checks to know this is a receiver; it hands out no keys). GET /provisional/<recording id> (same token, `X-Device`) answers the provisional text of that phone's own recording: the file <device>/provisional/<name>.txt that the owner's GRABADOR_ON_AUDIO command
 may leave, only while <device>/audio/<name>.m4a is here. The id is the 12 hex digits that end the name; nothing else is found by it, and another phone's folder is never looked into.
 No other GET is served: no listing, no audio, no other text.
+PUT /en-directo/<recording id>.txt is the text of a recording while it is being made (the phone sends it whole every few seconds): <device>/en-directo/<id>.txt, at most TEXT_MAX, replaced atomically, nothing kept,
+for whatever on this machine reads it as it grows; GET never serves it. It goes when that recording's text arrives in /texto, or when the phone fetches its provisional one; one that arrives after that text is answered 200 and dropped,
+and each one that arrives deletes that phone's live texts over LIVE_DAYS old (a recording with no text ever).
 A text may be empty (a silent call) and at most TEXT_MAX; audio is 1 byte to MAX.
 A re-transcribed text replaces the stored one only with `X-Replace: 1` on a plain PUT of a /texto path: the stored text first gets a second name, <device>/texto/old/<name>.<UTC time>.txt
 (a hard link, then the new bytes take the name atomically), so no version is ever lost and `old/` is not reachable through any route.
@@ -20,7 +23,7 @@ assembles them in incoming/, verifies the whole sha256 and publishes with link()
 `X-Have: 0,2,3` (parts already stored) so an interrupted upload resumes.
 
 Binds to GRABADOR_BIND (loopback by default; put a private HTTPS reverse proxy in front). The body goes to incoming/ (same volume), is verified and fsynced, then
-published with link(), which fails if the name exists: a stored recording is never replaced, and no recording or text is ever deleted.
+published with link(), which fails if the name exists: a stored recording is never replaced, and no recording or text is ever deleted (the live one above is not a stored text).
 The answer body is the sha256 of the file the caller sent (200), or "conflict" (409: other bytes are stored under that name).
 Passwords: GRABADOR_TOKEN (one for everybody) and/or the file ${XDG_CONFIG_HOME:-~/.config}/grabador/tokens, one `<label> <token>` per line (the label is a person or phone name), read at every request so deleting a line revokes that phone.
 `python3 receiver.py add-phone <label> --url https://...` adds a line with a new strong token and prints the grabador://config link that sets the phone up.
@@ -38,8 +41,9 @@ DATA = Path(os.environ.get("XDG_DATA_HOME") or HOME / ".local/share")
 ROOT = Path(os.environ.get("GRABADOR_DIR") or DATA / "grabador")
 INCOMING, PARTS = ROOT / "incoming", ROOT / "parts"
 ON_AUDIO = shlex.split(os.environ.get("GRABADOR_ON_AUDIO", ""))
-EXT = {"audio": "m4a", "texto": "txt", "log": "log", "avisos": "jsonl", "archivos": "bin"}
+EXT = {"audio": "m4a", "texto": "txt", "log": "log", "avisos": "jsonl", "archivos": "bin", "en-directo": "txt"}
 MAX, TEXT_MAX, LOG_MAX = 500 * 1024 * 1024, 1 << 20, 8 << 20
+LIVE_DAYS = 1
 LOG_DAYS, LOG_DAY = 30, re.compile(r"grabador-(\d{4}-\d\d-\d\d)(-\d+)?\.log")
 NAME = re.compile(r"^[0-9A-Za-z_+-][0-9A-Za-z_+.-]{0,119}$")  # no leading dot
 DEVICE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
@@ -47,6 +51,7 @@ RESERVED = {".", "..", "audio", "texto", "incoming", "state", "parts"}  # the ro
 PARTED = ("audio", "archivos")  # what may come in parts
 HEX = re.compile(r"^[0-9a-f]{64}$")
 PROVISIONAL = re.compile(r"/provisional/([0-9a-f]{12})")
+LIVE_ID = re.compile(r"[0-9a-f]{12}")
 DIGITS = re.compile(r"[0-9]{1,18}")  # not isdigit(): it takes "²", which int() refuses
 RID = re.compile(r"_([0-9a-f]{12})\.(m4a|txt)$")
 SLOTS = threading.BoundedSemaphore(4)  # uploads at once; more get 503 and the phone retries
@@ -137,6 +142,21 @@ def published(final):
             sys.stderr.write(f"GRABADOR_ON_AUDIO failed: {type(e).__name__} {getattr(e, 'returncode', '')}\n")
 
 
+def drop_live(device, rid):
+    """A better text of recording [rid] is here: the one written while it was made goes."""
+    (device / "en-directo" / f"{rid}.txt").unlink(missing_ok=True)
+
+
+def sweep_live(d):
+    """The live texts of one phone's folder [d] that are over LIVE_DAYS old."""
+    for p in d.glob("*.txt"):
+        try:
+            if p.lstat().st_mtime < time.time() - LIVE_DAYS * 86400:
+                p.unlink()
+        except OSError:  # another request got there first
+            pass
+
+
 def sweep_parts():
     """Staging folders untouched for PART_TTL: a phone that never came back. Recordings are never touched."""
     swept[0] = time.time()
@@ -181,8 +201,8 @@ class H(BaseHTTPRequestHandler):
         return any([hmac.compare_digest(got, ("Bearer " + t).encode()) for t in tokens()])  # a list, not a generator: every password is compared
 
     def target(self):
-        m = re.fullmatch(r"/(audio|texto|log|avisos|archivos)/([^/]+)\.(m4a|txt|log|jsonl|bin)", self.path)
-        if not m or EXT[m[1]] != m[3] or not NAME.match(m[2]):
+        m = re.fullmatch(r"/(audio|texto|log|avisos|archivos|en-directo)/([^/]+)\.(m4a|txt|log|jsonl|bin)", self.path)
+        if not m or EXT[m[1]] != m[3] or not NAME.match(m[2]) or (m[1] == "en-directo" and not LIVE_ID.fullmatch(m[2])):
             return None
         dev = self.headers.get("X-Device", "")
         if not DEVICE.fullmatch(dev) or dev.lower() in RESERVED:
@@ -204,6 +224,7 @@ class H(BaseHTTPRequestHandler):
             return self.reply(400, "bad request")
         for f in (ROOT / dev / "provisional").glob(f"*_{rid}.txt"):
             if NAME.match(f.stem) and (ROOT / dev / "audio" / f"{f.stem}.m4a").is_file():
+                drop_live(ROOT / dev, rid)
                 return self.reply(200, f.read_text(errors="replace").strip(), ctype="text/plain; charset=utf-8")
         self.reply(404, "missing")
 
@@ -231,7 +252,7 @@ class H(BaseHTTPRequestHandler):
             self.close_connection = True  # the body was not read: do not parse it as the next request
             return self.reply(401, "unauthorized")
         final, want, length = self.target(), self.headers.get("X-Sha256", "").lower(), self.headers.get("Content-Length", "")
-        lo, hi = {"texto": (0, TEXT_MAX), "log": (0, LOG_MAX), "avisos": (1, TEXT_MAX)}.get(final.parent.name, (1, MAX)) if final else (1, MAX)  # a silent call's transcript is empty; audio never is
+        lo, hi = {"texto": (0, TEXT_MAX), "en-directo": (0, TEXT_MAX), "log": (0, LOG_MAX), "avisos": (1, TEXT_MAX)}.get(final.parent.name, (1, MAX)) if final else (1, MAX)  # a silent call's transcript is empty; audio never is
         if not final or not HEX.match(want) or not DIGITS.fullmatch(length) or self.headers.get("Transfer-Encoding") \
                 or len(self.headers.get_all("Content-Length")) != 1 or not lo <= int(length) <= hi:
             self.close_connection = True  # the body was not read: do not parse it as the next request
@@ -251,6 +272,8 @@ class H(BaseHTTPRequestHandler):
             self.part(final, want, int(length), *part) if part else self.store(final, want, int(length), replace == "1")
             if final.parent.name == "log":
                 sweep_logs(final.parent)
+            if final.parent.name == "en-directo":
+                sweep_live(final.parent)
         finally:
             SLOTS.release()
 
@@ -311,6 +334,12 @@ class H(BaseHTTPRequestHandler):
                 return self.reply(422, "short body")
             if got != want:
                 return self.reply(422, "sha256 mismatch")
+            if final.parent.name == "en-directo":  # only as it is now: it takes the name, nothing kept
+                if not any((final.parent.parent / "texto").glob(f"*_{final.stem}.txt")):  # a late one, after the recording's text: dropped
+                    os.replace(tmp, final)
+                return self.reply(200, want)
+            if final.parent.name == "texto" and (m := RID.search(final.name)):
+                drop_live(final.parent.parent, m[1])  # before the answer: whoever has it finds the live one gone
             try:
                 os.link(tmp, final)  # atomic, and never replaces: two racing uploads of one name cannot both win
             except FileExistsError:

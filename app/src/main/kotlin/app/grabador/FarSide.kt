@@ -82,9 +82,12 @@ internal class FarSide(private val retryMs: Long = 5_000, private val open: () -
         }
     }
 
-    /** Adds the other side to [n] bytes of the microphone. [speaker]: the call is on the loudspeaker, where the microphone hears the other person too. */
-    fun mix(pcm: ByteArray, n: Int, speaker: Boolean) = synchronized(lock) {
-        if (!linked) { hold = 0; gain = 1f; return@synchronized }
+    /**
+     * Adds the other side to [n] bytes of the microphone. [speaker]: the call is on the loudspeaker, where the microphone hears the other person too.
+     * True when there is a copy to add, and then [mine] and [other], when asked for, get the two sides apart ([LiveText]).
+     */
+    fun mix(pcm: ByteArray, n: Int, speaker: Boolean, mine: ByteArray? = null, other: ByteArray? = null): Boolean = synchronized(lock) {
+        if (!linked) { hold = 0; gain = 1f; return@synchronized false }
         val want = n / 2
         ms += want * 1000L / RATE
         if (size > MOST + want) { val drop = size - want - SPARE; head = (head + drop) % ring.size; size -= drop }
@@ -96,11 +99,14 @@ internal class FarSide(private val retryMs: Long = 5_000, private val open: () -
         for (i in 0 until want) {
             gain += (target - gain).coerceIn(-0.01f, 0.01f) // 5 ms from one to the other: no click
             val far = if (ready && size > 0) { val v = ring[head]; head = (head + 1) % ring.size; size--; v.toInt() } else 0
-            val mine = (pcm[2 * i + 1].toInt() shl 8) or (pcm[2 * i].toInt() and 0xff)
-            val v = (mine * gain).toInt().plus(far).coerceIn(-32768, 32767)
+            val own = (((pcm[2 * i + 1].toInt() shl 8) or (pcm[2 * i].toInt() and 0xff)) * gain).toInt()
+            val v = own.plus(far).coerceIn(-32768, 32767)
             pcm[2 * i] = v.toByte(); pcm[2 * i + 1] = (v shr 8).toByte()
+            if (mine != null) { mine[2 * i] = own.toByte(); mine[2 * i + 1] = (own shr 8).toByte() }
+            if (other != null) { other[2 * i] = far.toByte(); other[2 * i + 1] = (far shr 8).toByte() }
         }
         if (size == 0) ready = false // ran dry: wait for some spare again instead of cutting every block short
+        true
     }
 }
 

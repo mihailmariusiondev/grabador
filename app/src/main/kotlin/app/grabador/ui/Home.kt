@@ -1,5 +1,7 @@
 package app.grabador.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.material.icons.Icons
@@ -8,18 +10,23 @@ import androidx.compose.material.icons.automirrored.rounded.CallReceived
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import app.grabador.HIT_OFF
@@ -43,11 +50,15 @@ class Found(val item: Item, all: List<Moment>) {
     val moments = all.take(20)
 }
 
+/** The recording being made and written while it is said: [who] null = nobody known, [words] "" = nothing yet. */
+data class Ongoing(val id: String, val who: String?, val kind: String, val words: String, val saving: Boolean)
+
 /** The recordings by day, or what the search found. [items] null = not read yet; [found] null = not searched yet. */
 @Composable
 fun HomeScreen(
     items: List<Item>?, query: String, found: List<Found>?, issue: Issue?, today: LocalDate, ownName: String, dock: @Composable () -> Unit,
     search: (String) -> Unit, settings: () -> Unit, fix: (Issue) -> Unit, open: (Item) -> Unit, listen: (Item, Moment) -> Unit,
+    ongoing: Ongoing? = null, openOngoing: () -> Unit = {},
 ) = Page(dock) {
     val list = rememberLazyListState()
     val hits = rememberSaveable(query, saver = LazyListState.Saver) { LazyListState() } // another search starts at its top; the list behind it keeps its place
@@ -60,11 +71,30 @@ fun HomeScreen(
     val field = @Composable { SearchField(query, search, settings) }
     if (LocalConfiguration.current.screenHeightDp < 480) Row(verticalAlignment = Alignment.CenterVertically) { Box(Modifier.weight(1f)) { slot() }; Box(Modifier.weight(1f)) { field() } } // a phone on its side: two rows of the list fit under it
     else { slot(); field() }
+    if (ongoing != null && !searching) OngoingCard(ongoing, openOngoing)
     when {
         searching -> if (found != null) Hits(found, today, ownName, hits, listen)
         items == null -> {}
-        items.isEmpty() -> Note(stringResource(R.string.empty_body), Modifier.padding(top = Space.l))
+        items.isEmpty() -> if (ongoing == null) Note(stringResource(R.string.empty_body), Modifier.padding(top = Space.l))
         else -> Recordings(items, today, list, open)
+    }
+}
+
+/** The recording in progress, over the list. */
+@Composable
+private fun OngoingCard(n: Ongoing, open: () -> Unit) {
+    val s = signals
+    val kind = stringResource(kindRes(n.kind))
+    val tap = stringResource(R.string.ongoing_tap)
+    val line = if (n.who == null) tap.replaceFirstChar { it.uppercase(ES) } else "$kind · $tap"
+    Column(Modifier.padding(horizontal = Space.m).padding(top = Space.s).fillMaxWidth().testTag("ongoing").clip(Radius.block).background(s.recBlock).clickable(role = Role.Button, onClickLabel = stringResource(R.string.open), onClick = open).padding(Space.m)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(Space.s).background(s.rec, Radius.round))
+            Text(n.who ?: kind, Modifier.weight(1f).padding(horizontal = Space.s), s.onRecBlock, maxLines = 1, overflow = TextOverflow.Ellipsis, style = Type.strong)
+            Text(stringResource(if (n.saving) R.string.saving else R.string.ongoing), color = s.onRecBlock, maxLines = 1, style = Type.small)
+        }
+        if (n.words.isEmpty()) Text(line, color = s.onRecBlock, maxLines = 2, overflow = TextOverflow.Ellipsis, style = Type.small)
+        else Tail(n.words, 2, s.onRecBlock, Type.small, Modifier.fillMaxWidth())
     }
 }
 
