@@ -81,10 +81,19 @@ class DraftsTest {
 
     /** «Volver a transcribir» after the app died between saving the text and deleting its pieces: they would answer for Gemini. */
     @Test fun redoForgetsThePiecesLeftBehind() {
-        androidx.work.WorkManager.initialize(c, androidx.work.Configuration.Builder().setExecutor(java.util.concurrent.Executors.newSingleThreadExecutor()).build())
+        runCatching { androidx.work.WorkManager.initialize(c, androidx.work.Configuration.Builder().setExecutor(java.util.concurrent.Executors.newSingleThreadExecutor()).build()) } // once per process: another test of this class may have done it
         FilePieces(Tx.pieces(c, rid))["m_0_10"] = "lo de antes"
         Tx.redo(c, name)
         assertNull(FilePieces(Tx.pieces(c, rid))["m_0_10"])
+    }
+
+    /** From the computer: the ids sent are queued as «Volver a transcribir» queues them; only adb's shell may send. */
+    @Test fun theShellCanAskForTextsAgain() {
+        runCatching { androidx.work.WorkManager.initialize(c, androidx.work.Configuration.Builder().setExecutor(java.util.concurrent.Executors.newSingleThreadExecutor()).build()) } // once per process: another test of this class may have done it
+        RedoReceiver().onReceive(c, android.content.Intent().putExtra("ids", "$rid, ../x,0f0f0f0f0f0f"))
+        assertEquals(setOf(rid, "0f0f0f0f0f0f"), TxStates(c).sp.all.filterValues { it == "redo" }.keys)
+        val r = c.packageManager.getReceiverInfo(android.content.ComponentName(c, RedoReceiver::class.java), 0)
+        assertEquals("android.permission.DUMP", r.permission)
     }
 
     @Test fun aRealTextThatArrivesDuringTheAskWins() {

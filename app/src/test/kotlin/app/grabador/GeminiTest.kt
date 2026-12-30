@@ -19,8 +19,14 @@ import org.robolectric.annotation.Config
 
 /** The audio of a Gemini request, as sent. */
 private val Seen.audio get() = Base64.getDecoder().decode(JSONObject(body.decodeToString()).getJSONArray("contents").getJSONObject(0).getJSONArray("parts").getJSONObject(0).getJSONObject("inlineData").getString("data"))
+/** The frames as they are in the M4A: the content of `mdat`, its last box. */
+private val Seen.heard get() = audio.let { a -> a.copyOfRange(a.box("mdat"), a.size) }
+/** Where the content of the first box [type] starts. */
+private fun ByteArray.box(type: String) = String(this, Charsets.ISO_8859_1).indexOf(type).also { require(it >= 0) { type } } + 4
+/** What the M4A says it lasts: `mvhd`'s duration over its time scale. */
+private val Seen.seconds get() = audio.let { a -> java.nio.ByteBuffer.wrap(a, a.box("mvhd") + 12, 8).let { val scale = it.int; it.int.toDouble() / scale } }
 /** First payload byte of the first frame: the marker the tests put in each piece. */
-private val Seen.marker get() = audio[7].toInt()
+private val Seen.marker get() = heard[0].toInt()
 private val Seen.path get() = line.split(' ')[1]
 
 /** Gemini only: whole recording on one model, pieces, stamps, validity, retries and the model chain against a local fake of Gemini (never the network). */
@@ -149,22 +155,33 @@ class GeminiTest {
     @Test fun requestCarriesTheRecordedAacUntouchedWithTheKeyInAHeader() {
         val api = fake { reply(full) }
         val fr = frames(9, 58).toList()
-        val sent = adtsChunk(fr, rate, 1) // what MediaExtractor's frames become: ADTS header + the same payload
         assertEquals(full, Transcriber(gem(api, ledger())).transcribeRecording(fr.asSequence(), rate, 1, 2, emptyPieces()))
         val r = seen.single()
         assertEquals("/v1beta/models/$M:generateContent", r.path) // the key is not in the URL
         assertEquals("gk", r.headers["x-goog-api-key"]); assertNull(r.headers["authorization"])
         assertEquals("application/json", r.headers["content-type"])
-        assertArrayEquals(sent, r.audio) // no gain, filter, resample or trim: the frames as they were, in ADTS
+        assertArrayEquals(fr.fold(ByteArray(0)) { all, f -> all + f.data }, r.heard) // no gain, filter, resample or trim: the frames as they were
+        assertEquals(fr.size * 1024.0 / rate, r.seconds, 0.0001) // and the file says how long they last, all of them
         val o = JSONObject(r.body.decodeToString())
         val parts = o.getJSONArray("contents").getJSONObject(0).getJSONArray("parts")
-        assertEquals("audio/aac", parts.getJSONObject(0).getJSONObject("inlineData").getString("mimeType"))
+        assertEquals("audio/mp4", parts.getJSONObject(0).getJSONObject("inlineData").getString("mimeType"))
         assertEquals(geminiPrompt(LANGS), parts.getJSONObject(1).getString("text"))
         assertEquals(0.0, o.getJSONObject("generationConfig").getDouble("temperature"), 0.0)
         assertEquals(65536, o.getJSONObject("generationConfig").getInt("maxOutputTokens"))
         val prompt = parts.getJSONObject(1).getString("text")
         assertTrue(prompt, prompt.contains("[mm:ss]") && prompt.endsWith("The speakers usually use Spanish and Romanian, possibly mixed in the same sentence. Any other language they speak is written as it is spoken, in its own script.")) // the languages come from the setting
         assertFalse(prompt.contains("Spanish, Romanian or English")) // none is built in
+    }
+
+    /** Raw ADTS carries no length and Gemini guessed a short one: every piece of a long call says its own, to the frame. */
+    @Test fun eachThirtyMinutePieceSaysItsWholeLength() {
+        val api = fake { reply("") }
+        val rate = 16000
+        val frames = (0 until (61 * 60 * rate / 1024)).map { Frame(ByteArray(4), it * 64_000L) }
+        Transcriber(gem(api, ledger())).transcribeRecording(frames.asSequence(), rate, 1, 2, emptyPieces())
+        assertEquals(3, seen.size)
+        assertEquals(listOf(1800L, 1800L, 60L), seen.map { Math.round(it.seconds) })
+        assertEquals(frames.size * 4, seen.sumOf { it.heard.size })
     }
 
     // --- stamps ---

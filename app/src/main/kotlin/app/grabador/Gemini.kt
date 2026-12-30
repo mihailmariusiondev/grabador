@@ -8,7 +8,7 @@ import java.time.ZoneId
 import java.util.Base64
 import org.json.JSONObject
 
-// The only engine: Gemini `generateContent`, the audio sent exactly as recorded (AAC, ADTS, no gain, filter, resample or trim), whole up to an hour, else cut in 30-minute pieces.
+// The only engine: Gemini `generateContent`, the audio sent exactly as recorded (the same AAC frames in an M4A, no gain, filter, resample or trim), whole up to an hour, else cut in 30-minute pieces.
 // Docs: audio input and supported MIME types (audio/aac) https://ai.google.dev/gemini-api/docs/audio.md.txt, request and response shape
 // (contents[].parts[].inlineData{mimeType,data}, generationConfig, candidates[].finishReason) https://ai.google.dev/api/generate-content.md.txt,
 // retry on 429/503 with backoff and jitter https://ai.google.dev/gemini-api/docs/troubleshooting.md.txt, daily limits reset at
@@ -144,13 +144,7 @@ private const val EARLY_STOP_S = 120
  */
 internal fun tailQuiet(aac: ByteArray, fromS: Double): Boolean {
     if (aac.size < 7) return true // not even one ADTS header: nothing to hear
-    val sizes = ArrayList<Int>()
-    var pos = 0
-    while (pos + 7 <= aac.size) {
-        val n = ((aac[pos + 3].toInt() and 3) shl 11) or ((aac[pos + 4].toInt() and 0xFF) shl 3) or ((aac[pos + 5].toInt() and 0xE0) shr 5)
-        if (n < 7) break
-        sizes += n; pos += n
-    }
+    val sizes = adtsSizes(aac)
     val rate = ADTS_RATES.getOrElse((aac[2].toInt() shr 2) and 0xF) { 16000 }
     val from = (fromS * rate / 1024).toInt().coerceIn(0, sizes.size)
     return from >= sizes.size || sizes.drop(from).average() < 0.4 * sizes.average()
@@ -168,6 +162,26 @@ sealed interface Gem {
 }
 
 private const val B64_STEP = 48 * 1024
+
+/** What is written here goes to [o] as one base64 text, 48 KiB (a multiple of 3, so the pieces join) at a time; [end] writes the rest and leaves [o] open. */
+private class Base64Out(private val o: OutputStream) : OutputStream() {
+    private val buf = ByteArray(B64_STEP)
+    private var n = 0
+    override fun write(b: Int) = write(byteArrayOf(b.toByte()), 0, 1)
+    override fun write(b: ByteArray, off: Int, len: Int) {
+        var at = off
+        while (at < off + len) {
+            val k = minOf(off + len - at, buf.size - n)
+            b.copyInto(buf, n, at, at + k)
+            n += k; at += k
+            if (n == buf.size) end()
+        }
+    }
+    fun end() {
+        if (n > 0) o.write(Base64.getEncoder().encode(buf.copyOf(n)))
+        n = 0
+    }
+}
 /** Keys asked on one model after it answered 5xx, in one turn, before it counts as busy for every key. */
 private const val MAX_5XX_KEYS = 2
 /** How long a model that answered 5xx to [MAX_5XX_KEYS] keys is left alone by every piece and call: on 07/12/2026 Google's 503 storms lasted hours, and each 503 took up to 96 s to arrive. */
@@ -210,15 +224,16 @@ class Gemini(keys: List<String>, private val ledger: Ledger, private val languag
 
     /** One piece on the [only] models in order (a recording passes one model, so one recording never mixes models); [context] is how the piece before ended, for pieces after the first; [next]: another model is free to take the recording. */
     fun transcribe(aac: ByteArray, seconds: Double, only: List<String> = models, context: String = "", run: TxRun? = null, other: String? = null, next: Boolean = false): Gem {
-        val head = "{\"contents\":[{\"parts\":[{\"inlineData\":{\"mimeType\":\"audio/aac\",\"data\":\"".toByteArray()
+        val head = "{\"contents\":[{\"parts\":[{\"inlineData\":{\"mimeType\":\"audio/mp4\",\"data\":\"".toByteArray()
         val tail = ("\"}},{\"text\":" + JSONObject.quote(geminiPrompt(languages, context, ownName, other)) + "}]}],\"generationConfig\":{\"temperature\":0,\"maxOutputTokens\":65536}}").toByteArray()
-        // the audio is turned into base64 as it goes out, 48 KiB (a multiple of 3, so the pieces join) at a time: an hour of it is not held a second time while the answer is waited for
+        val audio = M4a(aac)
+        // the audio is turned into base64 as it goes out: an hour of it is not held a second time while the answer is waited for
         val body = { o: OutputStream ->
             o.write(head)
-            for (i in aac.indices step B64_STEP) o.write(Base64.getEncoder().encode(aac.copyOfRange(i, minOf(i + B64_STEP, aac.size))))
+            Base64Out(o).also { audio.write(it); it.end() }
             o.write(tail)
         }
-        return ask(only, head.size + (aac.size + 2) / 3 * 4 + tail.size, body, if (next) hearMs else HEAR_LAST_MS, run, mapOf("ask" to "transcription", "recording" to run?.rec?.key?.let(::tag), "piece" to run?.piece, "pieces" to run?.total, "seconds" to seconds, "audio_bytes" to aac.size), hurry = next) { geminiProblem(it.text, it.finish, seconds) { from -> tailQuiet(aac, from) } }
+        return ask(only, head.size + (audio.size + 2) / 3 * 4 + tail.size, body, if (next) hearMs else HEAR_LAST_MS, run, mapOf("ask" to "transcription", "recording" to run?.rec?.key?.let(::tag), "piece" to run?.piece, "pieces" to run?.total, "seconds" to seconds, "audio_bytes" to aac.size), hurry = next) { geminiProblem(it.text, it.finish, seconds) { from -> tailQuiet(aac, from) } }
     }
 
     /** A request without audio, its whole JSON in [body]. [problem] = why an answer cannot be used, null when it can (never words of it: it is logged); [halt] = stop before the next request. */

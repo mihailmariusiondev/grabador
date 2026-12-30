@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.6.1
+
+- **The end of a call is no longer lost.** Gemini got the sound in a form that does not say how long it lasts, guessed short and stopped listening there: the last seconds of a call, or of each 30 minutes of a long one, could be missing from its text. It now gets the same sound, untouched, in a file that says its length. Texts already made stay as they are until you ask for them again («Volver a transcribir»).
+- **Texts can be asked for again from the computer**: `adb shell am broadcast -n app.grabador/.RedoReceiver --es ids <id>,<id>`, with the ids at the end of the recordings' names. Only the computer with the cable or wireless debugging can send it.
+
 ## 2.6.0
 
 - **A long call's text no longer starts over.** Each finished 30-minute piece is kept: when a model gives up, the next one goes on from there, also after a restart of the app or the phone. A long text may hold pieces of two models. The notification says «Trozo 3 de 6» and, on another try, «reintentando».

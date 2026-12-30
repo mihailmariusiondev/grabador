@@ -233,7 +233,8 @@ class CostTest {
 
     /** A receiver of one request that keeps nothing of the body but its hash, and looks at the heap while the sender waits. */
     @Test fun theAudioIsNotHeldTwiceWhileGeminiIsAwaited() {
-        val aac = ByteArray(24 shl 20).also { Random(1).nextBytes(it) }
+        val frame = adtsHeader(8000, 16000, 1) + ByteArray(8000).also { Random(1).nextBytes(it) }
+        val aac = ByteArray(frame.size * 3_145) { frame[it % frame.size] } // 24 MiB of frames
         fun used() = Runtime.getRuntime().run { repeat(3) { System.gc() }; totalMemory() - freeMemory() }
         val s = ServerSocket(0, 1, InetAddress.getLoopbackAddress())
         var waiting = 0L; var sha = ""; var length = 0L
@@ -256,8 +257,8 @@ class CostTest {
         t.join()
         println("COST heap held while waiting for the answer of ${aac.size} bytes of audio: ${waiting - before}")
         val expected = MessageDigest.getInstance("SHA-256").run {
-            update("{\"contents\":[{\"parts\":[{\"inlineData\":{\"mimeType\":\"audio/aac\",\"data\":\"".toByteArray())
-            update(Base64.getEncoder().encode(aac))
+            update("{\"contents\":[{\"parts\":[{\"inlineData\":{\"mimeType\":\"audio/mp4\",\"data\":\"".toByteArray())
+            update(Base64.getEncoder().encode(java.io.ByteArrayOutputStream().also { M4a(aac).write(it) }.toByteArray()))
             digest(("\"}},{\"text\":" + JSONObject.quote(geminiPrompt(listOf("es"))) + "}]}],\"generationConfig\":{\"temperature\":0,\"maxOutputTokens\":65536}}").toByteArray()).joinToString("") { "%02x".format(it) }
         }
         assertEquals("the same bytes on the wire", expected, sha)

@@ -1,6 +1,8 @@
 package app.grabador
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
 import android.content.SharedPreferences
 import android.media.MediaExtractor
 import android.media.MediaFormat
@@ -471,6 +473,13 @@ class TxWorker(private val c: Context, p: WorkerParameters) : Worker(c, p) {
 
     private fun foreground(p: TxProgress) {
         runCatching { setForegroundAsync(TxNotice.info(c, p)).get() }.onFailure { refused = true; diag("tx foreground refused, the pass goes on without it", it) }
+    }
+}
+
+/** `adb shell am broadcast -n app.grabador/.RedoReceiver --es ids <id>,<id>`: each of those recordings gets the «Volver a transcribir» of its screen. */
+class RedoReceiver : BroadcastReceiver() {
+    override fun onReceive(c: Context, i: Intent) {
+        i.getStringExtra("ids").orEmpty().split(',').map { it.trim() }.filter { it.matches(Regex("[0-9a-f]{12}")) }.forEach { Tx.redo(c, it) }
     }
 }
 

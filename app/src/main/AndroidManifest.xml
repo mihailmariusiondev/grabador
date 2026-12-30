@@ -71,6 +71,8 @@
         </activity>
 
         <receiver android:name=".StopReceiver" android:exported="false" />
+        <!-- «Volver a transcribir» for several recordings from the computer: DUMP is held by adb's shell, no installed app has it unless granted over adb -->
+        <receiver android:name=".RedoReceiver" android:exported="true" android:permission="android.permission.DUMP" />
         <!-- the pairing code typed in the notification of "Grabar los dos lados" -->
         <receiver android:name=".CodeReceiver" android:exported="false" />
         <receiver android:name=".BeatReceiver" android:exported="false" />
