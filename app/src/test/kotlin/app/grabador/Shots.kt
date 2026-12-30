@@ -84,7 +84,7 @@ object Sample {
     const val ME = "Persona Ejemplo"
     val OLD = "Hola, buenas tardes, te llamo del taller, el coche ya está listo, puedes pasar el jueves a las diez. Si no puedes el jueves, el viernes por la mañana también tenemos hueco. " +
         "Vale, perfecto, el jueves a las diez entonces. ¿Tengo que llevar alguna cosa? Sí, trae la factura antigua, que la necesitamos para la garantía. Muy bien, la busco esta tarde y la llevo. Gracias, hasta luego. Hasta el jueves."
-    val all = Perms(true, true, true, true, true, true, true)
+    val all = perms(true, true, true, true, true, true, true)
     val call = Live("a", "entrante", 0, "+34915000001")
 }
 
@@ -149,7 +149,7 @@ class Shots {
         "05-detail-playing" to @Composable { Detail(player = PlayerUi(true, 86_000, 192_000)) },
         "06-attention" to @Composable { Home(s.quiet, issue = Issue.Calls) },
         "07-settings" to @Composable { Phone { SettingsScreen(true, "calls", listOf("es"), true, {}, {}, {}, {}) } },
-        "08-setup" to @Composable { Phone { SetupScreen(Perms(true, false, false, false, false, false, false), 0, SetupActions(), 1) } },
+        "08-setup" to @Composable { Phone { SetupScreen(perms(true, false, false, false, false, false, false), 0, SetupActions(), 1) } },
         "09-search" to @Composable { Home(query = "jueves", found = listOf(Found(s.workshop, moments(script.turns, "jueves")))) },
         "11-advanced" to @Composable { Advanced() },
         "12-person" to @Composable { Phone { PersonScreen("Taller Ejemplo", listOf(s.workshop, s.workshop.copy(uri = Uri.parse("content://x/1"), at = s.workshop.at.minusDays(9), kind = "saliente", points = emptyList(), words = "Hola, llamaba para pedir cita.")), s.today, { Dock(Now.Idle(), remember { mutableStateOf(Pulse()) }, { PlayerUi() }, DockActions()) }, {}, {}) } },
@@ -166,11 +166,11 @@ class Shots {
         "31-detail-redo-failed" to @Composable { Detail(s.workshop.copy(points = s.points.take(1), redoFailed = true)) },
         "21-detail-recording" to @Composable { Detail(now = Now.Rec(s.call, null)) },
         "22-recording-trouble" to @Composable { Home(s.items.drop(1), now = Now.Rec(s.call, "Taller Ejemplo"), pulse = Pulse(3_725_000, .1f, silenced = true)) },
-        "23-setup-calls" to @Composable { Phone { SetupScreen(Perms(false, false, false, false, false, false, false), 0, SetupActions()) } },
-        "24-setup-phone" to @Composable { Phone { SetupScreen(Perms(true, true, false, false, false, false, false), 0, SetupActions(), 2) } },
+        "23-setup-calls" to @Composable { Phone { SetupScreen(perms(false, false, false, false, false, false, false), 0, SetupActions()) } },
+        "24-setup-phone" to @Composable { Phone { SetupScreen(perms(true, true, false, false, false, false, false), 0, SetupActions(), 2) } },
         "25-setup-text" to @Composable { Phone { SetupScreen(s.all, 0, SetupActions(), 3) } },
         "26-setup-done" to @Composable { Phone { SetupScreen(s.all, 1, SetupActions(), 3) } },
-        "27-advanced-missing" to @Composable { Advanced(Perms(false, true, true, false, true, true, false), keys = emptyList(), server = null) },
+        "27-advanced-missing" to @Composable { Advanced(perms(false, true, true, false, true, true, false), keys = emptyList(), server = null) },
     ) + Issue.entries.drop(1).map { i -> "30-notice-${i.name.lowercase()}" to @Composable { Home(s.quiet, issue = i) } }
 
     /** Texts that may lose their end: a name or a sentence longer than its row, whose whole is one tap away. */

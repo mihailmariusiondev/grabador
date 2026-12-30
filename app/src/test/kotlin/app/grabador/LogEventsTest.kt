@@ -110,7 +110,7 @@ class LogEventsTest {
         val e = events()
         assertEquals("phone call, answered: ", "ringing", e.of("call state offhook").getJSONObject("service").getString("call_state")) // what it was before, which decides the kind
         e.of("act ").getJSONObject("service").getJSONObject("brain").let { assertEquals(id, it.getString("id")); assertTrue(it.getBoolean("ring_number")); assertTrue(it.getBoolean("auto")) }
-        e.of("recording started id=$id kind=entrante").let { assertEquals("direct", it.getJSONObject("fact").getString("fgs")); assertEquals(16000, it.getJSONObject("recorder").getInt("hz")); assertTrue(it.getJSONObject("meta").getBoolean("number")); assertTrue(it.has("audio")) }
+        e.of("recording started id=$id kind=entrante").let { assertEquals(16000, it.getJSONObject("recorder").getInt("hz")); assertTrue(it.getJSONObject("meta").getBoolean("number")); assertTrue(it.has("audio")) }
         e.of("recording $id saved=").let { assertEquals("call_end", it.getString("stop_by")); assertEquals("call_end", it.getJSONObject("fact").getString("stop_by")); assertEquals(257, it.getJSONObject("recorder").getInt("peak")); assertTrue(it.getJSONObject("recorder").getJSONObject("route").getLong("mic_ms") > 0) }
         assertEquals(257, e.of("recorder closed").getInt("peak"))
         assertTrue(e.of("accessibility service connected").has("accessibility")); e.of("accessibility service destroyed"); e.of("save $id raw="); e.of("recording stop id=$id"); e.of("ui stop pressed").let { assertEquals(1, it.getInt("x")) }

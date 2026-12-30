@@ -405,4 +405,14 @@ class SessionTest {
         assertNull(idOf("2026-11-30_10-00-00_saliente_346123456789")) // a 0.3.x number is not an id
         assertNull(idOf("2026-12-01_15-30-17_manual"))
     }
+
+    /** The watchdog can see the recording thread gone before [Brain.closed] arrives: that is the stop ending, not a failure, and the next internet call is recorded. */
+    @Test fun aRecordingThatIsStoppingHasNotDied() {
+        val b = brain()
+        assertEquals(Act.Start("id0", "voip", null, true), b.onVoip(true, true))
+        assertEquals(Act.Stop("id0", "voip_end"), b.onVoip(false, true))
+        assertEquals(Act.None, b.died("id0"))
+        assertEquals(Act.None, b.closed("id0"))
+        assertEquals(Act.Start("id1", "voip", null, true), b.onVoip(true, true))
+    }
 }

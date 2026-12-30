@@ -8,9 +8,7 @@ import java.util.concurrent.ConcurrentHashMap
 
 // Search is a scan over the folded texts, held in memory: a few thousand calls take milliseconds, so there is no index on disk to keep in step.
 
-/** One result: [snippet] has the matched words between [HIT_ON] and [HIT_OFF]. */
-class Hit(val name: String, val snippet: String)
-
+/** Around the matched words in the snippets of [app.grabador.ui.moments]. */
 const val HIT_ON = '\u0002'
 const val HIT_OFF = '\u0003'
 
@@ -51,8 +49,8 @@ internal fun searchWords(input: String): List<String> = fold(composed(input)).sp
 
 /** The texts of [dir] (<name>.txt; null = none), read at the first search. Every call but the constructor may read files: never on the main thread. */
 class Index(private var dir: File? = null) {
-    /** [who] and [text] are folded with a space on each side, so a whole word is " word "; [body] is the text people see, as UTF-8 (half the memory of a String with accents). */
-    private class Row(val who: String, val text: String, val body: ByteArray)
+    /** [who] and [text] are folded with a space on each side, so a whole word is " word ". */
+    private class Row(val who: String, val text: String)
 
     private val rows = ConcurrentHashMap<String, Row>()
 
@@ -61,17 +59,14 @@ class Index(private var dir: File? = null) {
         dir = null
     }
 
-    private fun add(name: String, body: String) {
-        val said = composed(spoken(body))
-        rows[name] = Row(" ${fold(composed(who(name)))} ", " ${fold(said)} ", said.toByteArray())
-    }
+    private fun add(name: String, body: String) { rows[name] = Row(" ${fold(composed(who(name)))} ", " ${fold(composed(spoken(body)))} ") }
 
     @Synchronized fun put(name: String, body: String) = add(name, body)
 
     @Synchronized fun remove(name: String) { rows.remove(name) }
 
-    /** Recordings holding every word of [input], the last one as the start of a word so results come while typing: those with more hits first, then the newest. */
-    fun search(input: String, limit: Int = 50): List<Hit> {
+    /** Names of the recordings holding every word of [input], the last one as the start of a word so results come while typing: those with more hits first, then the newest. */
+    fun search(input: String, limit: Int = 50): List<String> {
         val typed = searchWords(input)
         if (typed.isEmpty()) return emptyList()
         load()
@@ -79,30 +74,13 @@ class Index(private var dir: File? = null) {
         return rows.entries.mapNotNull { (name, row) ->
             var n = 0
             for (w in words) n += (count(row.who, w) + count(row.text, w)).also { if (it == 0) return@mapNotNull null }
-            Triple(name, row, n)
-        }.sortedWith(compareByDescending<Triple<String, Row, Int>> { it.third }.thenByDescending { it.first }) // names start with the date
-            .take(limit).map { (name, row) -> Hit(name, snippet(row, words)) }
+            name to n
+        }.sortedWith(compareByDescending<Pair<String, Int>> { it.second }.thenByDescending { it.first }) // names start with the date
+            .take(limit).map { it.first }
     }
 
     /** Places of [w] in [s]; the space that closes one word opens the next. */
-    private inline fun each(s: String, w: String, at: (Int) -> Unit) { var i = s.indexOf(w); while (i >= 0) { at(i); i = s.indexOf(w, i + w.length - 1) } }
-    private fun count(s: String, w: String): Int { var n = 0; each(s, w) { n++ }; return n }
-
-    /** About [SNIPPET] characters of the text around the hits, where most of the [words] are together; the beginning when only the caller matched. */
-    private fun snippet(row: Row, words: List<String>): String {
-        val body = row.body.decodeToString()
-        val hits = ArrayList<Triple<Int, Int, Int>>() // start and end in the body, and which word
-        // place i + 1 of the folded text is place i of the body
-        words.forEachIndexed { k, w -> each(row.text, w) { i -> hits += Triple(i, row.text.indexOf(' ', i + 1) - 1, k) } }
-        hits.sortBy { it.first }
-        val first = hits.indices.maxByOrNull { i -> hits.subList(i, hits.size).asSequence().takeWhile { it.second <= hits[i].first + SNIPPET - LEAD }.distinctBy { it.third }.count() }?.let { hits[it].first } ?: 0
-        val from = if (first <= LEAD) 0 else row.text.indexOf(' ', first - LEAD + 1).coerceAtMost(first)
-        val to = if (from + SNIPPET >= body.length) body.length else maxOf(row.text.lastIndexOf(' ', from + SNIPPET + 1) - 1, hits.firstOrNull { it.first == first }?.second ?: 0)
-        val out = StringBuilder(if (from > 0) "…" else "")
-        var at = from
-        for ((s, e) in hits) if (s >= at && e <= to) { out.append(body, at, s).append(HIT_ON).append(body, s, e).append(HIT_OFF); at = e }
-        return out.append(body, at, to).append(if (to < body.length) "…" else "").toString()
-    }
+    private fun count(s: String, w: String): Int { var n = 0; var i = s.indexOf(w); while (i >= 0) { n++; i = s.indexOf(w, i + w.length - 1) }; return n }
 
     /** Searchable caller: the number in the forms people type (+34 915…, 915…) and its place. */
     private fun who(name: String): String {
@@ -112,19 +90,12 @@ class Index(private var dir: File? = null) {
     }
 }
 
-private const val SNIPPET = 110
-/** Characters of a snippet before its first hit. */
-private const val LEAD = 35
-
 object Search {
     @Volatile private var index: Index? = null
 
     /** The app's index: it reads the texts at the first search, so this never waits for them. */
     fun get(c: Context): Index = index ?: synchronized(this) {
-        index ?: Index(Tx.dir(c)).also {
-            index = it
-            for (old in listOf("search.db", "search.db-wal", "search.db-shm")) File(c.filesDir, old).delete() // the SQLite index of 1.x, a copy of the texts
-        }
+        index ?: Index(Tx.dir(c)).also { index = it }
     }
 
     fun put(c: Context, name: String, text: String) = get(c).put(name, text)

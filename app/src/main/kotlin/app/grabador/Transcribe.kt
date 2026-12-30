@@ -10,9 +10,8 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.time.LocalDate
 import java.util.concurrent.TimeUnit
-import kotlinx.coroutines.flow.MutableStateFlow
 
-// Transcription always happens on the phone, with the person's own keys, through Gemini only (Gemini.kt): one model writes a whole recording, and Whisper never runs.
+// Transcription always happens on the phone, with the person's own keys, through Gemini only (Gemini.kt): one model at a time writes a recording, and Whisper never runs.
 // A server, when there is one, only receives the audio, the text and the log: it never transcribes for the phone and the phone never waits for it.
 
 /** A Gemini API key. */
@@ -60,7 +59,7 @@ class TxFail(val kind: String, msg: String, /** Gemini is back in this many ms *
         const val KEY = "key"          // no key at all
         const val ERROR = "error"      // anything else (5xx, 429 busy, bad answer): retried with backoff
         const val BUSY = "busy"        // Gemini failed (503, network, invalid answer) through every wait of the pass: the pass ends, WorkManager retries with backoff
-        const val MODEL = "model"      // this model cannot finish the recording (out for the day, bad answer, busy through every wait): [Tx.overModels] restarts the WHOLE recording on the next model
+        const val MODEL = "model"      // this model cannot finish the recording (out for the day, bad answer, busy through every wait): [Tx.overModels] goes on with the next model
     }
 }
 
@@ -109,27 +108,22 @@ class Ledger(private val sp: SharedPreferences,
     @Synchronized fun pacificDay() = pacific()
 }
 
-/** Gemini's text of the pieces of one recording that are already done, so a later pass never asks for them again; also the models ruled out for it. */
-interface PieceStore {
-    operator fun get(key: String): String?
-    operator fun set(key: String, text: String)
-}
-
-class MemPieces : PieceStore {
-    private val m = java.util.concurrent.ConcurrentHashMap<String, String>()
-    override fun get(key: String) = m[key]
-    override fun set(key: String, text: String) { m[key] = text }
-}
-
-/** [PieceStore] in a folder of the app: one `<key>.txt` per entry (temp file + rename). */
-class FilePieces(private val dir: File) : PieceStore {
-    override fun get(key: String) = File(dir, "$key.txt").takeIf { it.isFile }?.readText()
-    override fun set(key: String, text: String) {
+/** Gemini's text of the pieces of one recording already done, so a later pass never asks for them again, and the models ruled out for it: one `<key>.txt` per entry in a folder of the app (temp file + rename). */
+class FilePieces(private val dir: File) {
+    operator fun get(key: String) = File(dir, "$key.txt").takeIf { it.isFile }?.readText()
+    operator fun set(key: String, text: String) {
         dir.mkdirs()
-        val tmp = File(dir, "$key.part")
-        tmp.writeText(text)
-        check(tmp.renameTo(File(dir, "$key.txt"))) { "rename failed" }
+        File(dir, "$key.txt").writeSafely(text, File(dir, "$key.part"))
     }
+}
+
+/** Replaced by the tests that look at the order of things. */
+internal var syncToDisk: (java.io.FileDescriptor) -> Unit = { it.sync() }
+
+/** [text] into [part], synced, then renamed over this file: a power cut leaves the old file or the whole new one, never an empty one (which would read as «nothing said»). */
+internal fun File.writeSafely(text: String, part: File) {
+    part.outputStream().use { it.write(text.toByteArray()); syncToDisk(it.fd) }
+    check(part.renameTo(this)) { "rename failed" }
 }
 
 /** How long a model whose answers failed the checks stays ruled out for that recording: Gemini's bad hours pass, and the recording must not wait for good. */
@@ -152,14 +146,14 @@ class Transcriber(private val gemini: Gemini? = null) {
 
     /**
      * A whole recording on [model] alone (default: the first of Gemini's), in order: one request up to [wholeUs], else pieces of [maxUs], each told how the one before ended.
-     * A piece already in [store] is not asked again. A piece Gemini cannot give is never sent anywhere else:
+     * A piece already written in [store] is never asked again, whichever model wrote it (a long text may hold pieces of two); «nothing said» is its own model's answer alone, another one is asked. A piece Gemini cannot give is never sent anywhere else:
      * it ends with [TxFail.MODEL] (busy, out for the day, or answers that fail the checks: only then the store remembers it as `gone_<model>` for [GONE_MS] and later passes skip that model),
-     * and [Tx.overModels] restarts the WHOLE recording on the next model, so one text never mixes models. The pieces done are kept: a later pass goes on from them on the same model.
+     * and [Tx.overModels] hands the recording to the next model, which goes on from the pieces written.
      * Without a Gemini key it is [TxFail.KEY]. An empty piece is this model's answer ([Tx.overModels] asks another when the whole text is empty), unless the old text had words ([keepOld]) and the piece is over 90 s: that is a failed answer ([TxFail.bad]) and rules the model out for [GONE_MS].
      * A [silent] recording is not sent anywhere: its text is empty. shortcut: only a whole recording is judged (its peak, see [soundless]); a silent stretch inside a long call goes to Gemini and only the prompt guards it.
      */
     fun transcribeRecording(
-        frames: Sequence<Frame>, rate: Int, channels: Int, objectType: Int, store: PieceStore = MemPieces(), model: String? = null, keepOld: Boolean = false, silent: Boolean = false,
+        frames: Sequence<Frame>, rate: Int, channels: Int, objectType: Int, store: FilePieces, model: String? = null, keepOld: Boolean = false, silent: Boolean = false,
         maxUs: Long = PIECE_US, wholeUs: Long = WHOLE_US, run: TxRun? = null, /** the contact name of the other party, for the speaker labels */ other: String? = null,
     ): String {
         used.clear()
@@ -183,7 +177,8 @@ class Transcriber(private val gemini: Gemini? = null) {
                 throw TxFail(TxFail.MODEL, "Gemini $m: nothing said in ${p.seconds.toInt()} s", bad = true)
             }
             val next = p.startS + p.seconds <= QUICK_S && g.models.dropWhile { it != m }.drop(1).any { !gone(it) && g.free(it) && store[key(it)] != "" } // one that heard nothing has given its answer
-            val text = store[key]?.also { used += "gemini:$m" } ?: // a piece kept from an earlier pass: this model wrote it
+            val written = (listOf(m) + g.models).firstNotNullOfOrNull { o -> store[key(o)]?.takeIf { it.isNotBlank() }?.also { used += "gemini:$o" } }
+            val text = written ?: store[key]?.also { used += "gemini:$m" } ?: // kept from an earlier try, by this model or another; else this one's own «nothing said»
                 when (val r = g.transcribe(adtsChunk(p.frames, rate, channels, objectType), p.seconds, listOf(m), before, run, other, next)) {
                     is Gem.Text -> {
                         say("gemini ok $m"); used += "gemini:$m"
@@ -213,18 +208,15 @@ class TxStates(c: Context) {
     operator fun set(key: String, v: String?) = sp.edit().apply { if (v == null) remove(key) else putString(key, v) }.apply()
 }
 
-/**
- * The recording being transcribed now, as the screen shows it: [kind] new | redo, the [model] asked (null before the first request), [piece] (0-based) of [pieces],
- * the key [keyIndex] of [keyCount] the request went with, and [sentAt] (epoch ms) while a request is out, 0 while waiting for a turn.
- */
-data class TxProgress(val key: String, val kind: String, val model: String?, val piece: Int, val pieces: Int, val keyIndex: Int, val keyCount: Int, val sentAt: Long)
+/** The recording being transcribed now: [piece] (0-based) of [pieces], and whether this is another [retry] at it, for the notification. */
+data class TxProgress(val key: String, val piece: Int, val pieces: Int, val retry: Boolean = false)
 
 /** Glue: which recordings still need a text, where texts live (filesDir/texto/<name>.txt), when to try again. */
 object Tx {
-    /** What is being transcribed right now, for the screen and the notification; null between recordings. A StateFlow, written from the worker's thread: the screen collects it. */
-    val progress = MutableStateFlow<TxProgress?>(null)
+    /** What is being transcribed right now; null between recordings. Written from the worker's thread. */
+    @Volatile var progress: TxProgress? = null
     /** Recording key being transcribed now. */
-    val running: String? get() = progress.value?.key
+    val running: String? get() = progress?.key
     /** Told of every [progress] change by the running worker (its notification); null when no worker listens. */
     @Volatile var listener: ((TxProgress?) -> Unit)? = null
     /** The record of the recording being transcribed now: the pass hands it to the transcriber so the requests land in it. */
@@ -241,8 +233,8 @@ object Tx {
 
     /** [r] as the screen sees it now; also tells the [listener]. */
     private fun publish(r: TxRun?) {
-        val p = r?.let { TxProgress(it.rec.key, it.kind, it.asking ?: it.tried.lastOrNull(), it.piece, maxOf(it.total, it.pieces), it.keyIndex, it.keyCount, it.sentAt) }
-        progress.value = p
+        val p = r?.let { TxProgress(it.rec.key, it.piece, maxOf(it.total, it.pieces), it.retry) }
+        progress = p
         listener?.invoke(p)
     }
 
@@ -251,7 +243,7 @@ object Tx {
     fun dir(c: Context) = File(c.filesDir, "texto").apply { mkdirs() }
     fun file(c: Context, name: String) = File(dir(c), "$name.txt")
     fun text(c: Context, name: String): String? = file(c, name).takeIf { it.isFile }?.readText()
-    /** Gemini pieces already done for recording [key] (see [PieceStore]). */
+    /** Gemini pieces already done for recording [key] (see [FilePieces]). */
     fun pieces(c: Context, key: String) = File(c.filesDir, "gpieces/$key")
 
     /**
@@ -283,6 +275,7 @@ object Tx {
 
     /** The «Volver a transcribir» action: [name] is queued for Gemini whatever made its text. */
     fun redo(c: Context, name: String) {
+        pieces(c, idOf(name) ?: name).deleteRecursively() // left behind when the app died between saving a text and deleting them: they would be that same text again
         TxStates(c)[idOf(name) ?: name] = REDO
         diag("retx ${tag(idOf(name) ?: name)} queued by hand")
         now(c)
@@ -291,13 +284,12 @@ object Tx {
     /**
      * Every published recording without a text, newest first, one at a time in this process. Writes the text (temp file +
      * rename), indexes it and queues its backup. Then, with a Gemini key, every recording
-     * sent to [redo], newest first, on the same models, in the same order and one model per recording as new calls, yielding to a new recording at each boundary;
+     * sent to [redo], newest first, on the same models, in the same order, one at a time as new calls, yielding to a new recording at each boundary;
      * the new text replaces the old one ([replace]). With all that done, what was agreed in the texts ([Agreed.pass]), whose failures are its own. Returns the failure that stopped the transcriptions, null when nothing is left.
      * Never touches the audio: it is only read.
      */
     @Synchronized fun runAll(c: Context, stopped: () -> Boolean = { false }): TxFail? {
         urgent = false
-        Search.get(c) // the first pass of a new version also drops the old index
         val prefs = Prefs(c)
         val states = TxStates(c)
         val recs = Library.list(c, 100_000)
@@ -332,7 +324,7 @@ object Tx {
         for (r in recs) {
             if (stopped()) return null // WorkManager stopped the worker (its 10-minute limit, constraints): what is done is kept, the next run goes on
             if (file(c, r.name).isFile || r.key in Library.busy) continue
-            val tx = start(TxRun(r, "new", if (states[r.key] == REDO) "manual" else "auto"))
+            val tx = start(TxRun(r, "new", if (states[r.key] == REDO) "manual" else "auto").also { it.retry = states[WHY + r.key] != null })
             try {
                 val (text, info) = work(r)
                 TxInfos(c)[r.key] = info
@@ -371,7 +363,7 @@ object Tx {
         for (r in recs) {
             if (stopped() || urgent) return null
             if (states[r.key] != REDO || !file(c, r.name).isFile || r.key in Library.busy) continue
-            val tx = start(TxRun(r, "redo", "manual"))
+            val tx = start(TxRun(r, "redo", "manual").also { it.retry = states[WHY + r.key] != null })
             try {
                 val (text, info) = work(r)
                 replace(c, r.name, text, kick)
@@ -405,10 +397,10 @@ object Tx {
     }
 
     /**
-     * [work] on each of [models] in order, the whole recording each time; a [TxFail.MODEL] (this model cannot finish) moves to the next model, any other failure ends the pass. When none is left: the first that a later pass may get there ([TxFail.again]), else the last one's [TxFail.final].
+     * [work] on each of [models] in order, each going on from the pieces already written; a [TxFail.MODEL] (this model cannot finish) moves to the next model, any other failure ends the pass. When none is left: the first that a later pass may get there ([TxFail.again]), else the last one's [TxFail.final].
      * A text without words moves on too: a model that hears none may be wrong (measured). It is the text when a second model says the same, when no other can answer today, or a day ([GONE_MS]) after the first one said it ([store] remembers when, and its answer), never on a pass that reached no other.
      */
-    internal fun overModels(models: List<String>, store: PieceStore = MemPieces(), work: (String) -> String): String {
+    internal fun overModels(models: List<String>, store: FilePieces, work: (String) -> String): String {
         var last: TxFail? = null
         var ruledOut = false
         var busy: TxFail? = null
@@ -422,7 +414,7 @@ object Tx {
             if (store["empty"]?.toLongOrNull() == null) store["empty"] = System.currentTimeMillis().toString()
         } catch (e: TxFail) {
             if (e.kind != TxFail.MODEL) throw e
-            diag("tx model $m cannot finish (${e.loggable}): the whole recording starts again on the next one")
+            diag("tx model $m cannot finish (${e.loggable}): the next one goes on from the pieces written")
             if (e.bad) ruledOut = true
             if (e.again) busy = busy ?: e
             if (e.reason != "network") reached = true
@@ -439,10 +431,9 @@ object Tx {
 
     fun save(c: Context, name: String, text: String, kick: Boolean = true) {
         val f = file(c, name)
-        val tmp = File(f.path + ".part")
-        tmp.writeText(text)
-        check(tmp.renameTo(f)) { "rename failed" }
+        f.writeSafely(text, File(f.path + ".part"))
         Search.put(c, name, text)
+        Drafts.file(c, idOf(name) ?: name).delete() // the recording's own text is here: the provisional one has done its job
         if (kick) Sync.kick(c)
     }
 

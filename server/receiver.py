@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Grabador receiver, the phone's backup drawer: PUT /audio/<name>.m4a and PUT /texto/<name>.txt with `X-Sha256`, `X-Device: <name>`
 (files them under <GRABADOR_DIR>/<name>/{audio,texto}; one shared token for every phone; no header = 400) and a bearer token.
-The phone transcribes by itself and only copies here: this server never transcribes and never serves a text or an audio back.
+The phone transcribes by itself and only copies here: this receiver never transcribes, and the one thing it serves back is a provisional text (below).
 PUT /log/<name>.log (the phone's own log files, at most LOG_MAX bytes, `X-Replace: 1` on a PUT over other bytes) is the one path that is a mirror, not an archive: the phone's current file takes the name
 (<device>/log/<name>.log, replaced atomically, nothing kept). GET never serves a log. The phone keeps 30 days of files of up to 256 KB, several a day (grabador.log is the one being written, grabador-<day>[-n].log the closed ones) and so does its copy:
 each log that arrives deletes that phone's *.log files over LOG_DAYS days old, by the day in the name or by when they were written, never grabador.log and nothing outside its log folder.
 HEAD on the same paths with the sha256 the caller holds in `X-Sha256`: 200 (that sha256 echoed) when the stored file has it, 409 when it has other bytes.
-GET /config (same token) answers {"transcribes": false} (what a phone checks to know this is a receiver; it hands out no keys). No other GET is served: no listing, no audio, no text.
+GET /config (same token) answers {"transcribes": false} (what a phone checks to know this is a receiver; it hands out no keys). GET /provisional/<recording id> (same token, `X-Device`) answers the provisional text of that phone's own recording: the file <device>/provisional/<name>.txt that the owner's GRABADOR_ON_AUDIO command
+may leave, only while <device>/audio/<name>.m4a is here. The id is the 12 hex digits that end the name; nothing else is found by it, and another phone's folder is never looked into.
+No other GET is served: no listing, no audio, no other text.
 A text may be empty (a silent call) and at most TEXT_MAX; audio is 1 byte to MAX.
 A re-transcribed text replaces the stored one only with `X-Replace: 1` on a plain PUT of a /texto path: the stored text first gets a second name, <device>/texto/old/<name>.<UTC time>.txt
 (a hard link, then the new bytes take the name atomically), so no version is ever lost and `old/` is not reachable through any route.
@@ -44,6 +46,7 @@ DEVICE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 RESERVED = {".", "..", "audio", "texto", "incoming", "state", "parts"}  # the root's own folders (the old legacy ones included) can never be a device
 PARTED = ("audio", "archivos")  # what may come in parts
 HEX = re.compile(r"^[0-9a-f]{64}$")
+PROVISIONAL = re.compile(r"/provisional/([0-9a-f]{12})")
 DIGITS = re.compile(r"[0-9]{1,18}")  # not isdigit(): it takes "²", which int() refuses
 RID = re.compile(r"_([0-9a-f]{12})\.(m4a|txt)$")
 SLOTS = threading.BoundedSemaphore(4)  # uploads at once; more get 503 and the phone retries
@@ -189,9 +192,20 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self.authorized():
             return self.reply(401, "unauthorized")
-        if self.path != "/config":  # no listing, no audio, no text
+        if m := PROVISIONAL.fullmatch(self.path):
+            return self.provisional(m[1])
+        if self.path != "/config":  # no listing, no audio, no other text
             return self.reply(404, "not found")
         self.reply(200, json.dumps({"transcribes": False}), ctype="application/json")  # no keys, ever; the field is what phones read to tell a receiver from any other server
+
+    def provisional(self, rid):
+        dev = self.headers.get("X-Device", "")
+        if not DEVICE.fullmatch(dev) or dev.lower() in RESERVED:
+            return self.reply(400, "bad request")
+        for f in (ROOT / dev / "provisional").glob(f"*_{rid}.txt"):
+            if NAME.match(f.stem) and (ROOT / dev / "audio" / f"{f.stem}.m4a").is_file():
+                return self.reply(200, f.read_text(errors="replace").strip(), ctype="text/plain; charset=utf-8")
+        self.reply(404, "missing")
 
     def do_HEAD(self):
         if not self.authorized():

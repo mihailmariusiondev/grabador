@@ -37,7 +37,7 @@ class TranscribeTest {
 
     @Test fun withoutAGeminiKeyARecordingIsNotSentAnywhere() {
         val pieces = (0 until 50).asSequence().map { Frame(ByteArray(93), it * PIECE_US) }
-        expect(TxFail.KEY) { Transcriber(null).transcribeRecording(pieces, 44100, 1, 2) } // no Whisper to turn to
+        expect(TxFail.KEY) { Transcriber(null).transcribeRecording(pieces, 44100, 1, 2, emptyPieces()) } // no Whisper to turn to
     }
 
     /** The only deletes in the app touch unpublished MediaStore rows or raw files already saved, plus Library.delete(), which only the detail screen's confirmed Borrar calls. */

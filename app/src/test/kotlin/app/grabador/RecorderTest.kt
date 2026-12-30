@@ -217,14 +217,6 @@ class RecorderTest {
         record(Process(Int.MAX_VALUE, 10_000)) { it.twoSided }
     }
 
-    /** At the emergency rate the copy could not be mixed: it is not asked for, and the recording is not said to have it. */
-    @Test fun atTheOtherRateTheCopyIsNotUsed() {
-        Recorder.newMic = { hz, n -> if (hz == CallWire.RATE) throw UnsupportedOperationException("16 kHz") else mic(hz, n) }
-        val p = Process(Int.MAX_VALUE, 10_000)
-        val (r, runs) = record(p, inCall = false, net = true) { it.route.micMs > 2_000 }
-        assertEquals(listOf(257), runs.map { it.first }); assertEquals(0, p.opened.get()); assertFalse(r.otherHeard); assertEquals(SOURCE_MIC, r.source)
-    }
-
     /** A process that hangs when the phone rings: the microphone is on within the short check, not after the long one. */
     @Test fun aHungProcessDelaysTheStartHalfASecond() {
         ServerSocket(0, 16, InetAddress.getByName(LOOPBACK)).use { s ->

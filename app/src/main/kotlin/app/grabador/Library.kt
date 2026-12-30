@@ -230,6 +230,7 @@ object Library {
         Tx.file(c, name).delete() // before the search and the points: neither may be made from it again
         File(Tx.dir(c), "old").listFiles { f -> f.name.startsWith("$name.") }?.forEach { it.delete() } // earlier versions of the text
         Tx.pieces(c, key).deleteRecursively()
+        Drafts.forget(c, key)
         Search.get(c).remove(name)
         Agreed.forget(c, name)
         Uploads(c).forget(key)

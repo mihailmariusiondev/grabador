@@ -169,8 +169,8 @@ class Brain(private val makeId: () -> String = ::newId) {
     /** The calls heard now get no recording by themselves any more. One that waits behind a phone call does: it is not the one that was stopped. */
     private fun giveUp() { phoneDue = null; phoneDone = call == CALL_STATE_OFFHOOK; voipDone = voipDone || voipOn || voip }
 
-    /** The capture ended on its own (read error, codec or disk failure). */
-    fun died(expected: String): Act = userStop(expected, "died")
+    /** The capture ended on its own (read error, codec or disk failure). A recording that is stopping ends because it was asked to: its thread gone before [closed] is not a failure. */
+    fun died(expected: String): Act = if (stopping) Act.None else userStop(expected, "died")
 
     /** Android refused or the microphone failed before anything was recorded. */
     fun startFailed(expected: String): Act { if (expected == id) giveUp(); return closed(expected) }

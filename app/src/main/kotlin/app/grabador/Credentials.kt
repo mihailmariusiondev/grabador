@@ -14,9 +14,6 @@ fun validGemini(key: String) = GEMINI_KEY.matches(key)
 /** A key as the person pastes it: Gemini `AIza…` or `AQ.…`; null when it is not one (a Cloudflare account, which older versions took, is refused now). */
 fun classifyKey(text: String): String? = text.trim().takeIf(::validGemini)
 
-/** `AIza…x3Fq`: enough to tell two keys apart, never enough to use one. */
-fun mask(key: String) = if (key.length > 8) key.take(4) + "…" + key.takeLast(4) else "…"
-
 /** What the ledger knows about one key, for its row in Settings. */
 sealed interface KeyStatus {
     data object Untested : KeyStatus

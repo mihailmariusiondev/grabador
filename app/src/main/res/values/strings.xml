@@ -30,6 +30,12 @@
     <string name="you_called">Llamaste</string>
     <string name="you">Tú</string>
     <string name="preparing">Preparando el texto…</string>
+    <string name="tx_part">Trozo %1$d de %2$d</string>
+    <string name="tx_retry">reintentando</string>
+    <string name="draft_ready">Texto provisional listo</string>
+    <string name="draft_improving">Gemini lo mejora</string>
+    <string name="draft_note">Texto provisional. Tiene fallos: Gemini lo está mejorando.</string>
+    <string name="draft_note_no_key">Texto provisional. Tiene fallos. Para mejorarlo falta una clave: añádela en Ajustes, Avanzado.</string>
     <string name="row_silent">No se oye nada</string>
     <string name="row_no_words">No se entiende ninguna palabra</string>
     <string name="row_no_key">Sin texto: falta la clave</string>

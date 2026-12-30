@@ -79,10 +79,11 @@ internal fun uiLog(what: String, vararg more: Pair<String, Any?>) {
 }
 
 /** What Android lets the app do right now. */
-private fun Context.perms() = Perms(
-    accessibilityOn(this), granted(Manifest.permission.RECORD_AUDIO), granted(Manifest.permission.READ_PHONE_STATE), granted(Manifest.permission.READ_CALL_LOG), granted(AUDIO_READ),
-    Build.VERSION.SDK_INT < 33 || granted(Manifest.permission.POST_NOTIFICATIONS), // before Android 13 nobody has to allow them
-    getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName),
+private fun Context.perms(): Set<Perm> = setOfNotNull(
+    Perm.Accessibility.takeIf { accessibilityOn(this) }, Perm.Mic.takeIf { granted(Manifest.permission.RECORD_AUDIO) }, Perm.Phone.takeIf { granted(Manifest.permission.READ_PHONE_STATE) },
+    Perm.CallLog.takeIf { granted(Manifest.permission.READ_CALL_LOG) }, Perm.Storage.takeIf { granted(AUDIO_READ) },
+    Perm.Notifications.takeIf { Build.VERSION.SDK_INT < 33 || granted(Manifest.permission.POST_NOTIFICATIONS) }, // before Android 13 nobody has to allow them
+    Perm.Battery.takeIf { getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName) },
 )
 
 /** A screen of the system; false when the phone has none like it. */
@@ -145,7 +146,7 @@ internal fun panelOf(i: Issue): Panel? = when (i) {
 }
 
 /** The screens to begin with. The guide comes by itself only on a phone where the app has never been set up, and only the first time the app is opened. */
-internal fun firstScreens(c: Context, prefs: Prefs, perms: Perms): List<String> {
+internal fun firstScreens(c: Context, prefs: Prefs, perms: Set<Perm>): List<String> {
     val ui = c.getSharedPreferences("ui", Context.MODE_PRIVATE)
     val known = ui.getBoolean("known", false) || prefs.everConnected || prefs.refused.isNotEmpty()
     ui.edit().putBoolean("known", true).apply()
@@ -294,11 +295,10 @@ private fun App(link: Uri?, playback: Playback, clearLink: () -> Unit) {
         if (target != null) Sync.kick(ctx)
     }
     /** Asks the server; a connection saves it, and the answer is what the screens show. */
-    suspend fun test(target: BackupConfig): ServerResult = when (withContext(Dispatchers.IO) { Setup.check(target.url, target.token) }) {
-        Setup.Check.Ok -> { applyServer(target); check = ServerResult.Ok; ServerResult.Ok }
-        Setup.Check.Offline -> if (isOnline()) ServerResult.Unreachable else ServerResult.Offline
-        Setup.Check.Denied -> ServerResult.Denied
-        Setup.Check.NotReceiver -> ServerResult.NotReceiver
+    suspend fun test(target: BackupConfig): ServerResult {
+        val r = withContext(Dispatchers.IO) { Setup.check(target.url, target.token) }
+        if (r == ServerResult.Ok) { applyServer(target); check = r }
+        return if (r == ServerResult.Offline && isOnline()) ServerResult.Unreachable else r
     }
     var pasted by remember { mutableStateOf<SharedConfig?>(null) } // a configuration read from the clipboard, waiting for the person's answer; never saved across a restart
     val paste: () -> Unit = {
@@ -310,7 +310,7 @@ private fun App(link: Uri?, playback: Playback, clearLink: () -> Unit) {
 
     // --- the one thing that needs the person ---
     val settled by produceState(GrabadorService.connected) { delay(3_000); value = true } // Android starts the service a moment after the app: not a fault yet
-    val fix = callsFix(perms.accessibility, GrabadorService.connected || !settled, perms.mic, perms.phone, remember(tick) { prefs.auto })
+    val fix = callsFix(Perm.Accessibility in perms, GrabadorService.connected || !settled, Perm.Mic in perms, Perm.Phone in perms, remember(tick) { prefs.auto })
     val free = remember(tick, saved) { runCatching { StatFs(Environment.getExternalStorageDirectory().path).availableBytes }.getOrDefault(Long.MAX_VALUE) }
     val both by Both.changes.collectAsStateWithLifecycle()
     val side = remember(tick, both) { oneSide(Both.facts()) }.takeIf { live == null } // nothing can be done about it in the middle of a call
@@ -357,7 +357,7 @@ private fun App(link: Uri?, playback: Playback, clearLink: () -> Unit) {
                     perms, bothView(tick), keys, prefs.backup?.let { b -> ServerView(b.url, verdict(check, server), checking, items.orEmpty().mapNotNull { it.upAt }.maxOrNull()) },
                     AdvancedActions(
                         back, askPerm, { uiLog("autostart"); ctx.autostart() }, ctx::appSettings,
-                        bothActions { if (it == BothStep.Perms) askPerm(if (perms.accessibility) Perm.Notifications else Perm.Accessibility) else { Both.look("step"); ctx.openBoth(it) } },
+                        bothActions { if (it == BothStep.Perms) askPerm(if (Perm.Accessibility in perms) Perm.Notifications else Perm.Accessibility) else { Both.look("step"); ctx.openBoth(it) } },
                         { i -> uiLog("key removed ${keys.getOrNull(i)?.label}"); prefs.geminiKeys = prefs.geminiKeys.filterIndexed { j, _ -> j != i }; tick++ },
                         { applyServer(null) },
                         { k ->
@@ -452,7 +452,9 @@ private fun Recording(
     val scope = rememberCoroutineScope()
     fun say(text: Int) { scope.launch { host.showSnackbar(ctx.getString(text)) } }
     val uri = r.uri!!
-    val script by produceState<Script?>(null, r.name, r.tx, r.textSince) { value = withContext(Dispatchers.IO) { Script(Tx.text(ctx, r.name)?.let(::tidy)) } } // older texts have spaced stamps and tags
+    val script by produceState<Script?>(null, r.name, r.tx, r.textSince, r.draft) {
+        value = withContext(Dispatchers.IO) { val text = Tx.text(ctx, r.name)?.let(::tidy); Script(text, if (text == null) Drafts.text(ctx, idOf(r.name) ?: r.name) else null) } // older texts have spaced stamps and tags
+    }
     val heard = playback.current == r.name
     val left = remember(r.name, playback.version) { playback.left(r.name) }
     val listen: (Long) -> Unit = { uiLog("play from ${it / 1000} s ${tag(r.name)}"); playback.jump(r.name, uri, it) }
@@ -524,10 +526,11 @@ private fun tell(c: Context, name: String, text: File): Told {
 /** What [query] finds in [items]. Once cancelled (another letter was typed) it stops at the next recording. */
 internal suspend fun find(ctx: Context, query: String, items: List<Item>): List<Found> = withContext(Dispatchers.IO) {
     val byName = items.filter { it.uri != null }.associateBy { it.name }
-    Search.get(ctx).search(query).mapNotNull { h ->
+    Search.get(ctx).search(query).mapNotNull { name ->
         ensureActive()
-        val r = byName[h.name] ?: return@mapNotNull null
-        Found(r, moments(turns(tidy(Tx.text(ctx, h.name).orEmpty())), query).ifEmpty { listOf(Moment(null, null, h.snippet)) }) // no line has the words: they are in the number
+        val r = byName[name] ?: return@mapNotNull null
+        val said = turns(tidy(Tx.text(ctx, name).orEmpty()))
+        Found(r, moments(said, query).ifEmpty { listOf(Moment(null, null, said.joinToString(" ") { it.text }.take(110))) }) // no line has the words: they are in the number
     }
 }
 
@@ -551,7 +554,7 @@ internal fun loadItems(ctx: Context, uploads: Uploads, url: String, keyless: Boo
             tx = when { Tx.running == r.key -> TxState.Running; t != null -> TxState.Done; text == null && keyless -> TxState.Key; else -> TxState.Waiting },
             textUp = text?.let { upState(uploads[Uploads.TEXT + r.key], url) }, words = t?.words, points = t?.points.orEmpty(), who = p.number?.let { names[numberKey(it)] },
             silent = if (key in silentAll) SILENT_ALL else if (key in silentPart) SILENT_PART else null, bluetooth = key in bt, earpiece = key in ear, interrupted = key in interrupted, recovered = key in recovered,
-            oldText = infos[r.key]?.whisper == true, redo = text != null && states[r.key] == "redo", redoFailed = text != null && states[r.key] == null && states[Tx.WHY + r.key] != null, since = r.added * 1000, textSince = text?.lastModified() ?: 0,
+            oldText = infos[r.key]?.whisper == true, redo = text != null && states[r.key] == "redo", redoFailed = text != null && states[r.key] == null && states[Tx.WHY + r.key] != null, since = r.added * 1000, textSince = text?.lastModified() ?: 0, draft = text == null && Drafts.file(ctx, r.key).isFile,
             sizeBytes = r.size, source = facts[r.key]?.source, upAt = confirmedAt(uploads[r.key], url),
         )
     }

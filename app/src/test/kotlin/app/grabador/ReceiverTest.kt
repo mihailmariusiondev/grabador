@@ -1,5 +1,6 @@
 package app.grabador
 
+import app.grabador.ui.ServerResult
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.IOException
@@ -63,6 +64,18 @@ class ReceiverTest {
         assertTrue(Notices.send(listOf(f), HttpWire(url, "t0k"), "phone-1"))
         assertEquals("{\"type\":\"notification\"}\n", File(data(), "phone-1/avisos/${f.name}").readText())
         assertTrue(!f.exists())
+    }
+
+    /** A sister app's files land under their own names, and its current one is replaced by the next copy. */
+    @Test fun aSisterAppsLogsLandBesideThePhonesOwn() {
+        var now = "uno\n"
+        fun jobs() = listOf("sister.log" to now, "sister-2026-03-09.log" to "ayer\n").map { (n, t) -> Job(Uploads.LOG + n, "log/$n", replace = true) { ByteArrayInputStream(t.toByteArray()) } }
+        val up = MapStore()
+        assertEquals("ok", pass(jobs(), up, "phone-1")!!.last)
+        now = "uno\ndos\n"
+        assertEquals("ok", pass(jobs(), up, "phone-1")!!.last)
+        assertEquals("uno\ndos\n", File(data(), "phone-1/log/sister.log").readText())
+        assertEquals("ayer\n", File(data(), "phone-1/log/sister-2026-03-09.log").readText())
     }
 
     @Test fun smallAndPartedFilesLandWithTheSameHash() {
@@ -155,10 +168,10 @@ class ReceiverTest {
         assertEquals("https://grabador.example.invalid:8443", cfg.server!!.url); assertTrue(cfg.gemini.isEmpty()) // the server only, no keys
         val tokens = File(dir, "grabador/tokens")
         assertEquals("Test phone ${cfg.server!!.token}\n", tokens.readText())
-        assertTrue(Setup.check(url, cfg.server!!.token) is Setup.Check.Ok) // a running receiver reads the file at every request
-        assertEquals(Setup.Check.Denied, Setup.check(url, cfg.server!!.token.drop(1)))
+        assertEquals(ServerResult.Ok, Setup.check(url, cfg.server!!.token)) // a running receiver reads the file at every request
+        assertEquals(ServerResult.Denied, Setup.check(url, cfg.server!!.token.drop(1)))
         tokens.writeText("") // the line is removed: that phone is out, the others are not
-        assertEquals(Setup.Check.Denied, Setup.check(url, cfg.server!!.token)); assertTrue(Setup.check(url, "t0k") is Setup.Check.Ok)
+        assertEquals(ServerResult.Denied, Setup.check(url, cfg.server!!.token)); assertEquals(ServerResult.Ok, Setup.check(url, "t0k"))
     }
 
     /** A re-transcribed text goes up with X-Replace: the receiver keeps the old version under its own name and the newest takes the name. */
@@ -188,8 +201,8 @@ class ReceiverTest {
         val body = c.inputStream.bufferedReader().readText()
         assertEquals("""{"transcribes": false}""", body.trim())
         assertTrue(listOf("acct1", "cftok", "gk1", "BROAD-NEVER-SERVED").none { it in body }) // whatever is in its environment
-        assertEquals(Setup.Check.Ok, Setup.check(url, "t0k"))
-        assertEquals(Setup.Check.Denied, Setup.check(url, "wrong"))
-        assertEquals(Setup.Check.Offline, Setup.check("http://127.0.0.1:1", "t0k")) // nothing listens
+        assertEquals(ServerResult.Ok, Setup.check(url, "t0k"))
+        assertEquals(ServerResult.Denied, Setup.check(url, "wrong"))
+        assertEquals(ServerResult.Offline, Setup.check("http://127.0.0.1:1", "t0k")) // nothing listens
     }
 }

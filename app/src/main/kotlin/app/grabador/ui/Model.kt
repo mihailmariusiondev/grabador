@@ -75,6 +75,8 @@ data class Item(
     /** Epoch ms since the audio / the text exist, for "copy waiting over a day". */
     val since: Long = 0,
     val textSince: Long = 0,
+    /** There is no text yet, but the server's provisional one is here. */
+    val draft: Boolean = false,
     val sizeBytes: Long = 0,
     val source: String? = null,
     /** When the server confirmed the audio. */
@@ -193,12 +195,6 @@ fun lasted(ms: Long) = (ms / 1000).let { s -> when { s < 60 -> "$s s"; s < 3600 
 fun formatNumber(n: String) =
     if (n.length == 12 && n.startsWith("+34")) "${n.take(3)} ${n.substring(3, 6)} ${n.substring(6, 9)} ${n.substring(9)}" else n
 
-/** Which permissions Grabador has: the first three are what recording needs, the rest make it nicer ([Perm] lists them in that order). */
-class Perms(
-    val accessibility: Boolean, val mic: Boolean, val phone: Boolean,
-    val callLog: Boolean, val storage: Boolean, val notifications: Boolean, val battery: Boolean,
-)
-
 /** What the person is asked for, in plain words: the icon, the name and why. The first three are what recording needs ([required]), the rest make it nicer. */
 enum class Perm(val icon: ImageVector, val title: Int, val why: Int) {
     Accessibility(Icons.Rounded.Accessibility, R.string.p_accessibility, R.string.p_accessibility_why),
@@ -212,19 +208,14 @@ enum class Perm(val icon: ImageVector, val title: Int, val why: Int) {
     val required get() = ordinal < 3
 }
 
-fun Perms.has(p: Perm) = when (p) {
-    Perm.Accessibility -> accessibility; Perm.Mic -> mic; Perm.Phone -> phone; Perm.CallLog -> callLog
-    Perm.Storage -> storage; Perm.Notifications -> notifications; Perm.Battery -> battery
-}
-
 /** What is still missing, the required ones first. */
-fun Perms.missing() = Perm.entries.filter { !has(it) }
+fun Set<Perm>.missing() = Perm.entries - this
 
 /**
  * A phone where Grabador has never been set up: no permission given now or before ([known]: the app has seen one, or has shown the guide), no recordings. Only then does the guide open by itself;
  * a permission lost later is a [Issue], and so is a missing key.
  */
-fun firstRun(p: Perms, known: Boolean, recordings: () -> Boolean) = !known && !p.accessibility && !p.mic && !p.phone && !p.callLog && !p.storage && !recordings()
+fun firstRun(p: Set<Perm>, known: Boolean, recordings: () -> Boolean) = !known && (p - setOf(Perm.Notifications, Perm.Battery)).isEmpty() && !recordings()
 
 /** The one thing that needs the person, most urgent first; each one has a button that opens exactly what fixes it. What only takes time (no network, a busy service, an upload that failed) is none. */
 enum class Issue { Calls, LowSpace, SideWifi, SideStart, SideStep, NoKeys, KeyRefused, Password, ServerSilent, Languages }

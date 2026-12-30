@@ -1,5 +1,6 @@
 package app.grabador
 
+import app.grabador.ui.ServerResult
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.ui.test.assertIsEnabled
@@ -108,16 +109,16 @@ class ConfigSecurityTest {
     private fun check(status: Int, body: String) = fakeHttp { status to body }.use { Setup.check("http://127.0.0.1:${it.localPort}", "tok") }
 
     @Test fun checkTellsReceiversFromEverythingElse() {
-        assertEquals(Setup.Check.Ok, check(200, """{"transcribes":true}"""))
-        assertEquals(Setup.Check.Ok, check(200, """{"transcribes":false}\n""")) // a receiver that only stores
-        assertEquals(Setup.Check.NotReceiver, check(200, """{"gemini_keys":["k"]}""")) // an old receiver that hands out keys: not this one
-        assertEquals(Setup.Check.NotReceiver, check(200, """{"transcribes":"yes"}""")); assertEquals(Setup.Check.NotReceiver, check(200, "{}"))
-        assertEquals(Setup.Check.NotReceiver, check(503, "config unavailable\n")) // the 1.11 answer of a receiver with no engine: a receiver answers 200 now, so a 503 is some other server
-        assertEquals(Setup.Check.NotReceiver, check(200, "<html>hello</html>"))
-        assertEquals(Setup.Check.NotReceiver, check(404, "not found"))
-        assertEquals(Setup.Check.Denied, check(401, "unauthorized"))
+        assertEquals(ServerResult.Ok, check(200, """{"transcribes":true}"""))
+        assertEquals(ServerResult.Ok, check(200, """{"transcribes":false}\n""")) // a receiver that only stores
+        assertEquals(ServerResult.NotReceiver, check(200, """{"gemini_keys":["k"]}""")) // an old receiver that hands out keys: not this one
+        assertEquals(ServerResult.NotReceiver, check(200, """{"transcribes":"yes"}""")); assertEquals(ServerResult.NotReceiver, check(200, "{}"))
+        assertEquals(ServerResult.NotReceiver, check(503, "config unavailable\n")) // the 1.11 answer of a receiver with no engine: a receiver answers 200 now, so a 503 is some other server
+        assertEquals(ServerResult.NotReceiver, check(200, "<html>hello</html>"))
+        assertEquals(ServerResult.NotReceiver, check(404, "not found"))
+        assertEquals(ServerResult.Denied, check(401, "unauthorized"))
         val port = ServerSocket(0).use { it.localPort }
-        assertEquals(Setup.Check.Offline, Setup.check("http://127.0.0.1:$port", "tok")) // nobody listens
+        assertEquals(ServerResult.Offline, Setup.check("http://127.0.0.1:$port", "tok")) // nobody listens
     }
 
     // --- P2: a link is taken once, never from the recents list ---

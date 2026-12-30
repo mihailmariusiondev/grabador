@@ -10,6 +10,7 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import androidx.work.*
+import app.grabador.ui.ServerResult
 import java.net.HttpURLConnection
 import java.net.URI
 import java.util.concurrent.TimeUnit
@@ -79,7 +80,7 @@ object Sync {
  * (200 same bytes, 409 other bytes), so a repeat is harmless; the one exception is a text: the phone's text is the current one (it transcribes, the server never does for it), so it is always sent with `X-Replace: 1` and
  * becomes the newest version while any other text the server holds under that name (a transcription command of an older setup, an earlier version) is kept in its texto/old. The sync never deletes anything on the phone. A server only receives: it never transcribes for the phone, and a failing sync never holds a text back.
  * A pass tagged [Sync.DICTATIONS] has the dictations alone: nothing of the phone's copy, no recording, no log.
- * After the pass the app's log files go too (`PUT <url>/log/<name>`, the server's copy is replaced by the phone's); how that ends does not change how the pass ended.
+ * After the pass the app's log files and its sister apps' go too (`PUT <url>/log/<name>`, the server's copy is replaced by the phone's); how that ends does not change how the pass ended.
  */
 class SyncWorker(private val c: Context, p: WorkerParameters) : Worker(c, p) {
     @Volatile private var conn: HttpURLConnection? = null
@@ -90,9 +91,11 @@ class SyncWorker(private val c: Context, p: WorkerParameters) : Worker(c, p) {
         val prefs = Prefs(c)
         val target = prefs.backup ?: return@traced Result.success()
         val url = target.url
+        val up = Uploads(c)
+        val wire = HttpWire(url, target.token) { conn = it }
+        val stop = { isStopped || prefs.backup != target }
         val only = Sync.DICTATIONS in tags
         val copied = only || PhoneCopy.pass(c) { isStopped } // false: the server did not answer although Android says there is a network, so this pass asks for a retry
-        val up = Uploads(c)
         val recs = if (only) emptyList() else Library.list(c, 100_000)
         val jobs = Dictations.jobs(c, up) + recs.flatMap { r ->
             val text = Tx.file(c, r.name)
@@ -101,10 +104,10 @@ class SyncWorker(private val c: Context, p: WorkerParameters) : Worker(c, p) {
                 if (text.isFile) textJob(r, text) else null,
             )
         }
-        val wire = HttpWire(url, target.token) { conn = it }
-        val stop = { isStopped || prefs.backup != target }
         diag("sync pass start host=${url.removePrefix("https://")} recordings=${recs.size}")
-        val end = runPass(jobs, up, url, wire, prefs.device, stopped = stop) ?: return@traced Result.retry()
+        val ran = runPass(jobs, up, url, wire, prefs.device, stopped = stop)
+        Drafts.kick(c, recs, up, url) // whatever else failed, an audio that is there may have its provisional text
+        val end = ran ?: return@traced Result.retry()
         diag("sync pass jobs=${jobs.size} end=${end.last} retry=${end.retry}")
         // the server line speaks for everything: a pass of dictations alone does not write it, and one that fails hands over to a whole pass, which does and is then the one that retries
         if (!only) up[Uploads.LAST] = "${end.last} $url" else if (end.last != "ok") Sync.kick(c)
@@ -130,11 +133,12 @@ internal fun sendLogs(c: Context, ups: Store, url: String, wire: Wire, device: S
     val last = ups[LOG_AT]?.split(' ', limit = 2)?.takeIf { it.getOrNull(1) == url }?.get(0)?.toLongOrNull()
     if (last != null && now() - last in 0 until every) return // a clock set back must not silence it until the old time comes again
     val files = AppLog.files(c)
-    (ups as? Uploads)?.keepOnly(Uploads.LOG, files.map { Uploads.LOG + it.name }.toSet())
+    val sisters = Sisters.jobs(c)
+    (ups as? Uploads)?.keepOnly(Uploads.LOG, (files.map { Uploads.LOG + it.name } + sisters.map { it.receipt }).toSet())
     val jobs = files.mapNotNull { f ->
         val now = if (f.name == AppLog.NAME) runCatching { f.readBytes() }.getOrNull() ?: return@mapNotNull null else null // a file that gets another name at this very moment is simply not sent this time
         Job(Uploads.LOG + f.name, "log/${f.name}", replace = true) { now?.inputStream() ?: f.inputStream() }
-    }
+    } + sisters
     val end = runPass(jobs, ups, url, wire, device, stopped = stopped, now = now)
     if (end != null && end.last != "offline") ups[LOG_AT] = "${now()} $url"
 }
@@ -312,11 +316,16 @@ object TxNotice {
 
     private fun open(c: Context) = PendingIntent.getActivity(c, 2, Intent(c, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
 
-    /** «Preparando el texto», with a bar when the recording goes in parts. */
+    /** «Preparando el texto» (or «Texto provisional listo · Gemini lo mejora» when the server's is here), with a bar and «trozo 3 de 6» when the recording goes in parts, and «reintentando» on another try. */
     fun info(c: Context, p: TxProgress): ForegroundInfo {
         channel(c)
-        val n = Notification.Builder(c, CHANNEL).setSmallIcon(R.drawable.ic_rec).setContentTitle(c.getString(R.string.preparing))
-            .setOngoing(true).setOnlyAlertOnce(true).setContentIntent(open(c)).setProgress(p.pieces, p.piece, p.pieces <= 1).build()
+        val draft = Drafts.file(c, p.key).isFile
+        val part = if (p.pieces > 1) c.getString(R.string.tx_part, minOf(p.piece + 1, p.pieces), p.pieces) else null
+        val retry = if (p.retry) c.getString(R.string.tx_retry) else null
+        val says = if (draft) listOfNotNull(c.getString(R.string.draft_improving), part?.lowercase(), retry).joinToString(", ")
+            else listOfNotNull(part, retry).joinToString(" · ").replaceFirstChar(Char::uppercase).ifEmpty { null }
+        val n = Notification.Builder(c, CHANNEL).setSmallIcon(R.drawable.ic_rec).setContentTitle(c.getString(if (draft) R.string.draft_ready else R.string.preparing))
+            .setOngoing(true).setOnlyAlertOnce(true).setContentIntent(open(c)).setProgress(p.pieces, p.piece, p.pieces <= 1).setContentText(says).build()
         return ForegroundInfo(PROGRESS, n, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
     }
 
@@ -379,26 +388,18 @@ object Setup {
     /** What a server's `GET /config` says: `{"transcribes": true|false}`; only whether the body is that (a receiver) matters to the phone, which never lets a server transcribe. */
     fun isReceiver(body: String): Boolean = runCatching { JSONObject(body).getBoolean("transcribes") }.isSuccess
 
-    /** The answer to "Probar conexión". */
-    sealed interface Check {
-        data object Ok : Check
-        data object Offline : Check
-        data object Denied : Check
-        data object NotReceiver : Check
-    }
-
     /** An authenticated GET <url>/config: 200 with `{"transcribes": ...}` = a receiver, 401 = wrong password, anything else (a 503, other JSON, a page) = not a receiver, no answer = offline. */
-    fun check(url: String, token: String): Check {
+    fun check(url: String, token: String): ServerResult {
         val host = url.removePrefix("https://")
         val t0 = System.currentTimeMillis()
-        val c = try { request("$url/config", token, 20_000) } catch (e: Exception) { diag("config check host=$host failed", e); return Check.Offline }
+        val c = try { request("$url/config", token, 20_000) } catch (e: Exception) { diag("config check host=$host failed", e); return ServerResult.Offline }
         return try {
             val code = c.responseCode
             when (code) {
-                200 -> if (isReceiver(c.inputStream.bufferedReader().use { it.readText() })) Check.Ok else Check.NotReceiver
-                401 -> Check.Denied
-                else -> Check.NotReceiver
-            }.also { diag("config check host=$host HTTP $code ${it.javaClass.simpleName} ms=${System.currentTimeMillis() - t0}") }
-        } catch (e: Exception) { diag("config check host=$host failed", e); Check.Offline } finally { c.disconnect() }
+                200 -> if (isReceiver(c.inputStream.bufferedReader().use { it.readText() })) ServerResult.Ok else ServerResult.NotReceiver
+                401 -> ServerResult.Denied
+                else -> ServerResult.NotReceiver
+            }.also { diag("config check host=$host HTTP $code $it ms=${System.currentTimeMillis() - t0}") }
+        } catch (e: Exception) { diag("config check host=$host failed", e); ServerResult.Offline } finally { c.disconnect() }
     }
 }

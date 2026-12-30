@@ -44,35 +44,6 @@ class SetupTest {
         p.configureBackup(null); assertNull(Prefs(c).backup)
     }
 
-    private fun old() = c.getSharedPreferences("grabador", Context.MODE_PRIVATE)
-
-    @Test fun aPhoneFrom1110WithAServerKeepsItAsTheSyncTargetAndDropsWhatTheServerGave() {
-        old().edit().remove("v").putString("url", "https://first.example.invalid").putString("token", token) // the Application has already started the preferences: an old phone has no version marker
-            .putString("gemini", "server-gemini-key").putString("cf", "srvacc srvtok").putInt("retx_daily", 150).putBoolean("server_keys", false)
-            .putString("mgemini", "AIza" + "a".repeat(35)).putString("mcf", "0123456789abcdef0123456789abcdef " + "t".repeat(40)).putString("bubble", "calls").apply()
-        val p = Prefs(c)
-        assertEquals(backupConfig("https://first.example.invalid", token), p.backup) // the server stays
-        for (gone in listOf("gemini", "cf", "retx_daily", "server_keys", "storage", "server_tx")) assertTrue(gone, !old().contains(gone)) // what it handed out and the old choice are dropped
-        assertEquals(listOf("AIza" + "a".repeat(35)), p.geminiKeys); // the typed ones are what the phone transcribes with
-        assertEquals("calls", p.bubble); assertEquals(3, old().getInt("v", 0))
-    }
-
-    @Test fun aPhoneFrom1130InServerModeStaysConnectedAndTranscribesLocally() {
-        old().edit().putInt("v", 2).putString("url", "https://first.example.invalid").putString("token", token).putString("storage", "server").putBoolean("server_tx", true).apply()
-        val p = Prefs(c)
-        assertEquals(backupConfig("https://first.example.invalid", token), p.backup) // still where copies go
-        assertTrue(!old().contains("storage") && !old().contains("server_tx"))
-        assertEquals(3, old().getInt("v", 0))
-        addKey(p, "AIza" + "c".repeat(35))
-        assertEquals(listOf("AIza" + "c".repeat(35)), Prefs(c).geminiKeys)
-    }
-
-    @Test fun aPhoneFrom1110WithoutAServerKeepsItsKeys() {
-        old().edit().remove("v").putString("storage", "local").putString("mgemini", "AIza" + "b".repeat(35)).putString("gemini", "stale").apply()
-        val p = Prefs(c)
-        assertNull(p.backup); assertEquals(listOf("AIza" + "b".repeat(35)), p.geminiKeys); assertTrue(!old().contains("gemini")); assertTrue(!old().contains("storage"))
-    }
-
     @Test fun theLanguagesDefaultToThePhoneAndAreKeptValid() {
         val p = Prefs(c)
         assertEquals(listOf("en"), p.languages) // Robolectric's locale is en-US: the language of the phone
@@ -156,10 +127,10 @@ class SetupTest {
 
     @Test fun factsAndTranscriptionInfoRoundTrip() {
         val f = Facts(c)
-        f.put("0a1b2c3d4e5f", Fact(SOURCE_MIC, "direct"))
+        f.put("0a1b2c3d4e5f", Fact(SOURCE_MIC))
         f.update("0a1b2c3d4e5f") { it.copy(route = "earpiece,speaker", peak = 1234, input = "bt,mic", stopBy = "voip_end") }
         f.update("nope") { it.copy(route = "x") } // nothing to update: no entry appears
-        assertEquals(Fact("VOICE_RECOGNITION", "direct", "earpiece,speaker", 1234, "bt,mic", "voip_end"), f["0a1b2c3d4e5f"]); assertNull(f["nope"])
+        assertEquals(Fact("VOICE_RECOGNITION", "earpiece,speaker", 1234, "bt,mic", "voip_end"), f["0a1b2c3d4e5f"]); assertNull(f["nope"])
         f.forget("0a1b2c3d4e5f"); assertNull(f["0a1b2c3d4e5f"])
         val t = TxInfos(c)
         t["k"] = TxInfo(listOf("cloudflare:@cf/openai/whisper-large-v3-turbo", "groq:whisper-large-v3-turbo"), "es", 5L)

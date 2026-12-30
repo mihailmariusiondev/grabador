@@ -37,6 +37,22 @@ class DetailTest {
     }
     private fun choose(button: String, item: String) { menu(button); rule.onNode(hasText(item) and hasAnyAncestor(isPopup())).performClick() }
 
+    @Test fun theProvisionalTextShowsMarkedAndCannotBeSharedAsTheText() {
+        script = Script(null, "lo que oyó el motor del servidor")
+        show(agreed.copy(points = emptyList(), tx = TxState.Running))
+        rule.onNodeWithText("lo que oyó el motor del servidor").assertIsDisplayed()
+        rule.onNodeWithText("Texto provisional. Tiene fallos: Gemini lo está mejorando.").assertExists()
+        assertEquals(0, count("Preparando el texto… Aparecerá aquí solo."))
+        assertEquals(listOf("El audio"), menu("Compartir"))
+    }
+
+    @Test fun withoutAKeyTheProvisionalNoteDoesNotPromiseGemini() {
+        script = Script(null, "lo que oyó el motor del servidor")
+        show(agreed.copy(points = emptyList(), tx = TxState.Key))
+        rule.onNodeWithText("Texto provisional. Tiene fallos. Para mejorarlo falta una clave: añádela en Ajustes, Avanzado.").assertExists()
+        assertEquals(0, count("Texto provisional. Tiene fallos: Gemini lo está mejorando."))
+    }
+
     @Test fun whatWasAgreedComesFirstAndEachPointPlaysItsMoment() {
         show()
         rule.onNode(hasText("Pagar 180 €") and hasClickAction()).assertTextContains("1:24").performClick()

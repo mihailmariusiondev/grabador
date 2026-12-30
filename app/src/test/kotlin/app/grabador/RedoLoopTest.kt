@@ -78,9 +78,9 @@ class RedoLoopTest {
         states[a.key] = "redo"; assertEquals(false, told()) // asked again
         pass(listOf(a)) { throw TxFail(TxFail.BUSY, "Gemini: HTTP 503") }; assertEquals(false, told()) // still to be done
         // the same day, with every model already ruled out for it: no request is made, and it is told all the same
-        val pieces = MemPieces().apply { for (m in GEMINI_MODELS) set("gone_$m", System.currentTimeMillis().toString()) }
+        val pieces = emptyPieces().apply { for (m in GEMINI_MODELS) set("gone_$m", System.currentTimeMillis().toString()) }
         val gemini = Gemini(listOf("k"), Ledger(c.getSharedPreferences("l", 0)), listOf("es"), api = "http://127.0.0.1:1")
-        pass(listOf(a)) { Tx.overModels(GEMINI_MODELS) { m -> Transcriber(gemini).transcribeRecording(sequenceOf(Frame(ByteArray(8), 0)), 16_000, 1, 2, pieces, m, keepOld = true) } }
+        pass(listOf(a)) { Tx.overModels(GEMINI_MODELS, emptyPieces()) { m -> Transcriber(gemini).transcribeRecording(sequenceOf(Frame(ByteArray(8), 0)), 16_000, 1, 2, pieces, m, keepOld = true) } }
         assertEquals(0, gemini.requests.get()); assertTrue(states[Tx.WHY + a.key]!!.startsWith("ruled_out|")); assertEquals(true, told()); assertEquals("old 3", Tx.text(c, a.name))
         states[a.key] = "redo"; pass(listOf(a)) { "good" }; assertEquals(false, told())
     }
@@ -89,8 +89,8 @@ class RedoLoopTest {
     @Test fun aModelThatWasOnlyBusyIsWhatTheRecordingWaitsFor() {
         val busy = TxFail(TxFail.MODEL, "Gemini m1: HTTP 503", again = true); val out = TxFail(TxFail.MODEL, "Gemini m2 out", 9 * 3_600_000L); val bad = TxFail(TxFail.MODEL, "Gemini m2: empty", bad = true)
         val a = rec(3); val b = rec(2)
-        fun redo(vararg fails: TxFail): TxFail? { asked.clear(); for (r in listOf(a, b)) { Tx.file(c, r.name).writeText("old"); states[r.key] = "redo" }; return pass(listOf(a, b)) { r -> if (r.key == a.key) Tx.overModels(fails.indices.map { "$it" }) { m -> throw fails[m.toInt()] } else "ok" } }
-        fun new(vararg fails: TxFail): TxFail? { asked.clear(); for (r in listOf(a, b)) Tx.file(c, r.name).delete(); return Tx.transcribePending(c, listOf(a, b), states) { r -> asked += r.key; (if (r.key == a.key) Tx.overModels(fails.indices.map { "$it" }) { m -> throw fails[m.toInt()] } else "ok") to gem } }
+        fun redo(vararg fails: TxFail): TxFail? { asked.clear(); for (r in listOf(a, b)) { Tx.file(c, r.name).writeText("old"); states[r.key] = "redo" }; return pass(listOf(a, b)) { r -> if (r.key == a.key) Tx.overModels(fails.indices.map { "$it" }, emptyPieces()) { m -> throw fails[m.toInt()] } else "ok" } }
+        fun new(vararg fails: TxFail): TxFail? { asked.clear(); for (r in listOf(a, b)) Tx.file(c, r.name).delete(); return Tx.transcribePending(c, listOf(a, b), states) { r -> asked += r.key; (if (r.key == a.key) Tx.overModels(fails.indices.map { "$it" }, emptyPieces()) { m -> throw fails[m.toInt()] } else "ok") to gem } }
         for ((run, name) in listOf(::redo to "redo", ::new to "new")) for ((fails, rest) in listOf(arrayOf(busy, out) to false, arrayOf(out, busy) to false, arrayOf(busy, bad) to true, arrayOf(bad, busy) to true, arrayOf(busy, bad, out) to true)) {
             val case = "$name ${fails.map { it.message }}"
             val e = run(fails)

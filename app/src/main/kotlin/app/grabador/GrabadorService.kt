@@ -67,15 +67,12 @@ class GrabadorService : AccessibilityService() {
     private val facts by lazy { Facts(this) }
     private val brain = Brain()
     private var recorder: Recorder? = null
-    private var cancelled: String? = null // a stop that arrived while the start was still waiting for Android's foreground answer
-    /** The recording whose second foreground try is queued ([promote]). */
-    private var waiting: String? = null
+    private var cancelled: String? = null // a stop that arrived while the microphone was opening
     @Volatile private var callState = TelephonyManager.CALL_STATE_IDLE
     private var numberListening = false
     private var listening = false
     private var bubble: Bubble? = null
     private var bubbleParams: WindowManager.LayoutParams? = null
-    private var forceBubble = false // set when Android refused the mic foreground start: a visible window may allow it
     private var fellBack = false // the headset microphone gave only silence: this recording stays on the phone's own
     private var earpieceMs = 0L // time the current call recording spent with the call on the earpiece
     private var onBluetooth = false // the call was on a Bluetooth headset at some point
@@ -87,7 +84,7 @@ class GrabadorService : AccessibilityService() {
     /** All it knows, for the log: memory only, so that the main thread can take it at the moment of a decision ([event]). */
     fun all(): Map<String, Any?> = mapOf(
         "call_state" to callName(callState), "mode" to modeName(mode), "phone_call" to phoneCall, "net_call" to netCall, "auto" to prefs.auto, "brain" to brain.all(), "live" to live?.all(), "saving" to saving?.all(), "connected" to connected, "cancelled" to cancelled,
-        "listening" to mapOf("calls" to listening, "numbers" to numberListening, "modes" to modeListening), "bubble" to (bubble != null), "force_bubble" to forceBubble, "fell_back" to fellBack, "on_bluetooth" to onBluetooth, "on_earpiece" to onEarpiece, "earpiece_ms" to earpieceMs,
+        "listening" to mapOf("calls" to listening, "numbers" to numberListening, "modes" to modeListening), "bubble" to (bubble != null), "fell_back" to fellBack, "on_bluetooth" to onBluetooth, "on_earpiece" to onEarpiece, "earpiece_ms" to earpieceMs,
         "call_app" to callApp?.first, "call_app_at" to callApp?.second, "recorder" to (recorder != null), "uses_process" to usesProcess, "two_sided" to twoSided, "interrupted" to interrupted, "silenced" to silenced,
     )
 
@@ -201,7 +198,6 @@ class GrabadorService : AccessibilityService() {
         connected = false
         handler.removeCallbacksAndMessages(null)
         brain.id?.let { act(brain.userStop(it, "service_end")) } // the file is closed and saved by its own thread
-        waiting?.let { waiting = null; abandon(it) } // its second foreground try left with the queue: nothing else would close that start
         if (modeListening) getSystemService(AudioManager::class.java).removeOnModeChangedListener(modeListener)
         modeListening = false
         if (listening) getSystemService(TelephonyManager::class.java).unregisterTelephonyCallback(callback)
@@ -255,48 +251,34 @@ class GrabadorService : AccessibilityService() {
         if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return fail(a, R.string.need_mic, "mic")
         Library.busy += a.id
         recs[a.id] = Meta(System.currentTimeMillis(), a.kind, a.number)
-        promote(a, retried = false)
+        promote(a)
     }
 
-    /**
-     * Mic foreground start, BEFORE the microphone opens. Tried without any window first; if Android refuses, the bubble is shown
-     * and it is retried once; a second refusal is a visible failure, never a silent "Grabando".
-     * shortcut: from Android 14 a microphone foreground service cannot be created from the background even with exemptions, and the
-     * docs do not say a visible bubble lifts that (https://developer.android.com/develop/background-work/services/fgs/restrictions-bg-start).
-     * The retry is kept until a phone shows whether it works: a success is recorded on the recording ([Fact.fgs] = "bubble"), a failure is its row.
-     */
-    private fun promote(a: Act.Start, retried: Boolean) {
-        if (retried) waiting = null
-        if (cancelled == a.id) return abandon(a.id)
-        val ok = try {
-            startForeground(NOTIF_ID, notification(a.id), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE); true
-        } catch (t: Throwable) {
-            diag("foreground promotion refused (retried=$retried)", t); false
+    /** Mic foreground start, BEFORE the microphone opens, with no window: if Android refuses, a visible failure, never a silent "Grabando". */
+    private fun promote(a: Act.Start) {
+        try { startForeground(NOTIF_ID, notification(a.id), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE) } catch (t: Throwable) {
+            diag("foreground promotion refused", t); return fail(a, R.string.fgs_refused, "fgs")
         }
-        when {
-            ok -> open(a, if (retried) "bubble" else "direct")
-            !retried -> { forceBubble = true; syncBubble(); waiting = a.id; handler.postDelayed({ promote(a, retried = true) }, 500) } // the window needs a moment to count as visible
-            else -> fail(a, R.string.fgs_refused, "fgs")
-        }
+        open(a)
     }
 
     /**
      * Opens the microphone and the encoder on their own thread (AudioRecord, MediaCodec and the file take about half a second on a call: measured 565 ms on the main thread, 21/12/2026),
      * then goes on on the main thread. A stop that arrives meanwhile ([cancelled]) closes the capture at once: nothing is kept, as before.
      */
-    private fun open(a: Act.Start, fgs: String) {
+    private fun open(a: Act.Start) {
         Thread({
             val r = runCatching { getSystemService(AudioManager::class.java).let { am -> Recorder(this, File(Library.pendingDir(this), "${a.id}.aac"), am, wantedInput(am), phoneCall, Both, dialling = a.kind == "saliente") } }
             handler.post {
-                r.onFailure { diag("recorder start failed", it); fail(a, R.string.rec_failed, "rec") }.onSuccess { opened(a, fgs, it) }
+                r.onFailure { diag("recorder start failed", it); fail(a, R.string.rec_failed, "rec") }.onSuccess { opened(a, it) }
             }
         }, "grabador-open").start()
     }
 
-    private fun opened(a: Act.Start, fgs: String, r: Recorder) {
+    private fun opened(a: Act.Start, r: Recorder) {
         if (cancelled == a.id) { r.stop(); Thread { r.join(); r.file.delete() }.start(); return abandon(a.id) }
-        facts.put(a.id, Fact(SOURCE_MIC, fgs)) // the other side is noted once it has been heard
-        event("recording started id=${a.id} kind=${a.kind} fgs=$fgs source=${if (r.onCall) SOURCE_CALL else SOURCE_MIC}") { recording(a.id, r) + ("audio" to tried { audio(this) }) }
+        facts.put(a.id, Fact(SOURCE_MIC)) // the other side is noted once it has been heard
+        event("recording started id=${a.id} kind=${a.kind} source=${if (r.onCall) SOURCE_CALL else SOURCE_MIC}") { recording(a.id, r) + ("audio" to tried { audio(this) }) }
         recorder = r
         syncSources() // they may have changed while it opened
         fellBack = false
@@ -320,7 +302,6 @@ class GrabadorService : AccessibilityService() {
         say(msg)
         marks.add(Marks.FAILED, "${recs[a.id]?.start ?: System.currentTimeMillis()}|${a.kind}|$why")
         runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
-        forceBubble = false
         recs.remove(a.id)
         Library.busy -= a.id
         saved++
@@ -332,7 +313,6 @@ class GrabadorService : AccessibilityService() {
         event("recording $id stopped before the microphone opened")
         cancelled = null
         runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
-        forceBubble = false
         recs.remove(id)
         Library.busy -= id
         act(brain.closed(id))
@@ -394,7 +374,7 @@ class GrabadorService : AccessibilityService() {
     private fun end(id: String, by: String) {
         val r = recorder
         event("recording stop id=$id by=$by recorderOpen=${r != null}") { if (r == null) emptyMap() else recording(id, r) }
-        if (r == null) { cancelled = id; return } // still waiting for the foreground answer: promote() abandons it
+        if (r == null) { cancelled = id; return } // the microphone is still opening: opened() abandons it
         val ambiguous = brain.ambiguous
         facts.update(id) { it.copy(stopBy = by) } // the saved line and the txrun record name who ended it
         if (!r.otherHeard) { // «solo se oye tu voz» is about the microphone alone: not for a recording that had the other side's own sound
@@ -410,7 +390,6 @@ class GrabadorService : AccessibilityService() {
                 saving = live
                 live = null
                 onEarpiece = false
-                forceBubble = false
                 runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
                 act(brain.closed(id))
             }
@@ -484,7 +463,7 @@ class GrabadorService : AccessibilityService() {
     // --- bubble ---
 
     private fun syncBubble() {
-        val want = forceBubble || when (prefs.bubble) {
+        val want = when (prefs.bubble) {
             "always" -> true
             "calls" -> callState != TelephonyManager.CALL_STATE_IDLE || recorder != null
             else -> false

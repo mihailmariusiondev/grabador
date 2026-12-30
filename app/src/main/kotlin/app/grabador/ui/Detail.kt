@@ -34,8 +34,8 @@ import app.grabador.R
 import java.time.LocalDate
 import kotlinx.coroutines.flow.first
 
-/** What was said, read from its file: [text] null = there is none yet. */
-class Script(val text: String?) { val turns = text?.let(::turns).orEmpty() }
+/** What was said, read from its file: [text] null = there is none yet, and then [draft] is the server's provisional one, if it has come: shown, never shared or copied. */
+class Script(val text: String?, val draft: String? = null) { val turns = (text ?: draft)?.let(::turns).orEmpty() }
 
 class DetailActions(
     val back: () -> Unit = {},
@@ -103,7 +103,9 @@ fun DetailScreen(r: Item, script: Script?, ownName: String, backup: Boolean, tod
             Header(stringResource(if (r.kind == "manual") R.string.the_text else R.string.conversation))
             if (r.redoFailed) Note(stringResource(R.string.redo_failed)) // not a row of its own: [before] counts them
         }
-        if (text == null) item("none", "none") {
+        val draft = script.text == null && script.turns.isNotEmpty()
+        if (draft) item("draft", "none") { Note(stringResource(if (r.tx == TxState.Key) R.string.draft_note_no_key else R.string.draft_note)) }
+        if (text == null && !draft) item("none", "none") {
             Block { Text(stringResource(when { r.silent == SILENT_ALL -> R.string.silent_long; script.text != null || r.tx == TxState.Done -> R.string.row_no_words; r.tx == TxState.Key -> R.string.no_key_long; else -> R.string.preparing_long }), color = colors.onSurfaceVariant, style = Type.body) }
         } else itemsIndexed(script.turns, { i, _ -> i }, { _, _ -> "turn" }) { i, t ->
             Said(t, speaker(t.speaker, ownName), isMe(t.speaker, ownName), i == now, i == 0, i == script.turns.lastIndex, t.ms?.let { ms -> listen?.let { { it(ms) } } })

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Offline check of the receiver, no network beyond 127.0.0.1: python3 server/selftest.py
 Ephemeral port, temp dir; audio and text uploads, races, cut bodies, headers, 401, HEAD, X-Device folders, /config, chunked uploads,
-the tokens file, add-phone and the phone's log files (replaced in place, never archived or read back, kept 30 days). The receiver never transcribes and serves no text or audio.
+the tokens file, add-phone and the phone's log files (replaced in place, never archived or read back, kept 30 days). The receiver never transcribes and serves back no audio and no text but a phone's own provisional one.
 Every request carries X-Device (the phone always sends it) unless a test passes {"X-Device": None}."""
 import base64, hashlib, http.client, json, os, re, socket, subprocess, sys, tempfile, threading, time
 from concurrent.futures import ThreadPoolExecutor
@@ -489,6 +489,52 @@ assert add_phone("", "--url", "https://grabador.example.invalid").returncode != 
 assert TOKENS.read_text() == f"Carol phone {tok}\nDave {tok2}\n"  # refused calls changed nothing
 TOKENS.write_text(TOKENS.read_text().rstrip("\n"))  # a file without its last newline still gets a clean new line
 assert add_phone("Frank", "--url", "https://grabador.example.invalid").returncode == 0 and len(TOKENS.read_text().splitlines()) == 3
+
+# --- the provisional text: only with a password, only a recording this phone sent, asked by its id ---
+PID = "0a1b2c3d4e5f"
+stem = f"2026-12-29_10-00-00_voip_{PID}"
+here = Path(tmp.name, DEV)
+
+
+def ask(rid=PID, auth="Bearer t0k", device=DEV):
+    c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    c.request("GET", f"/provisional/{rid}", headers={**({"Authorization": auth} if auth else {}), **({"X-Device": device} if device else {})})
+    r = c.getresponse()
+    out = r.status, r.read().decode().strip()
+    c.close()
+    return out
+
+
+(here / "provisional").mkdir(parents=True, exist_ok=True)
+(here / "provisional" / f"{stem}.txt").write_text("hola provisional\n")
+assert ask() == (404, "missing")  # a text whose audio is not here is no recording's
+(here / "audio").mkdir(exist_ok=True)
+(here / "audio" / f"{stem}.m4a").write_bytes(b"x")
+assert ask() == (200, "hola provisional")
+tok = decode(add_phone("Gina", "--url", "https://grabador.example.invalid").stdout.strip())["server"]["token"]
+assert ask(auth=f"Bearer {tok}")[0] == 200  # a phone's own password, as for its uploads
+for auth in (None, "Bearer no", "Bearer ", "t0k"):
+    assert ask(auth=auth) == (401, "unauthorized"), auth
+other = Path(tmp.name, "dev1")
+(other / "audio").mkdir(parents=True)
+(other / "audio" / "2026-12-29_11-00-00_voip_111111111111.m4a").write_bytes(b"x")
+assert ask(device="dev1") == (404, "missing")  # the other phone's folder does not have it
+assert ask("111111111111") == (404, "missing")
+for device in (None, "..", ".", "audio", "a/b"):
+    assert ask(device=device)[0] == 400, device
+for rid in ("0a1b2c3d4e5", PID.upper(), "*", "????????????", f"{PID}.txt", f"../{PID}", stem):
+    assert ask(rid)[0] == 404, rid
+assert get(f"/provisional/{stem}.txt")[0] == 404 and get(f"/texto/{stem}.txt")[0] == 404  # still no other text
+log = subprocess.run([sys.executable, "-c", f"""
+import http.client, os, sys, threading
+sys.path.insert(0, {str(Path(__file__).parent)!r})
+import receiver
+s = receiver.serve("127.0.0.1:0"); threading.Thread(target=s.serve_forever, daemon=True).start()
+c = http.client.HTTPConnection("127.0.0.1", s.server_address[1], timeout=10)
+c.request("GET", "/provisional/{PID}", headers={{"Authorization": "Bearer t0k", "X-Device": "{DEV}"}}); print(c.getresponse().read().decode())
+s.shutdown()
+"""], capture_output=True, text=True, check=True)
+assert log.stdout.strip() == "hola provisional" and log.stderr.strip() == "GET 200 -"  # the text, its name and the phone are in no log
 TOKENS.unlink()
 srv.shutdown()
 srv.server_close()

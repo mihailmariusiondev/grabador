@@ -39,30 +39,30 @@ class SetupFlowTest {
     private val c = ApplicationProvider.getApplicationContext<Context>()
     private val g1 = "AIza" + "a".repeat(35)
     private val pw = "ab12cd34".repeat(4)
-    private val all = Perms(true, true, true, true, true, true, true)
+    private val all = perms(true, true, true, true, true, true, true)
     private val here = backupConfig("https://first.example.invalid", pw)!!
 
     // --- when the guide opens by itself ---
 
     /** Only a phone where the app has never been set up: anything given now or before, or one recording, and it stays away. */
     @Test fun theGuideOpensOnlyOnATrueFirstRun() {
-        val none = Perms(false, false, false, false, false, false, false)
+        val none = perms(false, false, false, false, false, false, false)
         assertTrue(firstRun(none, known = false) { false })
         assertFalse(firstRun(none, known = true) { false }) // seen before: a permission lost later is a notice
         assertFalse(firstRun(none, known = false) { true }) // recordings from an earlier install
-        for (p in listOf(Perms(true, false, false, false, false, false, false), Perms(false, true, false, false, false, false, false), Perms(false, false, true, false, false, false, false), Perms(false, false, false, true, false, false, false), Perms(false, false, false, false, true, false, false)))
+        for (p in listOf(perms(true, false, false, false, false, false, false), perms(false, true, false, false, false, false, false), perms(false, false, true, false, false, false, false), perms(false, false, false, true, false, false, false), perms(false, false, false, false, true, false, false)))
             assertFalse(firstRun(p, known = false) { false })
-        assertTrue(firstRun(Perms(false, false, false, false, false, true, true), known = false) { false }) // what Android gives by itself says nothing
+        assertTrue(firstRun(perms(false, false, false, false, false, true, true), known = false) { false }) // what Android gives by itself says nothing
     }
 
     @Test fun theGuideIsAskedOnceInTheLifeOfTheApp() {
-        val none = Perms(false, false, false, false, false, false, false)
+        val none = perms(false, false, false, false, false, false, false)
         assertEquals(listOf(HOME, SETUP), firstScreens(c, Prefs(c), none))
         assertEquals(listOf(HOME), firstScreens(c, Prefs(c), none))
     }
 
     @Test fun missingPermissionsComeRequiredFirst() {
-        val p = Perms(accessibility = false, mic = true, phone = false, callLog = false, storage = true, notifications = false, battery = false)
+        val p = perms(false, true, false, false, true, false, false)
         assertEquals(listOf(Perm.Accessibility, Perm.Phone, Perm.CallLog, Perm.Notifications, Perm.Battery), p.missing())
         assertTrue(all.missing().isEmpty())
     }
@@ -156,7 +156,7 @@ class SetupFlowTest {
 
     @Test fun onlyMissingPermissionsAreListedAndATapAsksForThatOne() {
         val asked = mutableListOf<Perm>()
-        advanced(Perms(false, true, true, true, true, true, false), a = AdvancedActions(perm = { asked += it }))
+        advanced(perms(false, true, true, true, true, true, false), a = AdvancedActions(perm = { asked += it }))
         assertEquals(0, rule.count("Micrófono")); assertEquals(0, rule.count("Todos concedidos"))
         press("Accesibilidad"); press("Batería sin límite")
         assertEquals(listOf(Perm.Accessibility, Perm.Battery), asked)
@@ -262,12 +262,12 @@ class SetupFlowTest {
     }
 
     @Test fun theGuideGoesOneStepAtATimeAndOnlyWhenThePersonSaysSo() {
-        var perms by mutableStateOf(Perms(false, false, false, false, false, false, false)); val did = mutableListOf<String>()
+        var perms by mutableStateOf(perms(false, false, false, false, false, false, false)); val did = mutableListOf<String>()
         rule.setContent { AppTheme(false) { SetupScreen(perms, 0, SetupActions({ did += "close" }, { did += "$it" })) } }
         assertEquals(1, rule.count("1 de 4")); assertEquals(0, rule.count("Ahora no"))
         rule.onNodeWithText("Abrir Accesibilidad").performClick(); rule.waitForIdle()
         assertEquals(1, rule.count("Ahora no")) // it was asked and it is still missing: nobody gets stuck
-        perms = Perms(true, false, false, false, false, false, false); rule.waitForIdle()
+        perms = perms(true, false, false, false, false, false, false); rule.waitForIdle()
         assertEquals(1, rule.count("1 de 4")); rule.onNodeWithText("Seguir").performClick() // given: it says so and waits
         assertEquals(1, rule.count("2 de 4")); rule.onNodeWithText("Permitir el micrófono").performClick(); rule.onNodeWithText("Ahora no").performClick()
         assertEquals(1, rule.count("3 de 4")); rule.onNodeWithContentDescription("Volver").performClick()
@@ -288,20 +288,19 @@ class SetupFlowTest {
 
     // --- languages: a phone that never chose (an update from 1.11.0, a fresh install) is asked once, and sends the phone's language until it answers ---
 
-    private fun phoneFrom111() { // what 1.11.0 left in the preferences: a server and its password, a storage answer, no version marker, no languages
+    private fun phoneFrom111() { // what an old version left in the preferences: a server and its password, no languages
         c.getSharedPreferences("grabador", Context.MODE_PRIVATE).edit().clear().putString("url", here.url).putString("token", here.token).putString("storage", "server").commit()
     }
 
-    @Test fun aMigratedPhoneHasNoLanguageChoiceYetAndSendsThePhonesLanguage() {
+    @Test fun anOldPhoneHasNoLanguageChoiceYetAndSendsThePhonesLanguage() {
         phoneFrom111()
         val p = Prefs(c)
-        assertEquals(here, p.backup) // the migration itself ran, the server is the sync target
+        assertEquals(here, p.backup) // the server is the sync target
         assertFalse(p.languagesChosen) // and made no choice for the person
         assertEquals(listOf(phoneLanguage()), p.languages) // until then the phone's language is what goes out
         assertFalse(Prefs(c).languagesChosen) // opening the app again does not turn the default into a choice
         p.languages = listOf("es", "ro")
         assertTrue(Prefs(c).languagesChosen); assertEquals(listOf("es", "ro"), Prefs(c).languages)
-        assertEquals(3, c.getSharedPreferences("grabador", Context.MODE_PRIVATE).getInt("v", 0)) // migrated once: the next start keeps the choice
     }
 }
 

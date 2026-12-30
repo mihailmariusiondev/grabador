@@ -35,8 +35,8 @@ class FeedbackTest {
 
     @Test fun aModelThatCannotFinishIsNeverStored() {
         // overModels turns a model that cannot finish into busy or quota: "model" never reaches the store
-        assertEquals(TxFail.BUSY, runCatching { Tx.overModels(listOf("a", "b")) { throw TxFail(TxFail.MODEL, "Gemini $it out", bad = true) } }.exceptionOrNull().let { (it as TxFail).kind })
-        assertEquals(TxFail.QUOTA, runCatching { Tx.overModels(listOf("a")) { throw TxFail(TxFail.MODEL, "Gemini $it out", 1000) } }.exceptionOrNull().let { (it as TxFail).kind })
+        assertEquals(TxFail.BUSY, runCatching { Tx.overModels(listOf("a", "b"), emptyPieces()) { throw TxFail(TxFail.MODEL, "Gemini $it out", bad = true) } }.exceptionOrNull().let { (it as TxFail).kind })
+        assertEquals(TxFail.QUOTA, runCatching { Tx.overModels(listOf("a"), emptyPieces()) { throw TxFail(TxFail.MODEL, "Gemini $it out", 1000) } }.exceptionOrNull().let { (it as TxFail).kind })
     }
 
     /** Models ruled out for one recording plus the last one at its daily limit: that is not «Gemini is out», the others still get their turn. */
@@ -46,19 +46,19 @@ class FeedbackTest {
         val first = rec("0a0a0a0a0a05"); val second = rec("0a0a0a0a0a06")
         val states = TxStates(c)
         var asked = 0
-        val failed = Tx.transcribePending(c, listOf(first, second), states) { r -> asked++; (if (r === first) Tx.overModels(models, work = mine) else "hola") to TxInfo(listOf("gemini:a"), null, 0) }
+        val failed = Tx.transcribePending(c, listOf(first, second), states) { r -> asked++; (if (r === first) Tx.overModels(models, emptyPieces(), mine) else "hola") to TxInfo(listOf("gemini:a"), null, 0) }
         assertEquals(2, asked); assertEquals("hola", Tx.text(c, second.name))
         assertEquals(TxFail.BUSY, failed!!.kind); assertTrue(states[Tx.WHY + first.key]!!.startsWith("ruled_out|"))
         Tx.file(c, first.name).writeText("old"); Tx.file(c, second.name).writeText("old")
         states[first.key] = "redo"; states[second.key] = "redo"
-        assertNull(Tx.redoAll(c, listOf(first, second), states, { false }, kick = false) { r -> (if (r === first) Tx.overModels(models, work = mine) else "new") to TxInfo(listOf("gemini:a"), null, 0) })
+        assertNull(Tx.redoAll(c, listOf(first, second), states, { false }, kick = false) { r -> (if (r === first) Tx.overModels(models, emptyPieces(), mine) else "new") to TxInfo(listOf("gemini:a"), null, 0) })
         assertEquals("new", Tx.text(c, second.name)); assertEquals("redo", states[first.key]) // asked again when the day's limit renews
     }
 
     @Test fun modelChangesDoNotPushWhatTheScreenShowsOutOfTheFeed() {
         Feed.add(Feed.SAVED, "manual")
         val models = List(Feed.SIZE) { "m$it" }
-        runCatching { Tx.overModels(models) { throw TxFail(TxFail.MODEL, "Gemini $it out", bad = true) } }
+        runCatching { Tx.overModels(models, emptyPieces()) { throw TxFail(TxFail.MODEL, "Gemini $it out", bad = true) } }
         assertEquals(Feed.SAVED, Feed.events.value.first().what)
     }
 
@@ -67,12 +67,12 @@ class FeedbackTest {
         val states = TxStates(c)
         val seen = mutableListOf<TxProgress?>()
         val failed = Tx.transcribePending(c, listOf(r), states) {
-            seen += Tx.progress.value
+            seen += Tx.progress
             throw TxFail(TxFail.BUSY, "Gemini gemini-4-hydrogen: line repeated: palabras privadas de la llamada")
         }
         assertEquals(TxFail.BUSY, failed!!.kind)
-        assertEquals(r.key, seen.single()!!.key); assertEquals("new", seen.single()!!.kind); assertEquals(1, seen.single()!!.pieces)
-        assertNull(Tx.progress.value) // nothing runs once the pass is over
+        assertEquals(r.key, seen.single()!!.key); assertEquals(1, seen.single()!!.pieces)
+        assertNull(Tx.progress) // nothing runs once the pass is over
         val why = states[Tx.WHY + r.key]!!
         assertTrue(why.startsWith("repeated|")); assertFalse("palabras" in why) // a code and a time, never words of the call
         assertEquals("busy", states[r.key])

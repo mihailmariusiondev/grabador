@@ -32,7 +32,13 @@
     <!-- the texts of a dictation app signed with the same key ([Dictations]); both apps declare it, so it is the same whichever is installed first -->
     <permission android:name="app.grabador.permission.DICTATIONS" android:protectionLevel="signature" />
     <uses-permission android:name="app.grabador.permission.DICTATIONS" />
-    <queries><provider android:authorities="app.grabador.dictations" /></queries>
+    <!-- the logs of sister apps signed with the same key ([Sisters]); both sides declare it, so it is the same whichever is installed first -->
+    <permission android:name="app.grabador.permission.LOGS" android:protectionLevel="signature" />
+    <uses-permission android:name="app.grabador.permission.LOGS" />
+    <queries>
+        <provider android:authorities="app.grabador.dictations" />
+        <intent><action android:name="app.grabador.action.LOGS" /></intent>
+    </queries>
 
     <application
         android:name=".GrabadorApp"

@@ -79,7 +79,7 @@ class AppLogTest {
     // --- the whole object ---
 
     @Test fun anEventCarriesItsWholeObjectAsOneLineOfJson() {
-        val fact = Fact("VOICE_CALL", "direct", "earpiece,bt", 12_345, "mic", "call_end")
+        val fact = Fact("VOICE_CALL", "earpiece,bt", 12_345, "mic", "call_end")
         diag("recording saved") { mapOf("fact" to fact.all(), "at" to 1_772_000_000_123L, "bytes" to 123_456_789, "ratio" to 0.5, "none" to null, "bad" to Double.NaN, "list" to listOf(1, "two", mapOf("three" to true)), "kind" to Outcome.Retry) }
         val line = all().trim()
         assertTrue(line, Regex("\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d:\\d\\d\\.\\d{3} recording saved \\{.*\\}").matches(line)) // the text first, unchanged, and one line
@@ -147,7 +147,7 @@ class AppLogTest {
     @Test fun noFieldOfAnObjectIsLeftOut() {
         fun fields(k: Class<*>) = k.declaredFields.count { !java.lang.reflect.Modifier.isStatic(it.modifiers) }
         assertEquals(fields(BothFacts::class.java), BothFacts().all().size)
-        assertEquals(fields(Fact::class.java), Fact("a", "b").all().size)
+        assertEquals(fields(Fact::class.java), Fact("a").all().size)
         assertEquals(fields(Live::class.java), Live("a", "b", 1, null).all().size)
         assertEquals(fields(Meta::class.java), Meta(1, "a", null).all().size)
     }

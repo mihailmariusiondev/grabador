@@ -41,8 +41,6 @@ class Recorder internal constructor(
         // A call carries at most 16 kHz audio and Gemini hears 16 kbps (https://ai.google.dev/gemini-api/docs/audio.md.txt): measured 07/12/2026 on a 32-min call,
         // 16 kHz at 24 kbps changed the transcript less than two models do on the same audio and uploads 3.5x less than 44.1 kHz at 64 kbps.
         const val RATE = CallWire.RATE
-        /** The one rate Android guarantees on every device: used when [RATE] is refused. */
-        const val SAFE_RATE = 44100
         const val BIT_RATE = 24000
         const val MIME = MediaFormat.MIMETYPE_AUDIO_AAC
     }
@@ -60,7 +58,7 @@ class Recorder internal constructor(
     private val far = both?.let { b -> FarSide { b.far() } }
     /** An internet call is on (Android's audio mode says so). */
     @Volatile var netCall = false
-        set(v) { field = v; far?.want(v && rate == RATE) } // at another rate the two could not be mixed
+        set(v) { field = v; far?.want(v) }
     /** The call is on the loudspeaker. */
     @Volatile var speaker = false
     /** Both sides are being recorded right now: only once the other side was heard, a phone or an app may give silence. */
@@ -77,7 +75,6 @@ class Recorder internal constructor(
     /** It happened at some point: a piece is missing. */
     @Volatile var cut = false
         private set
-    private var rate = RATE
     private val codec: MediaCodec
     private val thread = Thread(::loop, "grabador-rec")
     val alive get() = thread.isAlive
@@ -115,11 +112,11 @@ class Recorder internal constructor(
             if (call == null) {
                 mic = openMic(RATE)
                 if (mic == null && inCall && both?.alive() == true) mic = patiently() // the process may be giving back a capture it was slow to open
-                if (mic == null) mic = checkNotNull(openMic(SAFE_RATE)) { "AudioRecord not recording" }.also { rate = SAFE_RATE }
+                checkNotNull(mic) { "AudioRecord not recording" }
             }
             c = MediaCodec.createEncoderByType(MIME)
             c.configure(
-                MediaFormat.createAudioFormat(MIME, rate, 1).apply {
+                MediaFormat.createAudioFormat(MIME, RATE, 1).apply {
                     setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
                     setInteger(MediaFormat.KEY_BIT_RATE, BIT_RATE)
                     setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16384)
@@ -153,7 +150,7 @@ class Recorder internal constructor(
 
     /** All it knows of its recording, for the log: read from the log's thread, so a number can be a block old. */
     fun all() = mapOf(
-        "source" to source, "on_call" to onCall, "two_sided" to twoSided, "other_heard" to otherHeard, "uses_process" to usesProcess, "in_call" to inCall, "net_call" to netCall, "speaker" to speaker, "hz" to rate, "peak" to peakMax, "bytes" to file.length(),
+        "source" to source, "on_call" to onCall, "two_sided" to twoSided, "other_heard" to otherHeard, "uses_process" to usesProcess, "in_call" to inCall, "net_call" to netCall, "speaker" to speaker, "hz" to RATE, "peak" to peakMax, "bytes" to file.length(),
         "ms" to SystemClock.elapsedRealtime() - startedAt, "wants_input" to preferred?.let { routeLabel(it.type) }, "input" to routeLabel(routedType), "silenced" to silenced, "silenced_ms" to silencedMs, "silence" to silenceMark(),
         "interrupted" to interrupted, "cut" to cut, "broken" to broken, "alive" to alive, "route" to route.all(), "far" to far?.all(),
     )
@@ -186,7 +183,7 @@ class Recorder internal constructor(
     }
 
     /** Milliseconds in [n] bytes of sound. */
-    private fun ms(n: Int) = n / 2 * 1000L / rate
+    private fun ms(n: Int) = n / 2 * 1000L / RATE
 
     private var stopAt = 0L
     private var callSeen = inCall
@@ -200,9 +197,9 @@ class Recorder internal constructor(
                 if (!running || m == null) return 0
                 val n = m.read(pcm, 0, pcm.size)
                 val mine = if (n > 0) peak(pcm, n) else 0
-                if (n > 0 && rate == RATE) far?.mix(pcm, n, speaker)
+                if (n > 0) far?.mix(pcm, n, speaker)
                 if (inCall != callSeen) { callSeen = inCall; if (callSeen) route.began() } // a call that comes during a recording by hand is tried at once
-                if (n > 0 && route.mic(ms(n), mine) && callSeen && rate == RATE && both?.alive() == true) tryCall(both, m) // asked with the microphone still open: with no process nothing changes
+                if (n > 0 && route.mic(ms(n), mine) && callSeen && both?.alive() == true) tryCall(both, m) // asked with the microphone still open: with no process nothing changes
                 return n
             }
             if (!running) { // what the process had already captured still comes, for a moment
@@ -228,13 +225,13 @@ class Recorder internal constructor(
 
     /**
      * The microphone again after the call source: a refusal is tried again, soon and then every two seconds, because the driver may still be busy. For as long as the call lasts (a recording that
-     * waits is better than one that ends), and for ten seconds outside one. Always at [rate], which the encoder is set to; 16 kHz is one every phone with a microphone must capture (Android CDD 5.4.1).
+     * waits is better than one that ends), and for ten seconds outside one. Always at [RATE], which the encoder is set to; 16 kHz is one every phone with a microphone must capture (Android CDD 5.4.1).
      */
     private fun patiently(): AudioRecord? {
         val since = SystemClock.elapsedRealtime()
         var pause = 250L
         while (running) {
-            openMic(rate)?.let { interrupted = false; return it }
+            openMic(RATE)?.let { interrupted = false; return it }
             if (SystemClock.elapsedRealtime() - since > 3_000 && !interrupted) { interrupted = true; cut = true; diag("microphone refused for over 3 s", ::all) }
             val most = if (!thread.isAlive) 3_000 else if (inCall) Long.MAX_VALUE else 10_000 // not alive yet: still starting, a failure has to be said soon
             if (SystemClock.elapsedRealtime() - since > most) break
@@ -277,11 +274,11 @@ class Recorder internal constructor(
                                 peakMax = maxOf(peakMax, p)
                                 level = sqrt(p / 32768f)
                                 codec.getInputBuffer(i)!!.put(pcm, 0, n)
-                                codec.queueInputBuffer(i, 0, n, samples * 1_000_000 / rate, 0)
+                                codec.queueInputBuffer(i, 0, n, samples * 1_000_000 / RATE, 0)
                                 samples += n / 2
                             } else {
                                 if (running) { broken = true; diag("recorder read ended with $n", ::all) } // not a stop: mic lost
-                                codec.queueInputBuffer(i, 0, 0, samples * 1_000_000 / rate, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                codec.queueInputBuffer(i, 0, 0, samples * 1_000_000 / RATE, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                                 eosSent = true
                             }
                         }
@@ -292,7 +289,7 @@ class Recorder internal constructor(
                         if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0 && info.size > 0) {
                             val buf = codec.getOutputBuffer(o)!!.apply { position(info.offset); limit(info.offset + info.size) }
                             val frame = ByteArray(info.size).also { buf.get(it) }
-                            out.write(adtsHeader(frame.size, rate, 1) + frame) // one write per frame: a full disk leaves whole frames behind
+                            out.write(adtsHeader(frame.size, RATE, 1) + frame) // one write per frame: a full disk leaves whole frames behind
                         }
                         codec.releaseOutputBuffer(o, false)
                         if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) done = true

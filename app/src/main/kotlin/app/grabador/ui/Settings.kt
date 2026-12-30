@@ -86,7 +86,7 @@ enum class CopyView(val now: Int) { Off(R.string.copy_off), On(R.string.copy_on)
 
 /** Everything technical, in plain words. [server] null = none saved. */
 @Composable
-fun AdvancedScreen(perms: Perms, both: BothView, keys: List<KeyRow>, server: ServerView?, a: AdvancedActions, copies: Map<Copy, CopyView> = emptyMap()) = Page {
+fun AdvancedScreen(perms: Set<Perm>, both: BothView, keys: List<KeyRow>, server: ServerView?, a: AdvancedActions, copies: Map<Copy, CopyView> = emptyMap()) = Page {
     var removing by rememberSaveable { mutableStateOf<Int?>(null) }
     var disconnecting by rememberSaveable { mutableStateOf(false) }
     removing?.let { i -> Ask(stringResource(R.string.key_remove_title), stringResource(R.string.key_remove), { removing = null }, go = { removing = null; a.removeKey(i) }) { Text(stringResource(R.string.key_remove_body)) } }

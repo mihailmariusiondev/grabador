@@ -25,24 +25,6 @@ class Prefs(private val c: Context) {
     val backup: BackupConfig?
         get() = sp.all.let { backupConfig(it["url"] as? String, it["token"] as? String) }
 
-    /**
-     * 1.12.0: the server no longer hands out keys, and the keys typed in the app are the phone's own: what the server had handed out is dropped.
-     * 1.14.0: the phone always transcribes and a server is only where copies go, so "where do the recordings go" and "does the server transcribe" are forgotten;
-     * the server itself stays, as the sync target. Runs once, before anything reads the preferences; typed keys, recordings, texts and receipts stay.
-     */
-    private fun migrate() {
-        val v = sp.getInt("v", 1)
-        if (v >= 3) return
-        synchronized(BACKUP_LOCK) {
-            sp.edit().apply {
-                if (v < 2) remove("cf").remove("gemini").remove("retx_daily").remove("server_keys")
-                remove("storage").remove("server_tx")
-                putInt("v", 3)
-            }.apply()
-        }
-    }
-    init { migrate() }
-
     /** Changing or removing the server forgets nothing else: receipts are per server address, so a new server gets everything. */
     fun configureBackup(value: BackupConfig?) = synchronized(BACKUP_LOCK) {
         if (value != backup || value == null) sp.edit().putString("url", value?.url).putString("token", value?.token).apply()
@@ -168,18 +150,17 @@ class Recs(c: Context) {
 
 /**
  * What was true while recording [id], for its detail screen (recordings made before 1.5.0 have none). [source] = [SOURCE_CALL] (both sides), [SOURCE_MIC] or the two joined by +,
- * [fgs] = how the microphone service started ("direct", or "bubble" when Android refused it until the bubble was visible),
  * [route] = output routes heard, in order, comma-separated (speaker | earpiece | bt | wired | other), [peak] = loudest 16-bit sample (-1 = unknown),
  * [input] = the microphone AudioRecord was really routed to, in order (mic | bt | wired | other): "bt,mic" = it fell back to the phone's own.
  */
-data class Fact(val source: String, val fgs: String, val route: String = "", val peak: Int = -1, val input: String = "", val stopBy: String = "") {
-    fun all() = mapOf("source" to source, "fgs" to fgs, "route" to route, "peak" to peak, "input" to input, "stop_by" to stopBy)
+data class Fact(val source: String, val route: String = "", val peak: Int = -1, val input: String = "", val stopBy: String = "") {
+    fun all() = mapOf("source" to source, "route" to route, "peak" to peak, "input" to input, "stop_by" to stopBy)
 }
 
 class Facts(c: Context) {
     private val sp = c.getSharedPreferences("facts", Context.MODE_PRIVATE)
-    operator fun get(id: String): Fact? = sp.getString(id, null)?.let { JSONObject(it).run { Fact(getString("src"), getString("fgs"), optString("route"), optInt("peak", -1), optString("input"), optString("stop_by")) } }
-    @Synchronized fun put(id: String, f: Fact) = sp.edit().putString(id, JSONObject().put("src", f.source).put("fgs", f.fgs).put("route", f.route).put("peak", f.peak).put("input", f.input).put("stop_by", f.stopBy).toString()).apply()
+    operator fun get(id: String): Fact? = sp.getString(id, null)?.let { JSONObject(it).run { Fact(getString("src"), optString("route"), optInt("peak", -1), optString("input"), optString("stop_by")) } }
+    @Synchronized fun put(id: String, f: Fact) = sp.edit().putString(id, JSONObject().put("src", f.source).put("route", f.route).put("peak", f.peak).put("input", f.input).put("stop_by", f.stopBy).toString()).apply()
     @Synchronized fun update(id: String, f: (Fact) -> Fact) { get(id)?.let { put(id, f(it)) } }
     fun forget(id: String) = sp.edit().remove(id).apply()
 }
@@ -233,7 +214,7 @@ private fun englishNames(codes: List<String>): String {
 }
 
 /**
- * What Gemini is asked: no language is built in, the ones the person speaks are told (measured: this hint stops invented text and garbled mixed phrases).
+ * What Gemini is asked: no language is built in, the ones the person speaks are told (measured: this hint stops invented text and garbled mixed phrases), as the usual ones: any other is written too.
  * [context] is how the piece before ended (its last lines), given to every piece after the first of a recording over an hour.
  */
 fun geminiPrompt(languages: List<String>, context: String = "", ownName: String = "", other: String? = null): String =
@@ -243,7 +224,8 @@ fun geminiPrompt(languages: List<String>, context: String = "", ownName: String 
         "(for example the organisation that answers, \"Operadora\", \"Asesor\"); else by the voice as \"Hombre 1\", \"Mujer 1\", \"Hombre 2\". " +
         "Never guess a name, and keep the same label for the same voice throughout. Do not skip, summarize or translate anything; continue until the audio ends. " +
         "If there is no intelligible speech, output nothing at all; never invent text for silence, music or noise. " +
-        "The speakers use ${englishNames(languages)}" + (if (languages.size > 1) ", possibly mixed in the same sentence." else ".") +
+        "The speakers usually use ${englishNames(languages)}" + (if (languages.size > 1) ", possibly mixed in the same sentence." else ".") +
+        " Any other language they speak is written as it is spoken, in its own script." +
         cleanName(ownName).let { if (it.isEmpty()) "" else " The person who made this recording is $it." } +
         cleanName(other.orEmpty()).let { if (it.isEmpty()) "" else " The other party is saved in contacts as $it." } +
         (if (context.isEmpty()) "" else " This is the next part of the same call, starting at 00:00; keep the speaker names or labels the lines before use. The part before it ended with these lines, which you must not repeat:\n$context")

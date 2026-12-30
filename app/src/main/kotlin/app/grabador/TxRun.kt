@@ -13,19 +13,10 @@ import org.json.JSONObject
  */
 class TxRun(val rec: Library.Rec, val kind: String, private val trigger: String) {
     private val t0 = System.currentTimeMillis()
-    /** Called on every change the screen shows (piece, model, a request sent or answered): [Tx.progress] follows it. */
+    /** Called when [piece] or [retry] changes: [Tx.progress] follows it. */
     @Volatile var onChange: () -> Unit = {}
     /** Pieces this recording should take ([expectedPieces]), for a determinate progress bar. */
     val total = expectedPieces(rec.durationMs)
-    /** The model and key (1-based of [keyCount]) of the request out now, and since when (epoch ms; 0 = no request out: waiting for a turn or between steps). */
-    @Volatile var asking: String? = null
-        private set
-    @Volatile var keyIndex = 0
-        private set
-    @Volatile var keyCount = 0
-        private set
-    @Volatile var sentAt = 0L
-        private set
     private val attempts = JSONArray()
     /** Models this recording was asked on, in order; the last one wrote the text when it ended well. */
     val tried = LinkedHashSet<String>()
@@ -38,12 +29,13 @@ class TxRun(val rec: Library.Rec, val kind: String, private val trigger: String)
     var piece = 0
         set(v) { field = v; pieces = maxOf(pieces, v + 1); onChange() }
 
-    /** A request to [model] with key [index] of [count] goes out now. */
-    fun sending(model: String, index: Int, count: Int) { asking = model; keyIndex = index; keyCount = count; sentAt = System.currentTimeMillis(); onChange() }
+    /** The last request failed, or a pass before this one did: what goes on is another try. */
+    @Volatile var retry = false
+        set(v) { if (field != v) { field = v; onChange() } }
 
     /** One request (or one wait: [result] "cooling"); tokens come from the answer's `usageMetadata` when [body] has it. */
     fun attempt(model: String, key: String?, ms: Long, result: String, http: Int? = null, body: String = "") {
-        sentAt = 0; onChange()
+        if (result != "cooling") retry = result != "ok" && result != "empty" // waiting for a turn says nothing by itself
         val u = runCatching { JSONObject(body).getJSONObject("usageMetadata") }.getOrNull()
         fun n(k: String): Any = u?.takeIf { it.has(k) }?.getInt(k) ?: JSONObject.NULL
         attempts.put(JSONObject().put("model", model).put("key", key ?: JSONObject.NULL).put("piece", piece).put("ms", ms).put("result", result).put("http", http ?: JSONObject.NULL)

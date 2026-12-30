@@ -19,8 +19,8 @@ import org.json.JSONObject
 
 const val GEMINI_API = "https://generativelanguage.googleapis.com/v1beta"
 /**
- * The models in the agreed order (decided 29/12/2026; measured 07-29/12/2026: 3.6 answers in 25 s, 3.8 in 157 s). One model writes a whole recording from start to end; a model that
- * does not finish it (busy, out for the day, a bad answer) hands the WHOLE recording to the next. Limits count per key AND per model; the day resets at midnight Pacific.
+ * The models in the agreed order (decided 29/12/2026; measured 07-29/12/2026: 3.6 answers in 25 s, 3.8 in 157 s). One model at a time writes a recording; a model that
+ * does not finish it (busy, out for the day, a bad answer) hands it to the next, which goes on from the pieces written. Limits count per key AND per model; the day resets at midnight Pacific.
  */
 val GEMINI_MODELS = listOf("gemini-4-hydrogen", "gemini-3.6-flash", "gemini-3.8-flash")
 /** Gap between two requests of one (key, model): each of the models above allows about 5 requests a minute (https://ai.google.dev/gemini-api/docs/rate-limits.md.txt). */
@@ -264,7 +264,6 @@ class Gemini(keys: List<String>, private val ledger: Ledger, private val languag
                 fun all(ms: Long, vararg more: Pair<String, Any?>) = about + mapOf(
                     "model" to model, "key" to mask(k.token), "key_index" to ks.indexOf(k) + 1, "keys" to ks.size, "request" to requests.get(), "bytes" to bytes, "waited_ms" to maxOf(0, wait), "ms" to ms, "cool_until" to ledger.coolUntil(k, model), "refused_until" to ledger.refusedUntil(k), *more,
                 )
-                run?.sending(model, ks.indexOf(k) + 1, ks.size)
                 val (code, answer, header) = try { post(k, model, bytes, body, readMs) } catch (e: IOException) {
                     why = e.toString(); val ms = System.currentTimeMillis() - t0; diag("$line failed ms=$ms ${AppLog.why(e)}") { all(ms, "error" to AppLog.why(e)) }
                     run?.attempt(model, mask(k.token), System.currentTimeMillis() - t0, if (e is java.net.SocketTimeoutException) "timeout" else "lost")

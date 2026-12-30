@@ -43,7 +43,7 @@ class RetranscribeTest {
         assertTrue(Uploads(c)[Uploads.TEXT + key]!!.startsWith("ok:")) // no marker: the receipt is the old text's, and the new bytes do not match it
         assertFalse(Library.deletable(c, name)) // the delete rule waits for the new upload
         assertEquals(listOf("Nu uitați să vă abonați la canal"), java.io.File(Tx.dir(c), "old").listFiles()!!.map { it.readText() })
-        assertTrue(Search.get(c).search("Hola").any { it.name == name })
+        assertTrue(Search.get(c).search("Hola").contains(name))
         Library.forget(c, name)
         assertTrue(java.io.File(Tx.dir(c), "old").listFiles()!!.isEmpty())
     }

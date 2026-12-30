@@ -43,7 +43,7 @@ class SearchBench {
             val lines = mutableListOf("texts=1000 queries=${ms.size} p50=%.2f ms p95=%.2f ms max=%.2f ms".format(p50, p95, ms.last()))
             for ((phrase, q) in known) {
                 for (query in listOf(q, phrase)) {
-                    val top = idx.search(query).firstOrNull()?.name
+                    val top = idx.search(query).firstOrNull()
                     lines += "${if (top == targets[phrase]) "OK " else "BAD"} \"$query\" -> ${top?.takeLast(12)}"
                     assertEquals(query, targets[phrase], top)
                 }

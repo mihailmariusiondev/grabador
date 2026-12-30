@@ -44,12 +44,12 @@ class SetupActions(
 /** The guide. It moves only when the person says so: a step that is done offers «Seguir», one that was refused offers to go on without it. [keys]: how many the phone holds; [first]: the step it opens at. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun SetupScreen(perms: Perms, keys: Int, a: SetupActions, first: Int = 0) = Page {
+fun SetupScreen(perms: Set<Perm>, keys: Int, a: SetupActions, first: Int = 0) = Page {
     var at by rememberSaveable { mutableIntStateOf(first) }
     var asked by rememberSaveable { mutableStateOf(false) } // the button of this step was pressed once
     val go = { to: Int -> asked = false; if (to in Step.entries.indices) at = to else a.close() }
     val step = Step.entries[at]
-    val done = when (step) { Step.Calls -> perms.accessibility; Step.Mic -> perms.mic; Step.Phone -> perms.phone; Step.Text -> keys > 0 }
+    val done = when (step) { Step.Calls -> Perm.Accessibility in perms; Step.Mic -> Perm.Mic in perms; Step.Phone -> Perm.Phone in perms; Step.Text -> keys > 0 }
     BackHandler { go(at - 1) }
     Row(Modifier.fillMaxWidth().heightIn(min = Size.slot).padding(start = Space.xs, end = Space.xl), Arrangement.spacedBy(Space.xs), Alignment.CenterVertically) {
         Pressable(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.back)) { go(at - 1) }

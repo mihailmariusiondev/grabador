@@ -81,7 +81,7 @@ class DeleteTest {
         assertFalse(pos.contains(a)); assertEquals(60_000L, pos.getLong(b, 0)) // a deleted recording leaves no resume position behind
         val id = "0a1b2c3d4e5f"
         assertNull(Tx.text(c, a))
-        assertEquals(listOf(b), Search.get(c).search("hola").map { it.name })
+        assertEquals(listOf(b), Search.get(c).search("hola"))
         assertNull(up[id]); assertNull(up[Uploads.TEXT + id]); assertNull(TxStates(c)[id])
         for (k in listOf(Marks.BT, Marks.EARPIECE, SILENT_PART)) assertEquals(setOf("1a1b2c3d4e5f"), marks[k])
         assertEquals(setOf("1|manual"), marks[Marks.FAILED])

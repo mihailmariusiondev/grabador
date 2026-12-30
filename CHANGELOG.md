@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.6.0
+
+- **A long call's text no longer starts over.** Each finished 30-minute piece is kept: when a model gives up, the next one goes on from there, also after a restart of the app or the phone. A long text may hold pieces of two models. The notification says «Trozo 3 de 6» and, on another try, «reintentando».
+- **A provisional text as soon as you hang up.** If your server makes one as the audio arrives (`<device>/provisional/<name>.txt`; update `receiver.py` first), the app shows it in the recording, marked as provisional, until Gemini's text is whole, and the notification says «Texto provisional listo». Without it nothing changes.
+- **Volver a transcribir** always asks Gemini again, also after the app died while saving; a power cut can no longer leave an empty text; a deleted recording keeps no provisional text.
+- **Any language is written.** The languages chosen in the settings are told to Gemini as the usual ones; anything else said in a call is written as spoken, in its own script.
+- **The internet call right after another one is recorded.** The normal end of a recording could be taken for a fault, and the next internet call, if it came before anything else, was not recorded.
+
+- **The logs of your other apps reach your server too.** An app signed with the same key that keeps a log in the same way (and needs no network of its own) has its files copied to `<device>/log/`, with the half-hourly copy of the log.
+- **Longer texts in the log.** One text of an object is now cut at 16,000 characters, not 2,000.
+- **Less code.** Gone: the second try to start recording through the floating button, the 44.1 kHz microphone (every Android phone records at 16 kHz) and the clean-up of what versions before 1.14 had left behind.
+
 ## 2.5.3
 
 - **Wireless debugging that stays on at home** (**Avanzado › Depuración inalámbrica siempre en casa**, off by default, with «Grabar los dos lados» set up): on a Wi-Fi where it was already allowed it is switched on again when the phone connects, at each start of the app and every 15 minutes, and the app no longer switches it off after its own start. No other Wi-Fi is touched. From a computer: `adb shell settings put global grabador_adb_home 1`.
