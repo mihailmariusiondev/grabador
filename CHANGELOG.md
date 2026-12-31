@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.8.0
+
+- **Settings that say how things are.** Each row tells what happens now, also when it cannot work: «Grabar las llamadas» and the floating button say so when a permission is missing. The permissions that are missing, the guide, the activity, the log, the version and **Texto mientras hablas** are on the first page; **Avanzado** keeps both sides, keys, server, copies and links.
+- **Modo**: as the phone is, always light or always dark.
+- **A copy switched on before its access was given no longer loses what came meanwhile**: what arrives from the moment it is switched on is copied once the access is there.
+- **No «Las llamadas no se graban» for calls you switched off yourself**, so the other notices are seen; a missing permission is still told.
+
 ## 2.7.0
 
 - **Text while you talk** (**Avanzado › Texto mientras hablas**, off by default): a phone call, an internet call or a recording by hand is written while it is being recorded, by a dictation app signed with the same key that offers this (Dicta 1.8.0 or later). The recording is at the top of the list from its start, marked «En curso», and opening it shows the text growing; on an internet call each line says «Yo» or «Otro». When the recording ends, the provisional text or Gemini's takes its place. With a server set up it also gets the text every few seconds, in `<device>/en-directo/<recording id>.txt` (update `receiver.py` first; an older one refuses it and nothing else changes). Without that app, or if it stops, the recording is exactly what it was.

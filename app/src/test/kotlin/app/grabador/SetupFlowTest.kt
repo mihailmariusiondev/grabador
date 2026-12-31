@@ -19,6 +19,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertHasNoClickAction
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -140,29 +142,35 @@ class SetupFlowTest {
 
     private val server = ServerView("https://receiver.example.invalid", ServerResult.Ok)
     private val keys = listOf(KeyRow("AIza…x3Fq", KeyStatus.Works), KeyRow("AIza…9kLm", KeyStatus.Cooling(1_800_000_000_000)))
-    private fun advanced(perms: Perms = all, both: BothView = BothView(BothState.Off), server: ServerView? = null, keys: List<KeyRow> = emptyList(), a: AdvancedActions = AdvancedActions()) = rule.setContent { AppTheme(false) { AdvancedScreen(perms, both, keys, server, a) } }
+    private fun advanced(both: BothView = BothView(BothState.Off), server: ServerView? = null, keys: List<KeyRow> = emptyList(), a: AdvancedActions = AdvancedActions()) = rule.setContent { AppTheme(false) { AdvancedScreen(both, keys, server, a) } }
+    private fun settings(perms: Perms = all, a: SettingsActions = SettingsActions(), liveText: Boolean? = null) = rule.setContent { AppTheme(false) { SettingsScreen(true, "hidden", listOf("es", "ro"), false, perms, a, liveText, version = "9.8.7") } }
     private fun ComposeRule.count(t: String, sub: Boolean = false) = onAllNodes(hasText(t, substring = sub)).fetchSemanticsNodes().size
     private fun press(t: String) = rule.onNode(hasText(t) and hasClickAction()).performClick()
 
-    @Test fun settingsHasFiveRowsAndEachOpensItsOwn() {
+    @Test fun everySettingIsARowThatOpensItsOwn() {
         val did = mutableListOf<String>()
-        rule.setContent { AppTheme(false) { SettingsScreen(true, "hidden", listOf("es", "ro"), false, { did += "back" }, { did += "auto $it" }, { did += "$it" }) { did += "advanced" } } }
-        rule.onAllNodesWithTag("row").assertCountEquals(5)
-        assertEquals(1, rule.count("Español, Rumano")); assertEquals(1, rule.count("Ponlo para salir como «Tú»"))
-        for (t in listOf("Grabar las llamadas", "Botón flotante", "Idiomas de las llamadas", "Tu nombre", "Avanzado")) rule.onNode(hasText(t) and hasClickAction()).performClick()
-        assertEquals(listOf("auto false", "Bubble", "Languages", "Name", "advanced"), did)
+        settings(a = SettingsActions({ did += "back" }, { did += "auto $it" }, { did += "$it" }, { did += "advanced" }, appSettings = { did += "app" }, autostart = { did += "autostart" },
+            liveText = { did += "live $it" }, guide = { did += "guide" }, shareLog = { did += "log" }), liveText = false)
+        rule.onAllNodesWithTag("row").assertCountEquals(13)
+        assertEquals(1, rule.count("Español, Rumano")); assertEquals(1, rule.count("Sin poner: no sales como «Tú»")); assertEquals(1, rule.count("9.8.7"))
+        for (t in listOf("Grabar las llamadas", "Botón flotante", "Idiomas de las llamadas", "Tu nombre", "Texto mientras hablas", "Avanzado", "Modo", "Todo en orden", "Inicio automático", "Abrir la guía", "Actividad", "Enviar registro técnico"))
+            rule.onNode(hasText(t) and hasClickAction()).performScrollTo().performClick()
+        assertEquals(listOf("auto false", "Bubble", "Languages", "Name", "live true", "advanced", "Mode", "app", "autostart", "guide", "Activity", "log"), did)
+        rule.onNode(hasText("Versión")).assertHasNoClickAction()
         rule.onNode(hasText("Grabar las llamadas")).assertIsOn()
     }
 
     @Test fun onlyMissingPermissionsAreListedAndATapAsksForThatOne() {
         val asked = mutableListOf<Perm>()
-        advanced(perms(false, true, true, true, true, true, false), a = AdvancedActions(perm = { asked += it }))
-        assertEquals(0, rule.count("Micrófono")); assertEquals(0, rule.count("Todos concedidos"))
-        press("Accesibilidad"); press("Batería sin límite")
+        settings(perms(false, true, true, true, true, true, false), SettingsActions(perm = { asked += it }, appSettings = { asked.clear() }))
+        assertEquals(0, rule.count("Micrófono")); assertEquals(0, rule.count("Todo en orden"))
+        for (t in listOf("Accesibilidad", "Batería sin restricciones")) rule.onNode(hasText(t) and hasClickAction()).performScrollTo().performClick()
         assertEquals(listOf(Perm.Accessibility, Perm.Battery), asked)
+        rule.onNode(hasText("¿Dice «ajuste restringido»?") and hasClickAction()).performScrollTo().performClick()
+        assertEquals("the app's own settings", emptyList<Perm>(), asked)
     }
 
-    @Test fun completePermissionsAreOneRow() { advanced(); assertEquals(1, rule.count("Todos concedidos")); assertEquals(0, rule.count("Accesibilidad")) }
+    @Test fun completePermissionsAreOneRow() { settings(); assertEquals(1, rule.count("Todo en orden")); assertEquals(0, rule.count("Accesibilidad")); assertEquals(0, rule.count("ajuste restringido", sub = true)) }
 
     @Test fun theLanguagesDialogStopsAtFive() {
         var saved: List<String>? = null
@@ -177,7 +185,7 @@ class SetupFlowTest {
     @Test fun theKeysShowOneRowEachWithTheirStateAndGoOnlyAfterAsking() {
         val did = mutableListOf<String>()
         advanced(keys = keys, a = AdvancedActions(removeKey = { did += "remove $it" }, open = { did += "$it" }))
-        assertEquals(1, rule.count("Funciona")); assertEquals(1, rule.count("Descansa hasta las", sub = true)); assertEquals(1, rule.count("aistudio.google.com/apikey", sub = true)) // and where to get one
+        assertEquals(1, rule.count("Funciona. Toca para quitarla")); assertEquals(1, rule.count("Descansa hasta las", sub = true)); assertEquals(1, rule.count("Otra, por si una descansa"))
         press("AIza…9kLm"); assertEquals(emptyList<String>(), did); rule.onNodeWithText("Quitar").performClick()
         press("Añadir una clave")
         assertEquals(listOf("remove 1", "Key"), did)
@@ -187,7 +195,7 @@ class SetupFlowTest {
         val did = mutableListOf<String>()
         var s by mutableStateOf<ServerView?>(null)
         var copies by mutableStateOf(emptyMap<Copy, CopyView>())
-        rule.setContent { AppTheme(false) { AdvancedScreen(all, BothView(BothState.Off), emptyList(), s, AdvancedActions(removeServer = { did += "removed" }, copy = { did += "$it" }, open = { did += "$it" }), copies) } }
+        rule.setContent { AppTheme(false) { AdvancedScreen(BothView(BothState.Off), emptyList(), s, AdvancedActions(removeServer = { did += "removed" }, copy = { did += "$it" }, open = { did += "$it" }), copies) } }
         assertEquals(1, rule.count("Opcional", sub = true)); assertEquals(0, rule.count("Notificaciones")); press("Conectar un servidor")
         s = server; rule.waitForIdle()
         assertEquals(1, rule.count("receiver.example.invalid")); assertEquals(0, rule.count("Opcional", sub = true))
@@ -217,24 +225,27 @@ class SetupFlowTest {
 
     @Test fun thereIsNothingToShareWithoutAKeyOrAServerAndPasteIsAlwaysThere() {
         val did = mutableListOf<String>()
-        advanced(a = AdvancedActions(paste = { did += "paste" }, shareLog = { did += "log" }, guide = { did += "guide" }))
-        assertEquals(0, rule.count("Compartir ajustes"))
-        press("Pegar configuración"); press("Compartir registro"); press("Abrir la guía")
-        assertEquals(listOf("paste", "log", "guide"), did)
+        advanced(a = AdvancedActions(paste = { did += "paste" }))
+        assertEquals(0, rule.count("Pasar claves y servidor")); assertEquals(1, rule.count("Sin clave no hay texto"))
+        press("Pegar configuración")
+        assertEquals(listOf("paste"), did)
     }
+
+    /** The address of the keys is where a key is typed, also from the guide. A field blinks for ever and no test gets idle over it: the words are checked here, the dialog in [Shots]. */
+    @Test fun theKeyDialogSaysWhereKeysComeFrom() { assertTrue("aistudio.google.com/apikey" in c.getString(R.string.key_hint)) }
 
     /** The both-sides status lives here now: the switch, the one step that is missing, and its button. */
     @Test fun bothSidesSaysItsStateOrTheMissingStep() {
         val did = mutableListOf<String>()
         val a = AdvancedActions(both = BothActions({ did += "set $it" }, { did += "open $it" }, { did += "retry" }, { did += "done" }, { did += "check" }, { did += "home $it" }))
         var v by mutableStateOf(BothView(BothState.Off))
-        rule.setContent { AppTheme(false) { AdvancedScreen(all, v, emptyList(), null, a) } }
+        rule.setContent { AppTheme(false) { AdvancedScreen(v, emptyList(), null, a) } }
         press("Grabar los dos lados")
         v = BothView(BothState.Setup, BothStep.Usb); rule.waitForIdle(); assertEquals(1, rule.count("Paso 4 de 6")); press("Abrir ajustes")
         v = BothView(BothState.Ready, proven = true, net = true); rule.waitForIdle(); assertEquals(1, rule.count("se graban los dos lados", sub = true)); press("Comprobar")
         v = BothView(BothState.Down); rule.waitForIdle(); press("Probar ahora"); press("Grabar los dos lados")
-        assertEquals("not offered", 0, rule.count("siempre en casa", sub = true))
-        v = BothView(BothState.Ready, home = false); rule.waitForIdle(); press("Depuración inalámbrica siempre en casa")
+        assertEquals("not offered", 0, rule.count("desde el servidor", sub = true))
+        v = BothView(BothState.Ready, home = false); rule.waitForIdle(); assertEquals(1, rule.count("Preparado: falta probar en una llamada")); assertEquals(1, rule.count("No se enciende sola")); press("Instalar apps desde el servidor")
         assertEquals(listOf("set true", "open Usb", "check", "retry", "set false", "home true"), did)
     }
 

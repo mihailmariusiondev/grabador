@@ -72,10 +72,9 @@ class ModelTest {
     }
 
     @Test fun fixOrderAndNumber() {
-        assertEquals(Fix.Accessibility, callsFix(false, false, false, false, false))
-        assertEquals(Fix.Service, callsFix(true, false, true, true, true)) // enabled in Settings, not running
-        assertEquals(Fix.Auto, callsFix(true, true, true, true, false))
-        assertNull(callsFix(true, true, true, true, true))
+        assertEquals(Fix.Accessibility, callsFix(false, false, false, false))
+        assertEquals(Fix.Service, callsFix(true, false, true, true)) // enabled in Settings, not running
+        assertNull(callsFix(true, true, true, true))
         assertEquals("+34 612 345 678", formatNumber("+34612345678"))
         assertEquals("+40700001001", formatNumber("+40700001001"))
     }

@@ -52,6 +52,12 @@ class PhoneCopyTest {
         assertEquals(listOf("file_here capturas/new shot.jpg"), told())
     }
 
+    @Test fun whatArrivedWhileTheAccessWasMissingIsNotPast() {
+        put("Download/before.pdf", age = 7_200_000); put("Download/meanwhile.pdf", age = 600_000)
+        assertTrue(PhoneCopy.files(Copy.Downloads, Folders(root), Sent(File(home, "d")), queue, wire, "phone-1", { wifi }, since = System.currentTimeMillis() - 3_600_000))
+        assertEquals(listOf("file_here descargas/meanwhile.pdf"), told()) // switched on an hour ago, the access given now
+    }
+
     @Test fun bigOnesAndVideosWaitForTheWifiAndNothingIsLostWithoutNetwork() {
         pass(Copy.Photos); pass(Copy.Shots)
         put("DCIM/Camera/v.mp4"); put("Pictures/big.jpg", "x".repeat(10_000_001)); put("DCIM/Screenshots/s.jpg")
@@ -87,11 +93,47 @@ class PhoneCopyTest {
         assertEquals(listOf("ya enviado", "otro"), told()); assertEquals(emptyList<String>(), told())
     }
 
+    @Test fun anSmsThatArrivedWhileTheAccessWasMissingIsTold() {
+        val c = ApplicationProvider.getApplicationContext<Context>()
+        org.robolectric.Robolectric.setupContentProvider(Texts::class.java, "sms").rows = listOf(arrayOf<Any>(5L, 1, "600", "antes", 1L), arrayOf<Any>(6L, 1, "600", "mientras", 100L))
+        org.robolectric.Shadows.shadowOf(c as android.app.Application).grantPermissions(android.Manifest.permission.READ_SMS)
+        Prefs(c).configureBackup(backupConfig("https://receiver.example.invalid", "ab12cd34".repeat(4))); Prefs(c).copy(Copy.Sms, true)
+        Prefs(c).copySince(Copy.Sms, 50) // switched on then, the access given after the second one
+        PhoneCopy.pass(c)
+        assertEquals(listOf("mientras"), Notices.queue(c).cut().flatMap { f -> f.readLines().also { f.delete() } }.map { JSONObject(it).getString("text") })
+    }
+
+    @Test fun aCallThatEndsLaterGetsAHigherNumberThanOneThatStartedAfterIt() {
+        val c = ApplicationProvider.getApplicationContext<Context>() // `_id`, type, number, unused, date
+        org.robolectric.Robolectric.setupContentProvider(Texts::class.java, "call_log").rows = listOf(arrayOf<Any>(50L, 3, "600", "", 150L), arrayOf<Any>(51L, 1, "600", "", 90L))
+        org.robolectric.Shadows.shadowOf(c as android.app.Application).grantPermissions(android.Manifest.permission.READ_CALL_LOG)
+        Prefs(c).configureBackup(backupConfig("https://receiver.example.invalid", "ab12cd34".repeat(4))); Prefs(c).copy(Copy.Calls, true)
+        Prefs(c).copySince(Copy.Calls, 100)
+        PhoneCopy.pass(c)
+        assertEquals(listOf("MISSED"), Notices.queue(c).cut().flatMap { f -> f.readLines().also { f.delete() } }.map { JSONObject(it).getString("kind") })
+    }
+
+    @Test fun withoutNetworkAKindJustSwitchedOnOnlyNotesItsPast() {
+        val c = ApplicationProvider.getApplicationContext<Context>()
+        org.robolectric.shadows.ShadowEnvironment.addExternalDir("shared")
+        val sd = android.os.Environment.getExternalStorageDirectory()
+        fun there(path: String) = File(sd, path).apply { parentFile!!.mkdirs(); writeText("x"); setLastModified(System.currentTimeMillis() - 60_000) }
+        Prefs(c).configureBackup(backupConfig("https://receiver.example.invalid", "ab12cd34".repeat(4)))
+        Prefs(c).copy(Copy.Shots, true); Prefs(c).copy(Copy.Downloads, true); Prefs(c).copySince(Copy.Downloads, System.currentTimeMillis() - 3_600_000)
+        File(c.filesDir, "copied/shots").apply { parentFile!!.mkdirs(); writeText("\n") } // screenshots are already going
+        there("DCIM/Screenshots/s.jpg"); there("Download/meanwhile.pdf")
+        org.robolectric.shadows.ShadowLog.clear()
+        assertFalse(PhoneCopy.pass(c))
+        assertEquals("one upload tried", 1, org.robolectric.shadows.ShadowLog.getLogs().count { it.msg.startsWith("file not sent") })
+        assertTrue(File(c.filesDir, "copied/downloads").isFile)
+    }
+
     class Texts : android.content.ContentProvider() {
         var rows: List<Array<Any>> = emptyList()
         override fun onCreate() = true
         override fun query(u: android.net.Uri, p: Array<String>?, s: String?, a: Array<String>?, o: String?) = android.database.MatrixCursor(arrayOf("_id", "type", "address", "body", "date")).apply {
-            rows.filter { (it[0] as Long) > (a?.get(0)?.toLong() ?: 0) }.let { if (o == "_id DESC") it.reversed() else it }.forEach(::addRow)
+            val told = if (s?.startsWith("date") == true) rows.filter { (it[4] as Long) <= a!![0].toLong() } else rows.filter { (it[0] as Long) > (a?.get(0)?.toLong() ?: 0) }
+            told.let { if (o == "_id DESC") it.reversed() else it }.forEach(::addRow)
         }
         override fun getType(u: android.net.Uri) = null
         override fun insert(u: android.net.Uri, v: android.content.ContentValues?) = null

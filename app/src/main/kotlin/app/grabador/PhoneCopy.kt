@@ -112,6 +112,7 @@ internal object PhoneCopy {
     /** Switches [k] on or off; switched on again, what came meanwhile is past too. */
     fun set(c: Context, k: Copy, on: Boolean) {
         Prefs(c).copy(k, on)
+        if (on) Prefs(c).copySince(k, System.currentTimeMillis()) // the access may come much later: what arrives until then is not past
         watch(c)
         io.execute { runCatching { if (k != Copy.Notices) synchronized(passing) { sent(c, k).forget() } }.onFailure { diag("the past of a copy could not be forgotten", it) } } // a pass that runs now ends first
         soon(c)
@@ -155,15 +156,15 @@ internal object PhoneCopy {
         for (k in Copy.entries) if (k != Copy.Notices && on(p, k) && allowed(c, k) && !gone()) runCatching {
             val s = sent(c, k)
             if (!k.files) lines(c, k)
-            else if (ok || !s.started) ok = files(k, Folders(Environment.getExternalStorageDirectory()), s, Notices.queue(c), wire, p.device, { wifi(c) }, { gone() || !p.copies(k) }) { soon(c, 5_000) } && ok // without network the past of a kind just switched on is noted all the same
+            else if (ok || !s.started) ok = files(k, Folders(Environment.getExternalStorageDirectory()), s, Notices.queue(c), wire, p.device, { wifi(c) }, { !ok || gone() || !p.copies(k) }, since = p.copySince(k)) { soon(c, 5_000) } && ok // without network the past of a kind just switched on is noted all the same
         }.onFailure { diag("copying ${k.name} failed", it) }
         return@synchronized Notices.send(c, gone) && ok
     }
 
     /** The new files of [k]: one line each once the server has it. False when the server did not answer: the rest waits for the next pass. */
-    internal fun files(k: Copy, all: Folders, sent: Sent, queue: NoticeQueue, wire: Wire, device: String?, wifi: () -> Boolean, stopped: () -> Boolean = { false }, now: Long = System.currentTimeMillis(), again: () -> Unit = {}): Boolean {
+    internal fun files(k: Copy, all: Folders, sent: Sent, queue: NoticeQueue, wire: Wire, device: String?, wifi: () -> Boolean, stopped: () -> Boolean = { false }, now: Long = System.currentTimeMillis(), since: Long = Long.MAX_VALUE, again: () -> Unit = {}): Boolean {
         val found = all.list(k)
-        if (!sent.started) { sent.add(found.map { it.id } + "") ; return true } // what is here today is its past
+        if (!sent.started) sent.add(found.filter { it.modified <= since }.map { it.id } + "") // what was there when it was switched on is its past
         val new = found.filter { it.id !in sent }.sortedBy { it.modified }
         if (new.any { now - it.modified in 0 until SETTLE_MS }) again()
         for (f in new) {
@@ -192,15 +193,15 @@ internal object PhoneCopy {
 
     private fun row(type: String, f: PhoneFile) = JSONObject().put("type", type).put("dest", f.folder).put("name", f.file.name).put("size", f.size)
 
-    /** New SMS or calls, by the number Android gives each: the first pass only notes the last one. */
+    /** New SMS or calls, by the number Android gives each. The first pass marks as told what is dated before the switch: by date, as the numbers do not follow it (a call gets its own when it ends). */
     private fun lines(c: Context, k: Copy) {
         val sent = sent(c, k)
         val uri = if (k == Copy.Sms) Telephony.Sms.CONTENT_URI else CallLog.Calls.CONTENT_URI
         val p = Prefs(c)
         if (!sent.started) {
-            p.lastRow(k, c.contentResolver.query(uri, arrayOf("_id"), null, null, "_id DESC")?.use { if (it.moveToFirst()) it.getLong(0) else 0 } ?: return)
-            sent.add(listOf(""))
-            return
+            val past = c.contentResolver.query(uri, arrayOf("_id"), "date <= ?", arrayOf(p.copySince(k).toString()), null)?.use { q -> List(q.count) { q.moveToPosition(it); q.getString(0) } } ?: return
+            p.lastRow(k, 0)
+            sent.add(past + "")
         }
         c.contentResolver.query(uri, null, "_id > ?", arrayOf(p.lastRow(k).toString()), "_id ASC")?.use { q ->
             var whole = true // everything up to here is told: the next look starts after it

@@ -145,8 +145,12 @@ class Shots {
     }
 
     @Composable
-    private fun Advanced(perms: Perms = s.all, both: BothView = BothView(BothState.Off), keys: List<KeyRow> = listOf(KeyRow("AIza…x3Fq", KeyStatus.Works), KeyRow("AIza…9kLm", KeyStatus.Refused)), server: ServerView? = ServerView("https://copias.example.invalid", ServerResult.Ok)) =
-        Phone { AdvancedScreen(perms, both, keys, server, AdvancedActions()) }
+    private fun Advanced(both: BothView = BothView(BothState.Off), keys: List<KeyRow> = listOf(KeyRow("AIza…x3Fq", KeyStatus.Works), KeyRow("AIza…9kLm", KeyStatus.Refused)), server: ServerView? = ServerView("https://copias.example.invalid", ServerResult.Ok), copies: Map<Copy, CopyView> = emptyMap()) =
+        Phone { AdvancedScreen(both, keys, server, AdvancedActions(), copies) }
+
+    @Composable
+    private fun Settings(perms: Perms = s.all, auto: Boolean = true, bubble: String = "calls", liveText: Boolean? = true) =
+        Phone { SettingsScreen(auto, bubble, listOf("es"), true, perms, SettingsActions(), liveText, version = "2.7.0") }
 
     private val screens: List<Pair<String, @Composable () -> Unit>> = listOf(
         "01-home" to @Composable { Home() },
@@ -159,7 +163,7 @@ class Shots {
         "36-live-empty" to @Composable { Live("") },
         "05-detail-playing" to @Composable { Detail(player = PlayerUi(true, 86_000, 192_000)) },
         "06-attention" to @Composable { Home(s.quiet, issue = Issue.Calls) },
-        "07-settings" to @Composable { Phone { SettingsScreen(true, "calls", listOf("es"), true, {}, {}, {}, {}) } },
+        "07-settings" to @Composable { Settings() },
         "08-setup" to @Composable { Phone { SetupScreen(perms(true, false, false, false, false, false, false), 0, SetupActions(), 1) } },
         "09-search" to @Composable { Home(query = "jueves", found = listOf(Found(s.workshop, moments(script.turns, "jueves")))) },
         "11-advanced" to @Composable { Advanced() },
@@ -181,8 +185,19 @@ class Shots {
         "24-setup-phone" to @Composable { Phone { SetupScreen(perms(true, true, false, false, false, false, false), 0, SetupActions(), 2) } },
         "25-setup-text" to @Composable { Phone { SetupScreen(s.all, 0, SetupActions(), 3) } },
         "26-setup-done" to @Composable { Phone { SetupScreen(s.all, 1, SetupActions(), 3) } },
-        "27-advanced-missing" to @Composable { Advanced(perms(false, true, true, false, true, true, false), keys = emptyList(), server = null) },
+        "27-advanced-missing" to @Composable { Advanced(keys = emptyList(), server = null) },
+        "37-settings-missing" to @Composable { Settings(perms(false, false, false, false, false, false, false), bubble = "always", liveText = null) },
+        "38-advanced-all" to @Composable {
+            Advanced(
+                BothView(BothState.Ready, net = true, home = true),
+                listOf(KeyRow("AIza…x3Fq", KeyStatus.Works), KeyRow("AIza…9kLm", KeyStatus.Cooling(1_800_000_000_000)), KeyRow("AIza…Qw2e", KeyStatus.Untested)),
+                copies = mapOf(Copy.Notices to CopyView.On, Copy.Shots to CopyView.On, Copy.Photos to CopyView.On, Copy.Downloads to CopyView.On, Copy.Sms to CopyView.NoAccess),
+            )
+        },
     ) + Issue.entries.drop(1).map { i -> "30-notice-${i.name.lowercase()}" to @Composable { Home(s.quiet, issue = i) } }
+
+    /** The settings screens: rows as tall as their own words need. */
+    private val SETTINGS = listOf("07", "11", "27", "37", "38")
 
     /** Texts that may lose their end: a name or a sentence longer than its row, whose whole is one tap away. */
     private val long = setOf("Un nombre de contacto bastante largo", "Banco Ejemplo (tarjetas)", "Antes del 15 de enero · Mandar el contrato firmado", "Antes del 15 de enero\nMandar el contrato firmado", s.odd[3].words)
@@ -206,7 +221,7 @@ class Shots {
         val px = rule.density.density
         fun nodes(tag: String) = rule.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes()
         fun place(tag: String) = nodes(tag).firstOrNull()?.boundsInRoot?.run { Rect(left / px, top / px, right / px, bottom / px) }
-        if (!name.startsWith("04") && !name.startsWith("20")) nodes("row").map { it.size.height }.let { assertTrue("rows differ $it", it.distinct().size <= 1) }
+        if (name.take(2) !in listOf("04", "20") + SETTINGS) nodes("row").map { it.size.height }.let { assertTrue("rows differ $it", it.distinct().size <= 1) }
         rule.onAllNodes(hasClickAction() or SemanticsMatcher.keyIsDefined(SemanticsActions.SetProgress)).fetchSemanticsNodes().forEach {
             // a row half under the edge is clipped, not small: its own size counts too
             val w = maxOf(it.touchBoundsInRoot.width, it.size.width.toFloat()) / px; val h = maxOf(it.touchBoundsInRoot.height, it.size.height.toFloat()) / px
@@ -221,7 +236,6 @@ class Shots {
         val w = root.width / px; val h = root.height / px
         if (scale == 1f && nodes("dock").isNotEmpty()) { val end = minOf(w, (w + 640) / 2); assertEquals("dock", Rect(w - end, h - 112, end, h - 24), place("dock")); assertEquals("button", Rect(end - 72, h - 96, end - 16, h - 40), place("main")) }
         if (rule.onAllNodesWithContentDescription("Buscar en lo que se dijo").fetchSemanticsNodes().isNotEmpty()) place("row")?.let { if (scale == 1f && h > 480 && nodes("ongoing").isEmpty()) assertEquals("the list moved", 192f, it.top, .5f) }
-        if (name == "07-settings" && scale == 1f && h >= 800) assertTrue("settings scroll", rule.onAllNodes(hasScrollAction()).fetchSemanticsNodes().all { it.config[SemanticsProperties.VerticalScrollAxisRange].maxValue() == 0f })
     }
 
     /** Android 12 and 13 enlarge every size alike; from 14 the large ones grow less. */
@@ -237,12 +251,18 @@ class Shots {
     @Test @Config(qualifiers = "w320dp-h640dp-port-xhdpi") fun small() = all("-small", cuts = false)
     @Test fun font200() = all("-font200", scale = 2f, linear = true, cuts = false)
     @Test @Config(qualifiers = "w800dp-h360dp-land-xhdpi") fun onItsSide() = all("-land") { it.take(2) in listOf("01", "03", "04", "09") }
-    @Test @Config(qualifiers = "w360dp-h1500dp-port-xxhdpi") fun advancedWhole() = all("-whole") { it.take(2) in listOf("11", "27") }
+    @Test @Config(qualifiers = "w360dp-h1800dp-port-xhdpi") fun settingsWhole() = all("-whole") { it.take(2) in SETTINGS }
+    @Test @Config(qualifiers = "w360dp-h1800dp-port-xhdpi") fun settingsWholeDark() = all("-whole-dark", dark = true) { it.take(2) in SETTINGS }
+    @Test @Config(qualifiers = "w360dp-h3600dp-port-xhdpi") fun settingsWholeHuge() = all("-whole-font200", scale = 2f, linear = true, cuts = false) { it.take(2) in SETTINGS }
+    @Test @Config(qualifiers = "w360dp-h3600dp-port-xhdpi") fun settingsWholeHugeDark() = all("-whole-font200-dark", dark = true, scale = 2f, linear = true, cuts = false) { it.take(2) in SETTINGS }
+
+    @Test fun mode() = dialog("49-mode") { ModeDialog("auto", {}, {}) }
+    @Test @Config(fontScale = 2f) fun modeDarkHuge() = dialog("49-mode-dark-font200", dark = true) { ModeDialog("auto", {}, {}) }
 
     // --- both sides, menus and dialogs: a window of their own ---
 
-    private fun dialog(name: String, act: () -> Unit = {}, content: @Composable () -> Unit) {
-        rule.setContent { AppTheme(false, content) }
+    private fun dialog(name: String, act: () -> Unit = {}, dark: Boolean = false, content: @Composable () -> Unit) {
+        rule.setContent { AppTheme(dark, content) }
         act()
         rule.waitForIdle()
         rule.onNode(isDialog() or isPopup()).captureRoboImage(File(out, "$name.png").path)
@@ -264,15 +284,16 @@ class Shots {
     @Test fun activity() = dialog("48-activity") { ActivityDialog(listOf(s.workshop to Up.Failed("HTTP 500"), s.note to Up.Pending), listOf(Feed.Event(1_796_130_000_000, Feed.TX_OK, ""), Feed.Event(1_796_129_000_000, Feed.SAVED, "manual")), {}) }
 
     /** A field blinks its caret for ever: the clock is moved by hand. */
-    private fun field(name: String, content: @Composable () -> Unit) {
+    private fun field(name: String, dark: Boolean = false, content: @Composable () -> Unit) {
         var open by mutableStateOf(false)
-        rule.setContent { AppTheme(false) { if (open) content() } }
+        rule.setContent { AppTheme(dark) { if (open) content() } }
         rule.mainClock.autoAdvance = false
         rule.runOnUiThread { open = true; androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications() }
         rule.mainClock.advanceTimeBy(500)
         rule.onNode(isDialog()).captureRoboImage(File(out, "$name.png").path)
     }
     @Test fun key() = field("52-key") { KeyDialog({}, {}) }
+    @Test @Config(fontScale = 2f) fun keyDarkHuge() = field("52-key-dark-font200", dark = true) { KeyDialog({}, {}) }
     @Test fun server() = field("53-server") { ServerDialog("https://copias.example.invalid", { _, _, _ -> }, {}) }
     @Test fun ownName() = field("54-name") { NameDialog("Persona Ejemplo", {}, {}) }
 

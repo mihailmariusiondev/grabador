@@ -88,11 +88,12 @@ fun dated(day: String, rest: String): AnnotatedString = buildAnnotatedString {
 /**
  * The row of every list. Always the same parts in the same places: glyph, name, time, and what there is to know under them; no state changes the height. [lines] is the same for a whole list.
  * TalkBack reads it as one sentence with one action, [action]; without [onClick] it only informs. [checked] makes it a switch.
+ * [fit]: a settings row, whose words are read to the end: as tall as they are, whatever [lines] and [nameLines] say.
  */
 @Composable
 fun Line(
     glyph: ImageVector, says: String?, name: String, line: AnnotatedString, first: Boolean, last: Boolean, modifier: Modifier = Modifier, end: String? = null,
-    glyphColor: Color = colors.onSurfaceVariant, lines: Int = 1, nameLines: Int = 1, action: String? = null, checked: Boolean? = null, goes: Boolean = false, onClick: (() -> Unit)? = null,
+    glyphColor: Color = colors.onSurfaceVariant, lines: Int = 1, nameLines: Int = 1, action: String? = null, checked: Boolean? = null, goes: Boolean = false, fit: Boolean = false, onClick: (() -> Unit)? = null,
 ) = Row(
     modifier.fillMaxWidth().testTag("row").clip(Radius.piece(first, last)).background(colors.surfaceContainerLowest).then(
         if (checked != null) Modifier.toggleable(checked, role = Role.Switch) { onClick?.invoke() }
@@ -101,16 +102,16 @@ fun Line(
 ) {
     // the line's height as it is drawn: Android scales large sizes less than small ones, and a line height goes with its text
     val (firstLine, otherLine) = with(LocalDensity.current) { Type.strong.fontSize.toDp() * 1.5f to Type.small.fontSize.toDp() * (20 / 14f) }
-    val room = if (nameLines == 1) 0.dp else firstLine * nameLines + otherLine * (if (end != null && huge) lines + 1 else lines) + 1.dp // what a shorter name leaves goes to the foot of the row
+    val room = if (nameLines == 1 || fit) 0.dp else firstLine * nameLines + otherLine * (if (end != null && huge) lines + 1 else lines) + 1.dp // what a shorter name leaves goes to the foot of the row
     Box(Modifier.size(Size.glyph, firstLine), Alignment.Center) { Icon(glyph, says, Modifier.size(Size.glyph), glyphColor) }
     Spacer(Modifier.width(Space.m))
     Column(Modifier.weight(1f).heightIn(min = room)) {
         Row {
-            Text(name, Modifier.weight(1f).alignByBaseline(), maxLines = nameLines, overflow = TextOverflow.Ellipsis, style = Type.strong)
+            Text(name, Modifier.weight(1f).alignByBaseline(), maxLines = if (fit) Int.MAX_VALUE else nameLines, overflow = TextOverflow.Ellipsis, style = Type.strong)
             if (end != null && !huge) Text(end, Modifier.padding(start = Space.s).alignByBaseline(), colors.onSurfaceVariant, maxLines = 1, style = Type.small)
         }
         if (end != null && huge) Text(end, color = colors.onSurfaceVariant, maxLines = 1, style = Type.small)
-        Text(line, color = colors.onSurfaceVariant, minLines = lines, maxLines = lines, overflow = TextOverflow.Ellipsis, style = Type.small)
+        Text(line, color = colors.onSurfaceVariant, minLines = if (fit) 1 else lines, maxLines = if (fit) Int.MAX_VALUE else lines, overflow = TextOverflow.Ellipsis, style = Type.small)
     }
     if (checked != null) Switch(checked, null, Modifier.padding(start = Space.m).align(Alignment.CenterVertically))
     else if (goes) Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, Modifier.padding(start = Space.m).size(Size.icon).align(Alignment.CenterVertically), colors.onSurfaceVariant)

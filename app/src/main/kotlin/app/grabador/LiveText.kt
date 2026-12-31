@@ -232,14 +232,19 @@ internal class LiveText(
             )
         }
 
+        /** The dictation app's live service. Any app can claim the action, so only one signed with this key counts. */
+        private fun service(c: Context) = c.packageManager.queryIntentServices(Intent(ACTION), 0).mapNotNull { it.serviceInfo }
+            .firstOrNull { c.packageManager.checkSignatures(it.packageName, c.packageName) == PackageManager.SIGNATURE_MATCH }
+
+        /** There is a dictation app that can write it. */
+        fun there(c: Context) = service(c) != null
+
         /**
          * One session of the dictation app's live service, for a side that begins at [fromMs]; null = there is none that can (not installed, an older one, it does not answer).
-         * Any app can claim the action, so the sound of a call goes only to one signed with this key. Not for the main thread.
+         * The sound of a call goes only to [service]. Not for the main thread.
          */
         fun connect(c: Context, fromMs: Long): Ear? {
-            val pm = c.packageManager
-            val s = pm.queryIntentServices(Intent(ACTION), 0).mapNotNull { it.serviceInfo }
-                .firstOrNull { pm.checkSignatures(it.packageName, c.packageName) == PackageManager.SIGNATURE_MATCH } ?: return null
+            val s = service(c) ?: return null
             val got = ArrayBlockingQueue<IBinder>(1)
             val bound = object : ServiceConnection {
                 override fun onServiceConnected(n: ComponentName, b: IBinder) { got.offer(b) }

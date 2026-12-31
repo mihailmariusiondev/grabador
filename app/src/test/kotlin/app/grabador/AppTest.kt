@@ -35,6 +35,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -153,14 +154,15 @@ class AppTest {
     @Test fun theRecordingBeingWrittenIsOnTheListOpensAndBecomesTheRecording() {
         @Suppress("UNCHECKED_CAST") fun <T> state(name: String) = GrabadorService::class.java.getDeclaredField("$name\$delegate").apply { isAccessible = true }.get(null) as androidx.compose.runtime.MutableState<T>
         val live = state<Live?>("live"); val said = state<Pair<String, String>?>("said")
+        dictationApp()
         fun shows(t: String) = rule.onAllNodesWithText(t, substring = true).fetchSemanticsNodes().isNotEmpty()
         val id = "a1b2c3d4e5f6"
         try {
             give(); open()
-            tap("Ajustes"); press("Avanzado"); assertEquals(false, Prefs(app).liveText)
-            rule.onNodeWithText("En directo").performScrollTo(); assertTrue(seen("Texto mientras hablas")); press("En directo")
-            assertTrue(Prefs(app).liveText); assertTrue(seen("Con la app de dictado"))
-            back(); back(); assertTrue(atHome()); assertEquals(0, count("En curso"))
+            tap("Ajustes"); assertEquals(false, Prefs(app).liveText); assertTrue(seen("Llega al terminar"))
+            row("Texto mientras hablas")
+            assertTrue(Prefs(app).liveText); assertTrue(seen("Lo escribe la app de dictado"))
+            back(); assertTrue(atHome()); assertEquals(0, count("En curso"))
             said.value = id to ""; live.value = Live(id, "entrante", android.os.SystemClock.elapsedRealtime(), "+34915009999")
             settle { seen("En curso") }
             assertTrue(shows("tócala para ver el texto"))
@@ -178,11 +180,110 @@ class AppTest {
         } finally { live.value = null; said.value = null; LiveText.file(app, id).delete() }
     }
 
-    @Test fun theGuideOpenedFromAdvancedGoesBackThere() {
-        give(); open(); tap("Ajustes"); press("Avanzado")
-        rule.onNodeWithText("Abrir la guía").performScrollTo(); press("Abrir la guía")
+    @Test fun theGuideOpenedFromSettingsGoesBackThere() {
+        give(); open(); tap("Ajustes")
+        row("Abrir la guía")
         assertTrue(seen("1 de 4")); press("Seguir"); assertTrue(seen("2 de 4"))
         back(); assertTrue(seen("1 de 4")); back(); assertTrue(seen("Avanzado")) // one step each
+    }
+
+    // --- the settings say what happens ---
+
+    /** A row further down than the screen: scrolled to, then pressed. */
+    private fun row(name: String) { rule.onNode(hasText(name) and hasClickAction()).performScrollTo(); press(name) }
+
+    /** A dictation app with its live service, signed like this one. */
+    private fun dictationApp() {
+        val pm = shadowOf(app.packageManager)
+        val key = arrayOf(android.content.pm.Signature("aa"))
+        pm.getInternalMutablePackageInfo(app.packageName).signatures = key
+        pm.installPackage(android.content.pm.PackageInfo().apply { packageName = "app.dictado"; signatures = key; applicationInfo = android.content.pm.ApplicationInfo().also { it.packageName = "app.dictado" } })
+        val service = android.content.ComponentName("app.dictado", "app.dictado.Live")
+        pm.addServiceIfNotPresent(service).exported = true
+        pm.addIntentFilterForService(service, android.content.IntentFilter("app.grabador.action.LIVE"))
+    }
+
+    /** Everything Android can be asked for, given. */
+    private fun giveAll() {
+        give()
+        shadowOf(app).grantPermissions(Manifest.permission.READ_MEDIA_AUDIO, Manifest.permission.POST_NOTIFICATIONS)
+        shadowOf(app.getSystemService(android.os.PowerManager::class.java)).setIgnoringBatteryOptimizations(app.packageName, true)
+    }
+
+    /** Robolectric has no shared storage until it is given one, and asking for the access to it fails. */
+    private fun storage() { org.robolectric.shadows.ShadowEnvironment.addExternalDir("shared") }
+
+    private fun filesAccess(given: Boolean) = shadowOf(app.getSystemService(android.app.AppOpsManager::class.java))
+        .setMode("android:manage_external_storage", app.applicationInfo.uid, app.packageName, if (given) android.app.AppOpsManager.MODE_ALLOWED else android.app.AppOpsManager.MODE_ERRORED)
+
+    private val server = backupConfig("https://copias.example.invalid", "p".repeat(64))
+
+    @Test fun theCallsAndTheButtonPromiseNothingWithoutAccessibility() {
+        Prefs(app).bubble = "always"
+        shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO, Manifest.permission.READ_PHONE_STATE)
+        open(); if (seen("1 de 4")) back(); tap("Ajustes")
+        assertEquals(0, count("Todas, siempre")); assertEquals(0, count("Siempre a la vista"))
+        assertTrue(seen("No puede: mira Permisos")); assertTrue(seen("No puede: falta Accesibilidad"))
+    }
+
+    @Test fun withTheCallsOffTheButtonStillRecordsThem() {
+        give(); Prefs(app).auto = false
+        open(); tap("Ajustes")
+        assertEquals(0, count("Ninguna: solo notas de voz")); assertTrue(seen("Solo si pulsas grabar"))
+    }
+
+    @Test fun callsSwitchedOffByThePersonHideNoOtherNotice() {
+        give(); Prefs(app).apply { auto = false; geminiKeys = emptyList() }
+        open()
+        assertTrue(seen("Falta la clave para tener el texto")); assertEquals(0, count("Las llamadas no se graban"))
+    }
+
+    @Test fun withoutTheDictationAppThereIsNoLiveTextSwitch() {
+        give(); open(); tap("Ajustes"); assertEquals(0, count("Texto mientras hablas"))
+        row("Avanzado"); assertEquals(0, count("Texto mientras hablas")); assertEquals(0, count("En directo"))
+    }
+
+    @Test fun aCopyWithoutItsAccessIsNotAllInOrderAndATapOnlyAsksForIt() {
+        giveAll(); storage(); filesAccess(false); Prefs(app).apply { configureBackup(server); copy(Copy.Photos, true) }
+        open(); tap("Ajustes")
+        assertEquals(0, count("Todo en orden")); assertEquals(0, count("Todos concedidos"))
+        row("Avanzado"); assertTrue(seen("Falta el permiso: toca para darlo"))
+        row("Fotos y vídeos")
+        assertTrue("still on", Prefs(app).copies(Copy.Photos))
+        filesAccess(true); leaveAndComeBack()
+        assertTrue("given: it stays on", Prefs(app).copies(Copy.Photos))
+    }
+
+    @Test fun aCopyWhoseAccessIsRefusedGoesOff() {
+        giveAll(); Prefs(app).apply { configureBackup(server); copy(Copy.Sms, true) }
+        open(); tap("Ajustes"); row("Avanzado"); row("SMS")
+        leaveAndComeBack() // Android's question, answered no, or not even shown
+        assertFalse(Prefs(app).copies(Copy.Sms)); assertEquals(0, count("Falta el permiso: toca para darlo"))
+    }
+
+    private fun leaveAndComeBack() { scenario!!.moveToState(androidx.lifecycle.Lifecycle.State.STARTED); scenario!!.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED); settle() }
+
+    @Test fun aCopyThatHoldsVideosForWifiAndALinkWithThePasswordSaySo() {
+        giveAll(); storage(); filesAccess(true)
+        Prefs(app).apply { configureBackup(server); geminiKeys = listOf("AIza" + "a".repeat(35)); copy(Copy.Photos, true); copy(Copy.Downloads, true) }
+        open(); tap("Ajustes"); row("Avanzado")
+        assertEquals(1, count("Lo nuevo; vídeos, con wifi")); assertEquals(1, count("Lo nuevo; más de 10 MB, con wifi"))
+        assertEquals(0, count("Un enlace con tus claves")); assertEquals(1, count("Un enlace con claves y contraseña"))
+    }
+
+    @Test fun bothSidesAreNotPromisedBeforeTheyAreThere() {
+        app.getSharedPreferences("both", 0).edit().putBoolean("on", true).commit()
+        try {
+            give(); open(); tap("Ajustes"); row("Avanzado")
+            assertEquals(0, count("También con auriculares")); assertEquals(0, count("Sí, también con auriculares"))
+            assertTrue(seen("Ahora, solo el micrófono"))
+        } finally { Both.off() }
+    }
+
+    @Test fun theModeChosenShowsInItsRow() {
+        give(); open(); tap("Ajustes"); row("Modo")
+        assertEquals(1, dialogs()); press("Oscuro"); settle { seen("Siempre oscuro") }
+        assertEquals("dark", app.getSharedPreferences("grabador", 0).getString("mode", null)); assertEquals(0, dialogs())
     }
 
     // --- Back ---

@@ -116,7 +116,7 @@ internal object Both : CallAudio {
     private const val PAIRING_TIME = "adb_allowed_connection_time" // hidden too: ms a pairing lasts, 7 days when unset, 0 = no end (AdbDebuggingManager.getAllowedConnectionTime)
     private const val LATE = "late" // the app asked for wireless debugging and has not turned it off yet: it is on, or Android has the question on the screen
     private const val PENDING = "pending" // the start of the phone (BOOT_COUNT) in which Android's question was left without an answer: it may still get one, where the switch would not show it ([held])
-    private const val HOME = "grabador_adb_home" // «Depuración inalámbrica siempre en casa»; among Android's settings so that adb can switch it too: settings put global grabador_adb_home 1
+    private const val HOME = "grabador_adb_home" // «Instalar apps desde el servidor»; among Android's settings so that adb can switch it too: settings put global grabador_adb_home 1
     private const val HOMES = "homes" // the access points where wireless debugging was allowed; Android keeps its own list by the same, and asks on any other
     private const val PAIRING = "_adb-tls-pairing._tcp"
     private const val LOG = "/data/local/tmp/grabador_call.log"

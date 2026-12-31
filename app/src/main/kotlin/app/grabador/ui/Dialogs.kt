@@ -61,6 +61,11 @@ fun BubbleDialog(current: String, close: () -> Unit, save: (String) -> Unit) = A
     for (b in BUBBLES) Choice(stringResource(bubbleRes(b)), Modifier.selectable(b == current, role = Role.RadioButton) { save(b); close() }) { RadioButton(b == current, null) }
 }
 
+@Composable
+fun ModeDialog(current: String, close: () -> Unit, save: (String) -> Unit) = Ask(stringResource(R.string.mode_row), stringResource(R.string.cancel), close, no = false, go = close) {
+    for (m in MODES) Choice(stringResource(modeRes(m)), Modifier.selectable(m == current, role = Role.RadioButton) { save(m); close() }) { RadioButton(m == current, null) }
+}
+
 /** The languages of the person's calls: tick one to five; the names come from the phone. */
 @Composable
 fun LanguagesDialog(selected: List<String>, close: () -> Unit, save: (List<String>) -> Unit) {

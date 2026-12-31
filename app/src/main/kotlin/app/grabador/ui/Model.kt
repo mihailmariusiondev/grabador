@@ -129,14 +129,13 @@ fun goodbye(up: Up, textUp: Up?, busy: Boolean, backup: Boolean) = when {
 }
 
 /** What stops the calls from being recorded, in the order the user has to fix it. [Service]: enabled in Settings but not running. */
-enum class Fix { Accessibility, Service, Mic, Phone, Auto }
+enum class Fix { Accessibility, Service, Mic, Phone }
 
-fun callsFix(accessibility: Boolean, connected: Boolean, mic: Boolean, phone: Boolean, auto: Boolean): Fix? = when {
+fun callsFix(accessibility: Boolean, connected: Boolean, mic: Boolean, phone: Boolean): Fix? = when {
     !accessibility -> Fix.Accessibility
     !connected -> Fix.Service
     !mic -> Fix.Mic
     !phone -> Fix.Phone
-    !auto -> Fix.Auto
     else -> null
 }
 

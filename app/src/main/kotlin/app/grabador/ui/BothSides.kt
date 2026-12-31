@@ -11,7 +11,7 @@ import androidx.compose.ui.semantics.*
 import app.grabador.*
 import app.grabador.R
 
-/** «Grabar los dos lados» as the screens draw it. [old], [net], [proven]: see [BothFacts]. [stuck]: switched off, but the process would not end. [step]: what is missing. [stays]: switched off, but these debugging switches are still on. [halfway]: the setup has not got its permission yet and wireless debugging is on: left like this, it stays on. [checked]: the answer of «Comprobar», null = not asked. [home]: the switch «Depuración inalámbrica siempre en casa», null = not offered. */
+/** «Grabar los dos lados» as the screens draw it. [old], [net], [proven]: see [BothFacts]. [stuck]: switched off, but the process would not end. [step]: what is missing. [stays]: switched off, but these debugging switches are still on. [halfway]: the setup has not got its permission yet and wireless debugging is on: left like this, it stays on. [checked]: the answer of «Comprobar», null = not asked. [home]: the switch «Instalar apps desde el servidor», null = not offered. */
 class BothView(val state: BothState, val step: BothStep? = null, val stays: Stays? = null, val halfway: Boolean = false, val xiaomi: Boolean = false, val checking: Boolean = false, val checked: Checked? = null, val old: Boolean = false, val net: Boolean = false, val proven: Boolean = false, val stuck: Boolean = false, val home: Boolean? = null)
 
 /** What the self-check found: the process opened the call's audio, there is no process, a recording is using it, or it answered with an error ([detail], a code). */

@@ -2,6 +2,7 @@ package app.grabador
 
 import android.Manifest
 import android.app.Activity
+import android.app.UiModeManager
 import android.content.*
 import android.content.pm.PackageManager
 import android.net.*
@@ -220,7 +221,10 @@ private fun App(link: Uri?, playback: Playback, clearLink: () -> Unit) {
         onDispose { uploads.sp.unregisterOnSharedPreferenceChangeListener(l); tx.unregisterOnSharedPreferenceChangeListener(l) }
     }
     var check by remember { mutableStateOf<ServerResult?>(null) } // the latest server check, until the server or the app state changes
+    var asking by rememberSaveable { mutableStateOf<Copy?>(null) } // a copy that was on without its access, just asked for again
     LifecycleResumeEffect(Unit) {
+        asking?.let { if (!PhoneCopy.allowed(ctx, it)) { uiLog("no access given: copy ${it.name}=false"); PhoneCopy.set(ctx, it, false) } } // refused, or Android did not even ask: else it could never be switched off
+        asking = null
         if (Copy.entries.any { it != Copy.Notices && PhoneCopy.on(prefs, it) }) { PhoneCopy.watch(ctx); PhoneCopy.soon(ctx) } // back from Android's screen with the access it lacked
         tick++
         check = null // what was true before leaving is not known to still be
@@ -316,7 +320,7 @@ private fun App(link: Uri?, playback: Playback, clearLink: () -> Unit) {
 
     // --- the one thing that needs the person ---
     val settled by produceState(GrabadorService.connected) { delay(3_000); value = true } // Android starts the service a moment after the app: not a fault yet
-    val fix = callsFix(Perm.Accessibility in perms, GrabadorService.connected || !settled, Perm.Mic in perms, Perm.Phone in perms, remember(tick) { prefs.auto })
+    val fix = callsFix(Perm.Accessibility in perms, GrabadorService.connected || !settled, Perm.Mic in perms, Perm.Phone in perms)
     val free = remember(tick, saved) { runCatching { StatFs(Environment.getExternalStorageDirectory().path).availableBytes }.getOrDefault(Long.MAX_VALUE) }
     val both by Both.changes.collectAsStateWithLifecycle()
     val side = remember(tick, both) { oneSide(Both.facts()) }.takeIf { live == null } // nothing can be done about it in the middle of a call
@@ -324,7 +328,7 @@ private fun App(link: Uri?, playback: Playback, clearLink: () -> Unit) {
     val solve: (Issue) -> Unit = {
         uiLog("fix $it $fix")
         when (it) {
-            Issue.Calls -> when (fix) { Fix.Mic -> askPerm(Perm.Mic); Fix.Phone -> askPerm(Perm.Phone); Fix.Auto -> { prefs.auto = true; tick++ }; else -> askPerm(Perm.Accessibility) }
+            Issue.Calls -> when (fix) { Fix.Mic -> askPerm(Perm.Mic); Fix.Phone -> askPerm(Perm.Phone); else -> askPerm(Perm.Accessibility) }
             Issue.LowSpace -> ctx.open(Intent(Settings.ACTION_INTERNAL_STORAGE_SETTINGS))
             Issue.SideWifi -> ctx.openBoth(BothStep.Wifi)
             Issue.SideStart -> Both.look("notice", byHand = true)
@@ -370,18 +374,34 @@ private fun App(link: Uri?, playback: Playback, clearLink: () -> Unit) {
                         }
                     }, ctx::appSettings, { panel = Panel.Key },
                 ))
-                SETTINGS -> SettingsScreen(prefs.auto, prefs.bubble, prefs.languages, prefs.ownName.isNotEmpty(), back, { uiLog("setting auto=$it"); prefs.auto = it; tick++ }, { panel = it }) { screens.go(screen, ADVANCED) }
+                SETTINGS -> SettingsScreen(
+                    prefs.auto, prefs.bubble, prefs.languages, prefs.ownName.isNotEmpty(), perms,
+                    SettingsActions(
+                        back, { uiLog("setting auto=$it"); prefs.auto = it; tick++ }, { panel = it }, { screens.go(screen, ADVANCED) },
+                        askPerm, { uiLog("autostart"); ctx.autostart() }, ctx::appSettings,
+                        { uiLog("setting live text=$it"); prefs.liveText = it; tick++ }, { screens.go(screen, SETUP) },
+                        {
+                            uiLog("share log")
+                            scope.launch { withContext(Dispatchers.IO) { runCatching { FileProvider.getUriForFile(ctx, "${ctx.packageName}.logs", AppLog.combined(ctx)) }.onFailure { diag("log share failed", it) }.getOrNull() }?.let { ctx.share("text/plain", stream = it) } }
+                        },
+                    ),
+                    liveText = remember(tick) { prefs.liveText.takeIf { LiveText.there(ctx) } }, mode = remember(tick) { prefs.mode },
+                    copiesAllowed = remember(tick) { Copy.entries.none { PhoneCopy.on(prefs, it) && !PhoneCopy.allowed(ctx, it) } },
+                    version = remember { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName.orEmpty() },
+                )
                 ADVANCED -> AdvancedScreen(
-                    perms, bothView(tick), keys, prefs.backup?.let { b -> ServerView(b.url, verdict(check, server), checking, items.orEmpty().mapNotNull { it.upAt }.maxOrNull()) },
+                    bothView(tick), keys, prefs.backup?.let { b -> ServerView(b.url, verdict(check, server), checking, items.orEmpty().mapNotNull { it.upAt }.maxOrNull()) },
                     AdvancedActions(
-                        back, askPerm, { uiLog("autostart"); ctx.autostart() }, ctx::appSettings,
+                        back,
                         bothActions { if (it == BothStep.Perms) askPerm(if (Perm.Accessibility in perms) Perm.Notifications else Perm.Accessibility) else { Both.look("step"); ctx.openBoth(it) } },
                         { i -> uiLog("key removed ${keys.getOrNull(i)?.label}"); prefs.geminiKeys = prefs.geminiKeys.filterIndexed { j, _ -> j != i }; tick++ },
                         { applyServer(null) },
                         { k ->
-                            val on = !prefs.copies(k)
-                            uiLog("setting copy ${k.name}=$on")
-                            PhoneCopy.set(ctx, k, on)
+                            val lacks = prefs.copies(k) && !PhoneCopy.allowed(ctx, k) // the row says so: the tap asks for the access and the copy stays on
+                            val on = lacks || !prefs.copies(k)
+                            uiLog(if (lacks) "ask access for copy ${k.name}" else "setting copy ${k.name}=$on")
+                            if (!lacks) PhoneCopy.set(ctx, k, on)
+                            asking = k.takeIf { lacks }
                             if (on && !PhoneCopy.allowed(ctx, k)) when (k) {
                                 Copy.Notices -> ctx.noticeAccess()
                                 Copy.Sms -> ask.launch(arrayOf(Manifest.permission.READ_SMS))
@@ -390,15 +410,9 @@ private fun App(link: Uri?, playback: Playback, clearLink: () -> Unit) {
                             }
                             tick++
                         },
-                        paste, { screens.go(screen, SETUP) },
-                        {
-                            uiLog("share log")
-                            scope.launch { withContext(Dispatchers.IO) { runCatching { FileProvider.getUriForFile(ctx, "${ctx.packageName}.logs", AppLog.combined(ctx)) }.onFailure { diag("log share failed", it) }.getOrNull() }?.let { ctx.share("text/plain", stream = it) } }
-                        },
-                        liveText = { uiLog("setting live text=$it"); prefs.liveText = it; tick++ },
+                        paste,
                     ) { panel = it },
                     remember(tick) { Copy.entries.associateWith { when { !prefs.copies(it) -> CopyView.Off; PhoneCopy.allowed(ctx, it) -> CopyView.On; else -> CopyView.NoAccess } } },
-                    remember(tick) { prefs.liveText },
                 )
                 else -> {
                     val ongoing = making?.takeIf { l -> items.orEmpty().none { it.uri != null && idOf(it.name) == l.id } }
@@ -424,6 +438,12 @@ private fun App(link: Uri?, playback: Playback, clearLink: () -> Unit) {
         Panel.Languages -> LanguagesDialog(prefs.languages, close) { uiLog("languages $it"); prefs.languages = it }
         Panel.Name -> NameDialog(prefs.ownName, close) { uiLog("own name set=${it.isNotBlank()}"); prefs.ownName = it }
         Panel.Bubble -> BubbleDialog(prefs.bubble, close) { uiLog("setting bubble=$it"); prefs.bubble = it; GrabadorService.instance?.refresh() }
+        Panel.Mode -> ModeDialog(prefs.mode, close) {
+            uiLog("setting mode=$it")
+            prefs.mode = it
+            // Android keeps it and draws the app again; AUTO is as the phone is
+            ctx.getSystemService(UiModeManager::class.java).setApplicationNightMode(when (it) { "light" -> UiModeManager.MODE_NIGHT_NO; "dark" -> UiModeManager.MODE_NIGHT_YES; else -> UiModeManager.MODE_NIGHT_AUTO })
+        }
         Panel.Key -> KeyDialog(close) { addKey(prefs, it); Tx.kick(ctx) }
         Panel.Server -> ServerDialog(prefs.backup?.url, { address, password, done -> scope.launch { done(typedConfig(address, password, prefs.backup)?.let { test(it) } ?: ServerResult.Invalid) } }, close)
         Panel.ShareConfig -> ShareConfigDialog(prefs.backup != null, close) {
