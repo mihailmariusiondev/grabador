@@ -303,6 +303,9 @@
     <string name="save_failed">No se pudo guardar la última grabación. El audio sigue en el móvil y se reintenta solo.</string>
     <string name="need_mic">Falta el permiso de micrófono: ábrelo en la app</string>
     <string name="alert_channel">Avisos</string>
+    <string name="stuck_copy">La copia al servidor no sale</string>
+    <string name="stuck_text">El texto de las grabaciones no sale</string>
+    <string name="stuck_body">Van %d intentos fallidos. Se sigue probando.</string>
     <string name="notices_alert_title">Las notificaciones NO se están copiando</string>
     <string name="notices_alert_body">Toca y apaga y enciende el acceso de Grabador.</string>
     <string name="alert_title">Las llamadas NO se están grabando</string>

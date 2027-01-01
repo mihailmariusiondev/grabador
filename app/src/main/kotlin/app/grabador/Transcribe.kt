@@ -465,10 +465,10 @@ class TxWorker(private val c: Context, p: WorkerParameters) : Worker(c, p) {
         TxNotice.waiting(c, fail)
         if (Tx.urgent && !isStopped) Tx.kick(c, 1) // a recording saved during this pass: the next pass starts as this one ends
         when (fail?.kind) {
-            null -> Result.success()
+            null -> { if (!isStopped) Alert.counted(c, Alert.Stuck.TEXT, failed = false); Result.success() }
             TxFail.QUOTA -> { Tx.kick(c, fail!!.retryMs!!); Result.success() }
-            TxFail.KEY -> Result.success() // new keys, typed or from a configuration link, queue a pass
-            else -> Result.retry()
+            TxFail.KEY -> { Alert.counted(c, Alert.Stuck.TEXT, failed = false); Result.success() } // new keys, typed or from a configuration link, queue a pass
+            else -> { if (!isStopped) Alert.counted(c, Alert.Stuck.TEXT, failed = true); Result.retry() }
         }
     }
 
@@ -480,6 +480,8 @@ class TxWorker(private val c: Context, p: WorkerParameters) : Worker(c, p) {
 /** `adb shell am broadcast -n app.grabador/.RedoReceiver --es ids <id>,<id>`: each of those recordings gets the «Volver a transcribir» of its screen. */
 class RedoReceiver : BroadcastReceiver() {
     override fun onReceive(c: Context, i: Intent) {
+        // `--ez stuck_notices true`: this phone shows the notice of a copy or a text that keeps failing
+        if (i.hasExtra("stuck_notices")) Prefs(c).stuckNotices = i.getBooleanExtra("stuck_notices", false)
         i.getStringExtra("ids").orEmpty().split(',').map { it.trim() }.filter { it.matches(Regex("[0-9a-f]{12}")) }.forEach { Tx.redo(c, it) }
     }
 }

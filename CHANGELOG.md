@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **A copy or a transcription that goes on failing says so**: one notice after many failed tries in a row that have lasted three hours, taken back when it works again; off unless switched on from the computer. It goes on retrying as before.
 - **The log masks a phone number however it is written**: also with dots in groups, slashes, underscores, brackets or non-breaking spaces.
 
 ## 2.8.0

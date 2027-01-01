@@ -8,6 +8,10 @@ import org.json.JSONObject
 class Prefs(private val c: Context) {
     private val sp = c.getSharedPreferences("grabador", Context.MODE_PRIVATE)
 
+    /** The notice of a copy or a text that keeps failing; off until the computer turns it on (RedoReceiver): nothing new shows on a phone by itself. */
+    var stuckNotices: Boolean
+        get() = sp.getBoolean("stuck_notices", false)
+        set(v) = sp.edit().putBoolean("stuck_notices", v).apply()
     var auto: Boolean
         get() = sp.getBoolean("auto", true)
         set(v) = sp.edit().putBoolean("auto", v).apply()

@@ -89,7 +89,7 @@ class SyncWorker(private val c: Context, p: WorkerParameters) : Worker(c, p) {
 
     override fun doWork(): Result = traced("sync") {
         val prefs = Prefs(c)
-        val target = prefs.backup ?: return@traced Result.success()
+        val target = prefs.backup ?: return@traced Result.success().also { Alert.counted(c, Alert.Stuck.COPY, failed = false) }
         val url = target.url
         val up = Uploads(c)
         val wire = HttpWire(url, target.token) { conn = it }
@@ -113,7 +113,9 @@ class SyncWorker(private val c: Context, p: WorkerParameters) : Worker(c, p) {
         if (!only) up[Uploads.LAST] = "${end.last} $url" else if (end.last != "ok") Sync.kick(c)
         Feed.add(Feed.SYNC, end.last)
         if (!only && (end.last == "ok" || end.last == "error")) sendLogs(c, up, url, wire, prefs.device, stop)
-        if (end.retry && !only || !copied) Result.retry() else Result.success()
+        val retry = end.retry && !only || !copied
+        if (!only) Alert.counted(c, Alert.Stuck.COPY, failed = retry)
+        if (retry) Result.retry() else Result.success()
     }
 }
 
@@ -273,14 +275,43 @@ object Alert {
     private const val CHANNEL = "alert"
     const val ID = 2
 
-    fun post(c: Context, id: Int = ID, title: Int = R.string.alert_title, body: Int = R.string.alert_body, opens: Intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)): Boolean {
+    /** The two workers that retry without end, and the fewest failed runs in a row after which each says so. */
+    enum class Stuck(val id: Int, val title: Int, val at: Int) { COPY(7, R.string.stuck_copy, 30), TEXT(8, R.string.stuck_text, 8) }
+
+    /** A run of failures is said once it has lasted this long and has [Stuck.at] runs: a new request starts the backoff again, so many runs can take minutes. */
+    private const val STUCK_MS = 3 * 3_600_000L
+
+    /** Counts the failed runs of [s] in a row, across replaced requests too, and says it once when they have gone on too long; a run that ends well takes it back. Nothing stops the retries. Shown only where [Prefs.stuckNotices] is on. */
+    @Synchronized fun counted(c: Context, s: Stuck, failed: Boolean, now: Long = System.currentTimeMillis()) {
+        val runs = c.getSharedPreferences("alert", Context.MODE_PRIVATE)
+        val before = runs.getInt(s.name, 0)
+        val since = "${s.name}.since"
+        val said = "${s.name}.said"
+        if (!failed) {
+            if (before == 0) return
+            runs.edit().remove(s.name).remove(since).remove(said).apply()
+            c.getSystemService(NotificationManager::class.java).cancel(s.id)
+            return
+        }
+        val n = before + 1
+        val began = if (before == 0) now else runs.getLong(since, now)
+        val say = n >= s.at && now - began >= STUCK_MS && !runs.getBoolean(said, false)
+        val edit = runs.edit().putInt(s.name, n).putLong(since, began)
+        if (say) edit.putBoolean(said, true)
+        edit.apply()
+        if (!say) return
+        diag("$s keeps failing, runs=$n hours=${(now - began) / 3_600_000}")
+        if (Prefs(c).stuckNotices) post(c, s.id, s.title, opens = Intent(c, MainActivity::class.java), text = c.getString(R.string.stuck_body, n))
+    }
+
+    fun post(c: Context, id: Int = ID, title: Int = R.string.alert_title, body: Int = R.string.alert_body, opens: Intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), text: String = c.getString(body)): Boolean {
         // POST_NOTIFICATIONS exists from API 33: on Android 12 (minSdk is 31) the check always says denied and the alert would never come
         if (android.os.Build.VERSION.SDK_INT >= 33 && c.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) { diag("alert not posted: notifications are not allowed") { mapOf("id" to id, "alert" to c.getString(title)) }; return false }
         val nm = c.getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(CHANNEL, c.getString(R.string.alert_channel), NotificationManager.IMPORTANCE_DEFAULT))
         val open = PendingIntent.getActivity(c, 1, opens, PendingIntent.FLAG_IMMUTABLE)
         nm.notify(id, Notification.Builder(c, CHANNEL).setSmallIcon(R.drawable.ic_rec)
-            .setContentTitle(c.getString(title)).setContentText(c.getString(body))
+            .setContentTitle(c.getString(title)).setContentText(text)
             .setContentIntent(open).setAutoCancel(true).build())
         return true
     }

@@ -24,6 +24,43 @@ class WorstCasesTest {
     private val c = ApplicationProvider.getApplicationContext<Context>()
     private val day = 24 * 3600 * 1000L
 
+    /** The copy and the transcription retry without end: a run of failures is said once, when it is long and many, on a phone where that is switched on. */
+    @Test fun aWorkerThatGoesOnFailingSaysItOnce() {
+        shadowOf(c as Application).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        val manager = c.getSystemService(NotificationManager::class.java)
+        val nm = shadowOf(manager)
+        val hours = 3_600_000L
+        val begun = 1_000_000_000L
+        fun fail(s: Alert.Stuck, after: Long) = Alert.counted(c, s, failed = true, now = begun + after)
+        // off until switched on: counted, never shown
+        for (s in Alert.Stuck.entries) { repeat(s.at + 1) { fail(s, it * hours) }; Alert.counted(c, s, failed = false) }
+        assertEquals(0, nm.allNotifications.size)
+        RedoReceiver().onReceive(c, android.content.Intent().putExtra("stuck_notices", true))
+        // a real fault of his phone: ten runs in thirteen minutes, each new recording starting the wait again, then it worked
+        for (second in listOf(0, 60, 180, 523, 530, 543, 546, 548, 727, 787)) fail(Alert.Stuck.TEXT, second * 1000L)
+        assertEquals(0, nm.allNotifications.size)
+        Alert.counted(c, Alert.Stuck.TEXT, failed = false)
+        for (s in Alert.Stuck.entries) {
+            fail(s, 0); fail(s, 10 * hours)
+            assertEquals("long but few", 0, nm.allNotifications.size)
+            Alert.counted(c, s, failed = false)
+            repeat(s.at) { fail(s, it * 1000L) }
+            assertEquals("many but short", 0, nm.allNotifications.size)
+            fail(s, 3 * hours)
+            val shown = nm.allNotifications.single()
+            assertEquals(c.getString(s.title), shown.extras.getString("android.title"))
+            assertEquals("Van ${s.at + 1} intentos fallidos. Se sigue probando.", shown.extras.getString("android.text"))
+            manager.cancelAll() // swiped away
+            fail(s, 4 * hours)
+            assertEquals("said once", 0, nm.allNotifications.size)
+            Alert.counted(c, s, failed = false)
+            repeat(s.at) { fail(s, it * hours) } // another long run is said again
+            assertEquals(1, nm.allNotifications.size)
+            Alert.counted(c, s, failed = false)
+            assertEquals(0, nm.allNotifications.size)
+        }
+    }
+
     /** 1. Accessibility off: one notification when it breaks, none before it ever ran, one again only after it ran in between. */
     @Test fun accessibilityAlertOnlyWhenItBreaksAndOnce() {
         shadowOf(c as Application).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)

@@ -122,6 +122,7 @@ class RedoLoopTest {
             assertEquals("$mark", WorkInfo.State.ENQUEUED, info().state); assertEquals("$mark", 1, info().runAttemptCount) // it waits for its second attempt
             assertEquals("$mark", "cooling", states[Tx.WHY + a.key]!!.substringBefore('|'))
         }
+        assertEquals("each failed run is counted", 2, c.getSharedPreferences("alert", 0).getInt(Alert.Stuck.TEXT.name, 0))
     }
 
     @Test fun aRedoThatCannotReadItsFileIsToldAndNotAskedAgainByItself() {

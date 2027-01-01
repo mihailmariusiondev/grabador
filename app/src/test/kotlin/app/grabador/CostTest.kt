@@ -140,6 +140,15 @@ class CostTest {
         assertEquals("and ends: one retries, not two", androidx.work.WorkInfo.State.SUCCEEDED, state().state)
     }
 
+    @Test fun aWholePassThatFailsIsCounted() {
+        workManager(); Prefs(c).configureBackup(backupConfig("https://127.0.0.1:1", "ab12cd34".repeat(4))); dictationApp()
+        ShadowContentResolver.registerProviderInternal(Dictations.URI.authority!!, Counting(AtomicInteger(), arrayOf(Long.MAX_VALUE, "hola")))
+        val w = OneTimeWorkRequestBuilder<SyncWorker>().build()
+        WorkManager.getInstance(c).enqueue(w)
+        until { WorkManager.getInstance(c).getWorkInfoById(w.id).get()!!.let { it.state == androidx.work.WorkInfo.State.ENQUEUED && it.runAttemptCount > 0 } }
+        assertEquals(1, c.getSharedPreferences("alert", 0).getInt(Alert.Stuck.COPY.name, 0))
+    }
+
     @Test fun aTranscriptionPassWithNothingToDoLeavesTheCallLogAlone() {
         val calls = counting(CallLog.AUTHORITY); counting(MediaStore.AUTHORITY); workManager()
         assertEquals(null, Tx.runAll(c))
