@@ -65,6 +65,15 @@ class AppLogTest {
         assertTrue("AIza…pqrs" in text && "Bearer …" in text && "accounts/…" in text && "grabador://config#…" in text)
     }
 
+    @Test fun aPhoneNumberIsMaskedHoweverItIsWritten() {
+        val numbers = listOf("612.34.56.78", "600/123/123", "600_123_123", "600\u00a0123\u00a0123", "(612) 345-678")
+        for (n in numbers) assertEquals(n, "call from #", AppLog.scrub("call from $n", digits = true))
+        // a number before the id of a recording goes, the id stays
+        assertEquals("file 2026-12-02_13-00-00_call_#_1029d18ae0e9", AppLog.scrub("file 2026-12-02_13-00-00_call_612345678_1029d18ae0e9", digits = true))
+        for (kept in listOf("host 192.168.100.200 refused", "made 2026-12-02 13:00:05.123", "file 2026-12-02_13-00-00_manual_9a1b2c3d4e5f", "HTTP/1.1 503"))
+            assertEquals(kept, AppLog.scrub(kept, digits = true))
+    }
+
     @Test fun maskedKeysThatCallersAlreadyMaskedStayReadable() {
         diag("key added ${mask(key)}")
         assertTrue(all().trim().endsWith("key added AIza…pqrs"))

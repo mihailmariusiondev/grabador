@@ -61,10 +61,10 @@ object AppLog {
     private val ACCOUNT = Regex("accounts/[0-9a-fA-F]{32}")
     private val LINK = Regex("grabador://config#[A-Za-z0-9_-]+")
     private val CAMEL = Regex("([a-z])([A-Z])")
-    /** Seven digits or more, also with spaces, hyphens, dots or brackets between them; first what only looks like that and stays: a date with its time, the id of a job or of a recording, a hash, an address. */
+    /** Seven digits or more, also with spaces, hyphens, dots, slashes, underscores or brackets between them; first what only looks like that and stays: a date with its time, the id of a job or of a recording, a hash, an address. */
     private val LONG_DIGITS = Regex(
         "((?<![0-9A-Za-z])(?:\\d{4}-\\d\\d-\\d\\d(?:[T _]\\d\\d[:-]\\d\\d(?:[:-]\\d\\d(?:\\.\\d{1,9})?)?Z?)?|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|(?=[0-9]*[a-f])[0-9a-f]{12}|[0-9a-f]{64}" +
-            "|\\d{1,3}(?:\\.\\d{1,3}){3}(?!\\.?\\d))(?![0-9A-Za-z]))|\\+?\\(?\\d(?:[ ()-]{0,2}\\d|\\.\\d){6,}",
+            "|(?:25[0-5]|2[0-4]\\d|1?\\d?\\d)(?:\\.(?:25[0-5]|2[0-4]\\d|1?\\d?\\d)){3}(?!\\.?\\d))(?![0-9A-Za-z]))|\\+?\\(?\\d(?:[ \\u00a0()_/-]{0,2}(?!(?<=_)[0-9a-f]{12}(?![0-9A-Za-z]))\\d|\\.\\d){6,}",
     )
     /** Masks keys, bearer tokens, Cloudflare account ids and configuration links; [digits] also removes phone numbers ([LONG_DIGITS]: one inside an exception's message). */
     fun scrub(s: String, digits: Boolean = false): String {

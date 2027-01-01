@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **The log masks a phone number however it is written**: also with dots in groups, slashes, underscores, brackets or non-breaking spaces.
+
 ## 2.8.0
 
 - **Settings that say how things are.** Each row tells what happens now, also when it cannot work: «Grabar las llamadas» and the floating button say so when a permission is missing. The permissions that are missing, the guide, the activity, the log, the version and **Texto mientras hablas** are on the first page; **Avanzado** keeps both sides, keys, server, copies and links.
